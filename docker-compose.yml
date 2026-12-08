@@ -22,6 +22,9 @@ x-desktop-worker: &desktop-worker
     WIDTH: ${WIDTH:-1280}
     # Optional; entrypoint derives from ASPECT_RATIO × WIDTH when empty
     HEIGHT: ${HEIGHT:-}
+    # Seat utility toolbox (Kimoyo). Off by default — set UTILITY_TOOLS=1 to enable.
+    UTILITY_TOOLS: ${UTILITY_TOOLS:-0}
+    WORKSPACE_DIR: ${WORKSPACE_DIR:-/home/agent/work}
   shm_size: "256mb"
   healthcheck:
     test:

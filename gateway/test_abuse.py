@@ -92,6 +92,7 @@ def test_path_helpers():
     assert observe_path("/v1/sessions/abc/screenshot")
     assert observe_path("/v1/sessions/abc/observe/")
     assert observe_path("/v1/sessions/abc/action")
+    assert observe_path("/v1/sessions/abc/utility")
     assert not observe_path("/v1/sessions")
     assert not observe_path("/v1/sessions/abc/heartbeat")
 

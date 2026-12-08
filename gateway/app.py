@@ -9,7 +9,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, Response
@@ -342,6 +342,16 @@ class ActionBody(BaseModel):
     package: str | None = None
     uri: str | None = None
     ref: str | None = None
+
+
+class UtilityBody(BaseModel):
+    """Kimoyo-shaped seat utilities (desktop spike). Phone → 404."""
+
+    op: str
+    query: str | None = None
+    tool: str | None = None
+    argv: list[str] | None = None
+    args: dict[str, Any] | None = None
 
 
 def _api_base(session_id: str) -> str:
@@ -987,6 +997,40 @@ def action(session_id: str, body: ActionBody, ctx: TenantDep):
         raise HTTPException(status_code=status, detail=data)
     if pool.is_recording(session_id):
         recordings.append(session_id, kind="action", ok=True, body=payload)
+    return data
+
+
+@app.post("/v1/sessions/{session_id}/utility", tags=["act"])
+def utility(session_id: str, body: UtilityBody, ctx: TenantDep):
+    """Desktop seat utilities (Kimoyo search/describe/run). Phone seats → 404.
+
+    Opt-in on the worker via UTILITY_TOOLS=1. Paths are sandboxed to WORKSPACE_DIR.
+    """
+    _require_session_access(ctx, session_id)
+    slot = pool.worker_for(session_id)
+    if not slot:
+        raise HTTPException(status_code=404, detail="session not found or expired")
+    if slot.kind == "phone":
+        raise HTTPException(
+            status_code=404, detail="utilities are desktop-only (phone seat)"
+        )
+    payload = body.model_dump(exclude_none=True)
+    status, data = pool.proxy_post(session_id, "/utility", payload)
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=data)
+    if pool.is_recording(session_id):
+        compact = {
+            "op": payload.get("op"),
+            "tool": payload.get("tool"),
+            "query": payload.get("query"),
+        }
+        if isinstance(data, dict):
+            compact["ok"] = data.get("ok")
+            compact["duration_ms"] = data.get("duration_ms")
+            files = data.get("files")
+            if isinstance(files, list):
+                compact["files"] = files[:20]
+        recordings.append(session_id, kind="utility", ok=True, body=compact)
     return data
 
 

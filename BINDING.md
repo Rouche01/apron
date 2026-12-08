@@ -72,9 +72,35 @@ curl -s -H "$AUTH" -X DELETE "$GW/v1/sessions/$SID"
 # → { "ok": true, "session_id": "...", "parked": true }
 ```
 
+### Seat utilities (spike — desktop only)
+
+Optional Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `WORKSPACE_DIR` (default `/home/agent/work`). Phone seats return **404**.
+
+```bash
+# Enable in .env then rebuild/restart workers: UTILITY_TOOLS=1
+
+# Discover tools
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"op":"search","query":"resize image"}' \
+  "$GW/v1/sessions/$SID/utility" | jq .
+
+# Schema for one tool
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"op":"describe","tool":"image-resize"}' \
+  "$GW/v1/sessions/$SID/utility" | jq '.result.name, .result.input_schema'
+
+# Run (no input file needed)
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"op":"run","tool":"kebab-case","argv":["Hello World"]}' \
+  "$GW/v1/sessions/$SID/utility" | jq .
+
+# Run with workspace-relative paths (drop files into WORKSPACE_DIR first)
+# curl … -d '{"op":"run","tool":"image-resize","args":{"input":"photo.jpg","width":800}}'
+```
+
 ### Session recording (optional journal)
 
-Not video — screenshot / observe / action events + PNG frames on the gateway volume. Survives park/recycle; expires via `RECORDING_TTL_SEC` (default 7d), **not** `PARKED_TTL_SEC`.
+Not video — screenshot / observe / action / utility events + PNG frames on the gateway volume. Survives park/recycle; expires via `RECORDING_TTL_SEC` (default 7d), **not** `PARKED_TTL_SEC`.
 
 ```bash
 # Lease with recording on (or set RECORD_SESSIONS_DEFAULT=1)
