@@ -1,0 +1,27 @@
+# Demos
+
+Runnable examples against a **local** Apron gateway. Inference stays outside — these scripts are the “agent host.”
+
+| Path | What it shows |
+|------|----------------|
+| [`utility_loop.py`](utility_loop.py) | Lease → screenshot → seat **utility** (Kimoyo) → recycle |
+
+**vs `scripts/`:** `scripts/oss-smoke.sh` is the CI/release golden path (lease/act/recordings). Demos are pedagogical and may require optional features (`UTILITY_TOOLS=1`).
+
+**vs `packages/`:** Prefer demos for copy-paste learning. Wire the same HTTP into `@useapron/client` only when the API sticks.
+
+## Prerequisites
+
+```bash
+cp -n .env.example .env
+# Enable seat utilities:
+#   UTILITY_TOOLS=1
+docker compose up --build -d
+curl -sf http://localhost:9000/health
+```
+
+Then:
+
+```bash
+python3 demos/utility_loop.py
+```

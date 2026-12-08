@@ -141,10 +141,10 @@ def session_reset(_body: ResetBody = ResetBody()):
             status_code=500,
             detail=f"{START_FIREFOX} not found",
         ) from e
-    # Drop seat-local utility workspace on hard wipe.
+    # Drop seat work dir (utility I/O) on hard wipe.
     if _body.hard:
         try:
-            utility_mod.clear_workspace()
+            utility_mod.clear_seat_work()
         except OSError:
             pass
     # Brief settle so the first screenshot/action is not mid-startup.

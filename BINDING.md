@@ -74,7 +74,9 @@ curl -s -H "$AUTH" -X DELETE "$GW/v1/sessions/$SID"
 
 ### Seat utilities (spike — desktop only)
 
-Optional Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `WORKSPACE_DIR` (default `/home/agent/work`). Phone seats return **404**.
+Optional Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `SEAT_WORK_DIR` (default `/home/agent/work`) — the **seat work dir** (hot, wiped on recycle). That is not a durable API **workspace** (planned: portable/forkable artifact identity). Phone seats return **404**.
+
+Scripted agent demo (lease → screenshot → utility search/describe/run → recycle): [`demos/utility_loop.py`](demos/utility_loop.py).
 
 ```bash
 # Enable in .env then rebuild/restart workers: UTILITY_TOOLS=1
@@ -94,7 +96,7 @@ curl -s -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"op":"run","tool":"kebab-case","argv":["Hello World"]}' \
   "$GW/v1/sessions/$SID/utility" | jq .
 
-# Run with workspace-relative paths (drop files into WORKSPACE_DIR first)
+# Run with seat-work-relative paths (drop files into SEAT_WORK_DIR first)
 # curl … -d '{"op":"run","tool":"image-resize","args":{"input":"photo.jpg","width":800}}'
 ```
 

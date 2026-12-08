@@ -1004,7 +1004,7 @@ def action(session_id: str, body: ActionBody, ctx: TenantDep):
 def utility(session_id: str, body: UtilityBody, ctx: TenantDep):
     """Desktop seat utilities (Kimoyo search/describe/run). Phone seats → 404.
 
-    Opt-in on the worker via UTILITY_TOOLS=1. Paths are sandboxed to WORKSPACE_DIR.
+    Opt-in on the worker via UTILITY_TOOLS=1. Paths are sandboxed to SEAT_WORK_DIR.
     """
     _require_session_access(ctx, session_id)
     slot = pool.worker_for(session_id)

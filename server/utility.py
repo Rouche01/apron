@@ -1,4 +1,8 @@
-"""Seat utility toolbox — Kimoyo-shaped search / describe / run under WORKSPACE_DIR."""
+"""Seat utility toolbox — Kimoyo-shaped search / describe / run under SEAT_WORK_DIR.
+
+Seat work dir = hot files on the leased machine (ephemeral with recycle).
+Not the same as a future durable API **workspace** (forkable artifact identity).
+"""
 
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 _TOOL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_DEFAULT_SEAT_WORK = "/home/agent/work"
 
 
 def utilities_enabled() -> bool:
@@ -23,8 +28,13 @@ def utilities_enabled() -> bool:
     )
 
 
-def workspace_dir() -> Path:
-    raw = os.environ.get("WORKSPACE_DIR", "/home/agent/work").strip() or "/home/agent/work"
+def seat_work_dir() -> Path:
+    """On-seat sandbox for utility I/O. Prefer SEAT_WORK_DIR; WORKSPACE_DIR is legacy alias."""
+    raw = (
+        os.environ.get("SEAT_WORK_DIR")
+        or os.environ.get("WORKSPACE_DIR")  # legacy spike name
+        or _DEFAULT_SEAT_WORK
+    ).strip() or _DEFAULT_SEAT_WORK
     path = Path(raw).expanduser()
     path.mkdir(parents=True, exist_ok=True)
     return path.resolve()
@@ -41,9 +51,9 @@ def utility_timeout_sec() -> float:
         return 25.0
 
 
-def clear_workspace() -> None:
-    """Wipe WORKSPACE_DIR contents (used on hard session reset)."""
-    root = workspace_dir()
+def clear_seat_work() -> None:
+    """Wipe SEAT_WORK_DIR contents (used on hard session reset)."""
+    root = seat_work_dir()
     for child in root.iterdir():
         if child.is_symlink() or child.is_file():
             child.unlink(missing_ok=True)
@@ -85,15 +95,15 @@ def _looks_like_path(token: str) -> bool:
         return True
     if "/" in token or "\\" in token:
         return True
-    # bare filename with extension or known workspace-relative name
+    # bare filename with extension or known seat-work-relative name
     if "." in token and " " not in token:
         return True
     return False
 
 
 def sandbox_argv(argv: list[str], *, root: Path | None = None) -> list[str]:
-    """Rewrite path-like argv tokens so they stay under workspace root."""
-    root = (root or workspace_dir()).resolve()
+    """Rewrite path-like argv tokens so they stay under the seat work dir."""
+    root = (root or seat_work_dir()).resolve()
     out: list[str] = []
     for token in argv:
         if not _looks_like_path(token):
@@ -106,7 +116,7 @@ def sandbox_argv(argv: list[str], *, root: Path | None = None) -> list[str]:
         try:
             resolved.relative_to(root)
         except ValueError as e:
-            raise ValueError(f"path escapes workspace: {token}") from e
+            raise ValueError(f"path escapes seat work dir: {token}") from e
         out.append(str(resolved))
     return out
 
@@ -118,7 +128,7 @@ def _ensure_json_flag(argv: list[str]) -> list[str]:
 
 
 def _run_kimoyo(cmd: list[str], *, timeout: float) -> dict[str, Any]:
-    root = workspace_dir()
+    root = seat_work_dir()
     started = time.monotonic()
     try:
         proc = subprocess.run(
@@ -147,7 +157,7 @@ def _run_kimoyo(cmd: list[str], *, timeout: float) -> dict[str, Any]:
 
     files: list[str] = []
     if isinstance(parsed, dict):
-        # kimoyo often reports written paths; keep relative when under workspace
+        # kimoyo often reports written paths; keep relative when under seat work
         for key in ("path", "output", "wrote"):
             val = parsed.get(key)
             if isinstance(val, str) and val:
@@ -168,7 +178,7 @@ def _run_kimoyo(cmd: list[str], *, timeout: float) -> dict[str, Any]:
         "result": parsed,
         "files": files,
         "duration_ms": duration_ms,
-        "workspace": str(root),
+        "seat_work_dir": str(root),
     }
 
 
