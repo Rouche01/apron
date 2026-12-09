@@ -89,7 +89,7 @@ python3 demos/utility_loop.py
 
 Release gate (clone → lease → act → recycle → recordings + CI): [docs/oss-smoke.md](docs/oss-smoke.md).  
 More demos: [`demos/`](demos/).  
-Public launch hygiene (secrets, tag): [docs/oss-launch.md](docs/oss-launch.md) · [CHANGELOG.md](CHANGELOG.md).
+Public launch hygiene (secrets, tag): [docs/oss-launch.md](docs/oss-launch.md) · [CHANGELOG.md](CHANGELOG.md). Maintainer release tracks (`v*` / `client-v*` / `seat-v*`): [docs/release.md](docs/release.md).
 
 ## Contributing
 
