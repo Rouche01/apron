@@ -4,7 +4,7 @@ Seat policy loop for Apron: lease → wait → observe → decide → act|utilit
 
 | | |
 |--|--|
-| **Depends on** | [`@useapron/client`](../client) (repo uses `file:../client` until **0.1.3** is on npm; publish as `^0.1.3`) |
+| **Depends on** | [`@useapron/client`](../client) (`^0.1.3`) |
 | **Inference** | Out of scope — inject a `SeatDecider` (LLM or scripted) |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) · [`BINDING.md`](../../BINDING.md) §7 |
 | **License** | Apache-2.0 |
