@@ -53,7 +53,14 @@ See [releases/README.md](releases/README.md) and [`releases/_TEMPLATE.md`](relea
 - [ ] Decide SemVer for the **repo** (independent of client/seat package versions)
 - [ ] Update [CHANGELOG.md](../CHANGELOG.md) for this tag (move **Unreleased** bullets as needed)
 - [ ] Commit `docs/releases/vX.Y.Z.md` (+ optional `.name`) on `main`
-- [ ] Annotated tag and push:
+- [ ] Preferred (clean `origin/main`, notes on HEAD, dry-run first):
+
+```bash
+scripts/release-runtime.sh X.Y.Z --dry-run
+scripts/release-runtime.sh X.Y.Z
+```
+
+Manual equivalent:
 
 ```bash
 git checkout main && git pull --ff-only origin main
@@ -78,7 +85,14 @@ Tag form: **`client-vX.Y.Z`** — must equal `packages/client/package.json` `"ve
 - [ ] Refresh lockfile if needed: `cd packages/client && npm install`
 - [ ] Update any docs that pin `@useapron/client@` (README / BINDING / package README)
 - [ ] Merge to `main` and wait for CI
-- [ ] Tag and push:
+- [ ] Preferred:
+
+```bash
+scripts/release-npm.sh client X.Y.Z --dry-run
+scripts/release-npm.sh client X.Y.Z
+```
+
+Manual equivalent:
 
 ```bash
 git checkout main && git pull --ff-only origin main
@@ -112,7 +126,14 @@ Seat depends on `@useapron/client`. **Never publish** with `"@useapron/client": 
 - [ ] Refresh lock from the registry: `cd packages/seat && rm -rf node_modules && npm install`
 - [ ] Set seat `version` if needed; update package README pins
 - [ ] Merge to `main` and wait for CI (seat job builds sibling client only when the lock still uses `file:`; registry installs use the published tarball)
-- [ ] Tag and push:
+- [ ] Preferred:
+
+```bash
+scripts/release-npm.sh seat X.Y.Z --dry-run
+scripts/release-npm.sh seat X.Y.Z
+```
+
+Manual equivalent:
 
 ```bash
 git checkout main && git pull --ff-only origin main
@@ -129,16 +150,8 @@ git push origin seat-vX.Y.Z
 
 Versions already on `main`: client **0.1.3**, seat **0.1.3**. Suggested order:
 
-1. Tag **`client-v0.1.3`** (no further bump required if `package.json` already says `0.1.3`)
+1. `scripts/release-npm.sh client 0.1.3` (no further bump if `package.json` already says `0.1.3`)
 2. PR: seat dependency `file:../client` → `^0.1.3`, refresh `package-lock.json`, merge
-3. Tag **`seat-v0.1.3`**
+3. `scripts/release-npm.sh seat 0.1.3`
 
----
-
-## Planned
-
-Tracked in [release_mechanisms.plan.md](../.cursor/plans/release_mechanisms.plan.md):
-
-- Optional `scripts/release-runtime.sh` / `scripts/release-npm.sh`
-
-Runtime `v*` → Latest GitHub Release and npm `client-v*` / `seat-v*` → non-Latest Releases are live — see tracks above.
+Helper scripts: [`scripts/release-runtime.sh`](../scripts/release-runtime.sh), [`scripts/release-npm.sh`](../scripts/release-npm.sh).

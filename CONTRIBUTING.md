@@ -34,7 +34,7 @@ Compose golden path (lease → act → recycle → recordings):
 
 Compose smoke checklist: [docs/oss-smoke.md](docs/oss-smoke.md). Bind examples: [BINDING.md](BINDING.md).
 
-Cutting tags / npm (`v*`, `client-v*`, `seat-v*`): [docs/release.md](docs/release.md).
+Cutting tags / npm (`v*`, `client-v*`, `seat-v*`): [docs/release.md](docs/release.md). Helpers: `scripts/release-runtime.sh`, `scripts/release-npm.sh` (`--dry-run` first).
 
 ## Pull requests
 
