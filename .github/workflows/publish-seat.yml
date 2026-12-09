@@ -72,7 +72,7 @@ jobs:
           npm --version
           node --version
 
-      - name: Refuse file: client dependency on publish
+      - name: "Refuse file: client dependency on publish"
         run: |
           set -euo pipefail
           DEP="$(node -p "require('./package.json').dependencies['@useapron/client']")"
