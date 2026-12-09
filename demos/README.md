@@ -10,7 +10,7 @@ Runnable examples against a **local** Apron gateway. Inference stays outside —
 
 **vs `scripts/`:** `scripts/oss-smoke.sh` is the CI/release golden path (lease/act/recordings). Demos are pedagogical and may require optional features (`UTILITY_TOOLS=1`).
 
-**vs `packages/`:** Prefer demos for copy-paste learning. Wire the same HTTP into `@useapron/client` only when the API sticks.
+**vs `packages/`:** Prefer demos for copy-paste HTTP learning. Product path: `@useapron/client` `type: "utility"` and `@useapron/seat` `kind: "utility"` (≥0.1.3).
 
 ## Prerequisites
 

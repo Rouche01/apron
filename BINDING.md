@@ -72,11 +72,11 @@ curl -s -H "$AUTH" -X DELETE "$GW/v1/sessions/$SID"
 # → { "ok": true, "session_id": "...", "parked": true }
 ```
 
-### Seat utilities (spike — desktop only)
+### Seat utilities (desktop only)
 
-Optional Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `SEAT_WORK_DIR` (default `/home/agent/work`) — the **seat work dir** (hot, wiped on recycle). That is not a durable API **workspace** (planned: portable/forkable artifact identity). Phone seats return **404**.
+Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `SEAT_WORK_DIR` (default `/home/agent/work`) — the **seat work dir** (hot, wiped on recycle). That is not a durable API **workspace** (planned: portable/forkable artifact identity). Phone seats return **404**.
 
-Scripted agent demo (lease → screenshot → utility search/describe/run → recycle): [`demos/utility_loop.py`](demos/utility_loop.py).
+Also via [`@useapron/client`](packages/client) `execute({ type: "utility", … })` and [`@useapron/seat`](packages/seat) `decide` → `{ kind: "utility", utility: {…} }` (§6–7). Scripted HTTP demo: [`demos/utility_loop.py`](demos/utility_loop.py).
 
 ```bash
 # Enable in .env then rebuild/restart workers: UTILITY_TOOLS=1
@@ -323,9 +323,9 @@ curl -s -H "$AUTH" -H 'Content-Type: application/json' \
 
 ## 6. TypeScript client (`@useapron/client`)
 
-Typed wrapper around the same `/v1` routes. **No LLM inside** — pass screenshots to your model, then `execute({ type: "action", … })`.
+Typed wrapper around the same `/v1` routes. **No LLM inside** — pass screenshots to your model, then `execute({ type: "action" | "utility", … })`.
 
-Compatibility: client **0.1.x** targets gateway OpenAPI **0.3.x** / [`docs/v1.md`](docs/v1.md). Breaking `/v1` changes need a new API prefix or a client major bump.
+Compatibility: client **0.1.x** (utility + lease `record` from **0.1.3**) targets gateway OpenAPI **0.3.x** / [`docs/v1.md`](docs/v1.md). Breaking `/v1` changes need a new API prefix or a client major bump.
 
 ```bash
 npm install @useapron/client
@@ -343,7 +343,7 @@ const engine = new ComputerEngine({
 
 const lease = await engine.execute({
   type: "lease",
-  params: { job_id: "demo-job", ttl_sec: 600 },
+  params: { job_id: "demo-job", ttl_sec: 600, record: true },
 });
 if (!lease.success) throw new Error(lease.error);
 
@@ -356,6 +356,13 @@ try {
     type: "action",
     params: { action: { type: "key", text: "ctrl+l" } },
   });
+  // Desktop only — worker UTILITY_TOOLS=1
+  await engine.execute({
+    type: "utility",
+    params: {
+      utility: { op: "run", tool: "kebab-case", argv: ["Hello Apron"] },
+    },
+  });
 } finally {
   // Soft park: await engine.execute({ type: "release", params: {} });
   await engine.execute({ type: "recycle", params: {} });
@@ -366,11 +373,11 @@ Phone: `params: { kind: "phone" }` on lease, or `claimPhoneSeat(engine)`. Deskto
 
 ## 7. Seat loop (`@useapron/seat`)
 
-Higher-level **observe → decide → act** chassis on top of `@useapron/client`. Still **no LLM inside** — you inject `decide` (vision model, heuristics, or a stub).
+Higher-level **observe → decide → act|utility** chassis on top of `@useapron/client`. Still **no LLM inside** — you inject `decide` (vision model, heuristics, or a stub).
 
 | Layer | Package | Role |
 |-------|---------|------|
-| HTTP | `@useapron/client` | lease / screenshot / observe / action / park |
+| HTTP | `@useapron/client` | lease / screenshot / observe / action / utility / park |
 | Loop | `@useapron/seat` | timing, stuck guards, `runSeatPolicyLoop` |
 | Brain | your code | `SeatDecider` + prompts (BYO) |
 
@@ -396,6 +403,7 @@ const engine = new ComputerEngine({
 async function decide(input: SeatDecideInput): Promise<SeatDecision> {
   // … send input.observation.imageBase64 to your vision model …
   // return { kind: "act", action: { type: "click", x: 100, y: 200 } };
+  // return { kind: "utility", utility: { op: "run", tool: "kebab-case", argv: ["Hi"] } };
   if (input.iteration >= input.maxIterations) {
     return { kind: "done", reason: "max steps" };
   }
@@ -403,7 +411,10 @@ async function decide(input: SeatDecideInput): Promise<SeatDecision> {
 }
 
 const result = await runSeatPolicyLoop(engine, {
-  goal: { text: "Find the pricing page" },
+  goal: {
+    text: "Find the pricing page",
+    // optional: allowedUtilityOps: ["search", "describe", "run"],
+  },
   timing: defaultSeatTiming({ exitRateMu: 0 }),
   maxIterations: 12,
   decide: { decide },
@@ -414,7 +425,7 @@ const result = await runSeatPolicyLoop(engine, {
 console.log(result.stoppedReason, result.steps.length, result.vncUrl);
 ```
 
-Phone: `leaseKind: "phone"` and `captureObserveObservation(engine, iteration)`. Optional stuck guards: `maxSameActionStreak`, `maxSameScreenStreak`. Package README: [`packages/seat/README.md`](packages/seat/README.md).
+Phone: `leaseKind: "phone"` and `captureObserveObservation(engine, iteration)` (utility still 404 on phone). Optional stuck guards: `maxSameActionStreak`, `maxSameScreenStreak` (utility uses `utilityFingerprint`). Package README: [`packages/seat/README.md`](packages/seat/README.md).
 
 ## 8. Minimal Python bind
 
