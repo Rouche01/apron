@@ -148,10 +148,14 @@ git push origin seat-vX.Y.Z
 
 ### Next npm cut after utility bake-in
 
-Versions already on `main`: client **0.1.3**, seat **0.1.3**. Suggested order:
+- Client **0.1.3** is on npm (`client-v0.1.3`).
+- Seat **0.1.3** package version is ready; depend on `^0.1.3` from the registry (this PR), then:
 
-1. `scripts/release-npm.sh client 0.1.3` (no further bump if `package.json` already says `0.1.3`)
-2. PR: seat dependency `file:../client` → `^0.1.3`, refresh `package-lock.json`, merge
-3. `scripts/release-npm.sh seat 0.1.3`
+```bash
+scripts/release-npm.sh seat 0.1.3 --dry-run
+scripts/release-npm.sh seat 0.1.3
+```
+
+Ensure `@useapron/seat` Trusted Publisher points at `publish-seat.yml` and is validated within 48h of creating the config.
 
 Helper scripts: [`scripts/release-runtime.sh`](../scripts/release-runtime.sh), [`scripts/release-npm.sh`](../scripts/release-npm.sh).
