@@ -173,6 +173,8 @@ export class ComputerEngine {
           return await this.observe(action);
         case "action":
           return await this.desktopAction(action);
+        case "utility":
+          return await this.utility(action);
         case "heartbeat":
           return await this.heartbeat(action);
         case "reset":
@@ -205,6 +207,7 @@ export class ComputerEngine {
       job_id?: string;
       ttl_sec: number;
       kind?: ComputerSeatKind;
+      record?: boolean;
     } = {
       agent_id: action.params.agent_id ?? this.agentId,
       job_id: action.params.job_id,
@@ -212,6 +215,9 @@ export class ComputerEngine {
     };
     if (action.params.kind) {
       body.kind = action.params.kind;
+    }
+    if (typeof action.params.record === "boolean") {
+      body.record = action.params.record;
     }
     const res = await this.request("POST", "/v1/sessions", body, {
       jobId: action.params.job_id,
@@ -366,6 +372,39 @@ export class ComputerEngine {
     return { success: true, data };
   }
 
+  private async utility(action: ComputerEngineAction): Promise<ComputerResult> {
+    const sid = this.requireSession();
+    const payload = action.params.utility;
+    if (!payload?.op) {
+      return {
+        success: false,
+        error: 'utility requires params.utility with an "op" field',
+      };
+    }
+    const body: Record<string, unknown> = { op: payload.op };
+    if (payload.query != null) body.query = payload.query;
+    if (payload.tool != null) body.tool = payload.tool;
+    if (payload.argv != null) body.argv = payload.argv;
+    if (payload.args != null) body.args = payload.args;
+
+    const res = await this.request(
+      "POST",
+      `/v1/sessions/${sid}/utility`,
+      body
+    );
+    if (!res.ok) {
+      return {
+        success: false,
+        error: `utility failed (${res.status}): ${await this.readBody(res)}`,
+      };
+    }
+    const data = (await res.json().catch(() => ({ ok: true }))) as Record<
+      string,
+      unknown
+    >;
+    return { success: true, data };
+  }
+
   private async heartbeat(action: ComputerEngineAction): Promise<ComputerResult> {
     const sid = this.requireSession();
     const res = await this.request(
@@ -510,6 +549,7 @@ export class ComputerEngine {
       expires_at: lease.expires_at,
       ...(lease.kind != null ? { kind: lease.kind } : {}),
       ...(lease.seat_id != null ? { seat_id: lease.seat_id } : {}),
+      ...(lease.recording != null ? { recording: lease.recording } : {}),
     };
   }
 

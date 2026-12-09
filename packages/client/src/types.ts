@@ -28,6 +28,18 @@ export interface ComputerActionPayload {
   ref?: string;
 }
 
+/**
+ * Body for POST .../utility (desktop Kimoyo toolbox; phone → 404).
+ * Worker must enable UTILITY_TOOLS=1.
+ */
+export interface ComputerUtilityPayload {
+  op: "search" | "describe" | "run";
+  query?: string;
+  tool?: string;
+  argv?: string[];
+  args?: Record<string, unknown>;
+}
+
 /** One UIAutomator element from GET .../observe (phone). */
 export interface ComputerObserveElement {
   ref?: string;
@@ -57,6 +69,8 @@ export interface ComputerLeaseParams {
   ttl_sec?: number;
   /** Seat kind for POST /v1/sessions. Omit for gateway default (desktop). */
   kind?: ComputerSeatKind;
+  /** Opt-in session recording journal on lease. */
+  record?: boolean;
 }
 
 export interface ComputerActionParams {
@@ -66,12 +80,16 @@ export interface ComputerActionParams {
   ttl_sec?: number;
   /** lease — seat kind (`desktop` | `phone`); omit = desktop */
   kind?: ComputerSeatKind;
+  /** lease — start recording journal when true */
+  record?: boolean;
   /**
    * acquire — session to reattach (default: last soft-parked session on this engine).
    */
   session_id?: string;
   /** action — forwarded to gateway */
   action?: ComputerActionPayload;
+  /** utility — forwarded to POST .../utility (desktop) */
+  utility?: ComputerUtilityPayload;
   /** observe — cap on UIAutomator elements (gateway default 200, max 500) */
   max_elements?: number;
 }
@@ -84,6 +102,7 @@ export interface ComputerActionParams {
  * - `acquire` — re-lease a parked desktop by session_id
  * - `lease` with the same `job_id` also reattaches a parked slot (gateway-side)
  * - `observe` — phone: screenshot + UIAutomator elements (desktop workers return 404)
+ * - `utility` — desktop Kimoyo search/describe/run (phone → 404; needs UTILITY_TOOLS=1)
  */
 export type ComputerActionType =
   | "lease"
@@ -91,6 +110,7 @@ export type ComputerActionType =
   | "screenshot"
   | "observe"
   | "action"
+  | "utility"
   | "heartbeat"
   | "reset"
   | "release"
@@ -112,6 +132,8 @@ export interface ComputerLeaseInfo {
   kind?: ComputerSeatKind | null;
   /** Inventory seat id from gateway when present. */
   seat_id?: string | null;
+  /** True when the lease journal is on. */
+  recording?: boolean | null;
 }
 
 /** One row from GET /v1/seats. */

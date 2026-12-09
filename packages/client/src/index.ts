@@ -15,6 +15,7 @@ export type {
   ComputerObserveResult,
   ComputerResult,
   ComputerSeatKind,
+  ComputerUtilityPayload,
   GatewaySeat,
 } from "./types.js";
 
