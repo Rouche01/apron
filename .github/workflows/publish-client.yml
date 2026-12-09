@@ -14,6 +14,9 @@
 #   1. Bump version in packages/client/package.json
 #   2. Merge to default branch
 #   3. git tag client-vX.Y.Z && git push origin client-vX.Y.Z
+#
+# Also creates a GitHub Release for the tag (not Latest — runtime v* owns Latest).
+# Checklist: docs/release.md
 
 name: Publish client
 
@@ -23,7 +26,7 @@ on:
       - "client-v*"
 
 permissions:
-  contents: read
+  contents: write # GitHub Release (not Latest)
   id-token: write # OIDC for npm trusted publishing
 
 # One run per tag — overlapping re-runs / double pushes cancel the older one
@@ -86,3 +89,30 @@ jobs:
             exit 0
           fi
           npm publish --access public
+
+      # Do not steal Latest — runtime v* owns /releases/latest.
+      - name: Create GitHub Release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PKG="${TAG#client-v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Client ${PKG}" \
+              --latest=false
+            echo "Updated existing GitHub Release $TAG (not Latest)"
+            exit 0
+          fi
+          NOTES="$(printf '%s\n' \
+            "\`@useapron/client@${PKG}\` — typed HTTP client for the Apron gateway." \
+            "Runtime / Compose pins ship on \`v*\` releases (GitHub Latest)." \
+            "" \
+            "npm: \`npm view @useapron/client version\`")"
+          gh release create "$TAG" \
+            --title "Client ${PKG}" \
+            --latest=false \
+            --notes "$NOTES"
+          echo "Created GitHub Release $TAG (not Latest)"

@@ -9,8 +9,8 @@ Public OSS hygiene (secrets, first public tag): [oss-launch.md](oss-launch.md). 
 | Track | Tag | What it triggers today | GitHub “Latest” |
 |-------|-----|------------------------|-----------------|
 | Runtime / OSS | `vX.Y.Z` (e.g. `v0.1.0`) | Annotated tag → [`.github/workflows/release.yml`](../.github/workflows/release.yml) GitHub Release (**Latest**). Requires [`docs/releases/vX.Y.Z.md`](releases/) on the tagged commit | **Yes** — newest runtime `v*` |
-| Client | `client-vX.Y.Z` | [`.github/workflows/publish-client.yml`](../.github/workflows/publish-client.yml) → npm Trusted Publisher for `@useapron/client` | No (planned: non-Latest GitHub Release) |
-| Seat | `seat-vX.Y.Z` | [`.github/workflows/publish-seat.yml`](../.github/workflows/publish-seat.yml) → npm Trusted Publisher for `@useapron/seat` | No (planned: non-Latest GitHub Release) |
+| Client | `client-vX.Y.Z` | [`.github/workflows/publish-client.yml`](../.github/workflows/publish-client.yml) → npm Trusted Publisher for `@useapron/client` **and** a GitHub Release (**not** Latest) | No |
+| Seat | `seat-vX.Y.Z` | [`.github/workflows/publish-seat.yml`](../.github/workflows/publish-seat.yml) → npm Trusted Publisher for `@useapron/seat` **and** a GitHub Release (**not** Latest) | No |
 | MCP (future) | `mcp-vX.Y.Z` | Not shipped yet — [mcp_server.plan.md](../.cursor/plans/mcp_server.plan.md) | No |
 
 **Order when client and seat both bump:** merge bumps on `main` → tag **`client-v*`** → wait for npm → point seat at the published `^X.Y.Z` (not `file:../client`) → tag **`seat-v*`**.
@@ -86,8 +86,9 @@ git tag client-vX.Y.Z
 git push origin client-vX.Y.Z
 ```
 
-- [ ] Confirm Actions: **Publish client** succeeded
+- [ ] Confirm Actions: **Publish client** succeeded (npm **and** GitHub Release `Client X.Y.Z`, not Latest)
 - [ ] Confirm npm: `npm view @useapron/client version` → `X.Y.Z`
+- [ ] Confirm GitHub: Releases lists **Client X.Y.Z**; Latest badge stays on the newest runtime `v*`
 
 ### Verify
 
@@ -119,9 +120,10 @@ git tag seat-vX.Y.Z
 git push origin seat-vX.Y.Z
 ```
 
-- [ ] Confirm Actions: **Publish seat** succeeded
+- [ ] Confirm Actions: **Publish seat** succeeded (npm **and** GitHub Release `Seat X.Y.Z`, not Latest)
 - [ ] Confirm npm: `npm view @useapron/seat version` → `X.Y.Z`
 - [ ] Confirm dependency: `npm view @useapron/seat@X.Y.Z dependencies`
+- [ ] Confirm GitHub: Releases lists **Seat X.Y.Z**; Latest badge stays on the newest runtime `v*`
 
 ### Next npm cut after utility bake-in
 
@@ -133,11 +135,10 @@ Versions already on `main`: client **0.1.3**, seat **0.1.3**. Suggested order:
 
 ---
 
-## Planned (not required for the first client/seat tags)
+## Planned
 
 Tracked in [release_mechanisms.plan.md](../.cursor/plans/release_mechanisms.plan.md):
 
-- After npm publish: GitHub Releases for `client-v*` / `seat-v*` with `make_latest: false`
 - Optional `scripts/release-runtime.sh` / `scripts/release-npm.sh`
 
-Runtime notes + `v*` → GitHub Release (**Latest**) are live — see Runtime section above.
+Runtime `v*` → Latest GitHub Release and npm `client-v*` / `seat-v*` → non-Latest Releases are live — see tracks above.

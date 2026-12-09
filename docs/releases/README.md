@@ -11,4 +11,4 @@ Template: [`_TEMPLATE.md`](_TEMPLATE.md). Maintainer checklist: [../release.md](
 
 Narrative changelog (human-edited): [`../../CHANGELOG.md`](../../CHANGELOG.md). When cutting a runtime release, move **Unreleased** bullets into CHANGELOG and mirror the story here for the GitHub Release page.
 
-npm tags (`client-v*` / `seat-v*`) do **not** use this folder yet (short notes from the publish workflows).
+npm tags (`client-v*` / `seat-v*`) use short notes generated in the publish workflows (GitHub Releases marked **not** Latest). They do not need files in this folder.
