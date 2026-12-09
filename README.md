@@ -82,9 +82,13 @@ After `docker compose up --build -d`:
 
 ```bash
 ./scripts/oss-smoke.sh
+
+# Optional: seat utilities demo (needs UTILITY_TOOLS=1 on workers)
+python3 demos/utility_loop.py
 ```
 
 Release gate (clone → lease → act → recycle → recordings + CI): [docs/oss-smoke.md](docs/oss-smoke.md).  
+More demos: [`demos/`](demos/).  
 Public launch hygiene (secrets, tag): [docs/oss-launch.md](docs/oss-launch.md) · [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing

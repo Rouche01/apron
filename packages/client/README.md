@@ -1,6 +1,6 @@
 # `@useapron/client`
 
-Typed HTTP client for the [Apron](../..) gateway: lease / screenshot / observe / action / park / recycle.
+Typed HTTP client for the [Apron](../..) gateway: lease / screenshot / observe / action / utility / park / recycle.
 
 | | |
 |--|--|
@@ -50,7 +50,7 @@ const engine = new ComputerEngine({
 
 const lease = await engine.execute({
   type: "lease",
-  params: { job_id: "demo-job", ttl_sec: 600 },
+  params: { job_id: "demo-job", ttl_sec: 600, record: true },
 });
 if (!lease.success) throw new Error(lease.error);
 
@@ -58,10 +58,17 @@ console.log("Watch:", engine.getVncUrl());
 
 try {
   const shot = await engine.execute({ type: "screenshot", params: {} });
-  // … model(shot.data?.image) …
+  // ... model(shot.data?.image) ...
   await engine.execute({
     type: "action",
     params: { action: { type: "key", text: "ctrl+l" } },
+  });
+  // Desktop Kimoyo toolbox (worker UTILITY_TOOLS=1; phone -> 404)
+  await engine.execute({
+    type: "utility",
+    params: {
+      utility: { op: "run", tool: "kebab-case", argv: ["Hello Apron"] },
+    },
   });
 } finally {
   // Soft park (warm): await engine.execute({ type: "release", params: {} });
@@ -69,7 +76,11 @@ try {
 }
 ```
 
-Helpers: `ComputerTaskRunner` + builtins `open_url` / `capture_frame` / `tour_urls`, or `navigateToUrl(engine, url)`.
+Helpers: `ComputerTaskRunner` + builtins `open_url` / `capture_frame` / `circ_urls`, or `navigateToUrl(engine, url)`.
+
+### Seat utilities
+
+`execute({ type: "utility", params: { utility: { op, query?, tool?, argv?, args? } } })` → `POST /v1/sessions/{id}/utility`. Ops: `search` | `describe` | `run`. Requires a leased **desktop** with `UTILITY_TOOLS=1` on the worker.
 
 ## Phone
 

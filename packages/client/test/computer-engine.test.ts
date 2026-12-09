@@ -498,4 +498,112 @@ describe("ComputerEngine", () => {
     assert.equal(result.success, false);
     assert.match(result.error ?? "", /no leased session/);
   });
+
+  it("leases with record=true and posts utility search/run", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        assert.deepEqual(body, {
+          agent_id: "ce",
+          job_id: "util-job",
+          ttl_sec: 600,
+          record: true,
+        });
+        return {
+          status: 200,
+          json: { ...leaseJson(), recording: true, kind: "desktop", seat_id: "desk1" },
+        };
+      },
+      "POST /v1/sessions/sess-1/utility": ({ body }) => {
+        const b = body as { op?: string; query?: string; tool?: string; argv?: string[] };
+        if (b.op === "search") {
+          assert.equal(b.query, "pdf merge");
+          return {
+            status: 200,
+            json: { ok: true, op: "search", result: { tools: [{ name: "pdf-merge" }] } },
+          };
+        }
+        assert.equal(b.op, "run");
+        assert.equal(b.tool, "kebab-case");
+        assert.deepEqual(b.argv, ["Hello Apron"]);
+        return {
+          status: 200,
+          json: {
+            ok: true,
+            op: "run",
+            tool: "kebab-case",
+            result: { result: "hello-apron" },
+          },
+        };
+      },
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      agentId: "ce",
+      fetch: fetchImpl,
+    });
+
+    const lease = await engine.execute({
+      type: "lease",
+      params: { job_id: "util-job", record: true },
+    });
+    assert.equal(lease.success, true);
+    assert.equal(lease.data?.recording, true);
+
+    const search = await engine.execute({
+      type: "utility",
+      params: { utility: { op: "search", query: "pdf merge" } },
+    });
+    assert.equal(search.success, true);
+    assert.equal(search.data?.op, "search");
+
+    const run = await engine.execute({
+      type: "utility",
+      params: {
+        utility: { op: "run", tool: "kebab-case", argv: ["Hello Apron"] },
+      },
+    });
+    assert.equal(run.success, true);
+    assert.equal(run.data?.ok, true);
+  });
+
+  it("surfaces utility 404 when tools are disabled", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({ status: 200, json: leaseJson() }),
+      "POST /v1/sessions/sess-1/utility": () => ({
+        status: 404,
+        json: { detail: "utilities disabled" },
+      }),
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      fetch: fetchImpl,
+    });
+    await engine.execute({ type: "lease", params: {} });
+    const result = await engine.execute({
+      type: "utility",
+      params: { utility: { op: "search", query: "x" } },
+    });
+    assert.equal(result.success, false);
+    assert.match(result.error ?? "", /404/);
+    assert.match(result.error ?? "", /utilities disabled/);
+  });
+
+  it("rejects utility without params.utility.op", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({ status: 200, json: leaseJson() }),
+    });
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      fetch: fetchImpl,
+    });
+    await engine.execute({ type: "lease", params: {} });
+    const result = await engine.execute({
+      type: "utility",
+      params: {},
+    });
+    assert.equal(result.success, false);
+    assert.match(result.error ?? "", /params\.utility/);
+  });
 });

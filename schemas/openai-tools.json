@@ -7,11 +7,12 @@
     "lease_body_kind": "desktop | phone (default desktop)",
     "screenshot": "GET /v1/sessions/{session_id}/screenshot",
     "action": "POST /v1/sessions/{session_id}/action",
+    "utility": "POST /v1/sessions/{session_id}/utility",
     "heartbeat": "POST /v1/sessions/{session_id}/heartbeat",
     "release": "DELETE /v1/sessions/{session_id}"
   },
   "seat_kinds": {
-    "desktop": ["computer_screenshot", "computer_click", "computer_double_click", "computer_right_click", "computer_move", "computer_type", "computer_key", "computer_scroll"],
+    "desktop": ["computer_screenshot", "computer_click", "computer_double_click", "computer_right_click", "computer_move", "computer_type", "computer_key", "computer_scroll", "computer_utility"],
     "phone": ["computer_screenshot", "computer_click", "computer_long_press", "computer_swipe", "computer_scroll", "computer_type", "computer_key", "computer_launch"]
   },
   "tools": [
@@ -276,6 +277,56 @@
         }
       },
       "seat_kinds": ["phone"]
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "computer_utility",
+        "description": "Desktop only: Kimoyo toolbox on the leased seat (search / describe / run under SEAT_WORK_DIR). Requires UTILITY_TOOLS=1 on the worker. Phone sessions return 404. Prefer search then describe before run when the tool name is unknown.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": ["search", "describe", "run"],
+              "description": "search: find tools by query; describe: schema for one tool; run: execute a tool"
+            },
+            "query": {
+              "type": "string",
+              "description": "Required for op=search — natural-language tool search"
+            },
+            "tool": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "description": "Kebab-case tool id for op=describe or op=run"
+            },
+            "argv": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Positional CLI args for op=run (alternative to args)"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Named args for op=run (mapped to kimoyo flags; paths relative to SEAT_WORK_DIR)"
+            }
+          },
+          "required": ["op"],
+          "additionalProperties": false
+        }
+      },
+      "http": {
+        "method": "POST",
+        "path": "/v1/sessions/{session_id}/utility",
+        "body": {
+          "op": "$op",
+          "query": "$query",
+          "tool": "$tool",
+          "argv": "$argv",
+          "args": "$args"
+        }
+      },
+      "seat_kinds": ["desktop"]
     }
   ]
 }

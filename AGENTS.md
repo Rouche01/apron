@@ -24,7 +24,8 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/workers/` | **Burst WorkerFactory** — disabled by default; k3s backend for on-demand seats |
 | `deploy/k3s/` | **k3s manifests** — namespace + desktop burst Job template |
 | `docker-compose.yml` | `gateway` + `worker-1` + `worker-2`; optional `phone` / `phone-cloud` profiles |
-| `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps for any agent host |
+| `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps (incl. `computer_utility`) for any agent host |
+| `packages/client` · `packages/seat` | `@useapron/client` / `@useapron/seat` — typed HTTP + policy loop (utility from 0.1.3) |
 | `profile/` + `scripts/` | Firefox profile / launch helpers |
 
 ## Run (local)
@@ -86,6 +87,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/sessions/{id}/screenshot` | Base64 PNG |
 | `GET` | `/v1/sessions/{id}/observe` | Phone: PNG + trimmed UIAutomator `elements[]` (desktop: 404) |
 | `POST` | `/v1/sessions/{id}/action` | Forward to worker (`click`/`tap`, `swipe`, `type`, `key`, `launch`, `ref`, …) |
+| `POST` | `/v1/sessions/{id}/utility` | Kimoyo search/describe/run on desktop (`UTILITY_TOOLS=1`); phone → 404; `@useapron/client` / `@useapron/seat` ≥0.1.3 |
 | `GET` | `/v1/recordings` | List journals (`job_id` / `kind` / `limit`); survives park/recycle |
 | `GET` | `/v1/recordings/{id}` | Manifest (meta + events; frame paths, not base64) |
 | `GET` | `/v1/recordings/{id}/frames/{name}` | Raw PNG frame |
@@ -99,7 +101,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `POST` | `/v1/seats/{id}/unbind` | Phone (physical): clear runtime bind — refused on cloud seats |
 | `GET` | `/health` · `/ready` | Ops aggregates |
 
-Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /session/reset`.
+Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/reset`.
 
 Phone worker env: `ADB_SERIAL` (required if multiple devices), `ADB_CONNECT` (optional `host:port`), `ALLOW_EMPTY_DEVICE` (cloud worker: healthy before bind), `RESET_FORCE_STOP_PACKAGES` / `RECYCLE_CLEAR_PACKAGES` (comma package lists). Soft park → force-stop; recycle / idle wipe → `pm clear`.
 
@@ -152,6 +154,8 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `PHONE_HARNESS_TIMEOUT_SEC` | Cloud session lifetime floor (default max(SESSION+PARKED, 900)) |
 | `PHONE_HARNESS_PROFILE_ID` | Optional persistent harness profile |
 | `REQUIRE_WORKER_INVENTORY` | Compose/`Dockerfile.gateway` set to `1` — refuse legacy URL lists |
+| `UTILITY_TOOLS` | `1` → desktop worker Kimoyo toolbox (`POST …/utility`); default off |
+| `SEAT_WORK_DIR` | Hot seat files for utilities (default `/home/agent/work`; wiped on recycle) |
 | `SESSION_TTL_SEC` / `PARKED_TTL_SEC` | Lease and parked idle TTLs |
 | `RECORDING_DIR` | Journal root (Compose volume `/data/recordings`) |
 | `RECORDING_TTL_SEC` | Delete journals after this (default 7d); **not** the same as park TTL |

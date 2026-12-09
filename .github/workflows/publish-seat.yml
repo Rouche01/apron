@@ -11,9 +11,10 @@
 # Requires: npm CLI ≥ 11.5.1, Node ≥ 22.14, GitHub-hosted runner.
 #
 # Release:
-#   1. Bump version in packages/seat/package.json
-#   2. Merge to default branch
-#   3. git tag seat-vX.Y.Z && git push origin seat-vX.Y.Z
+#   1. Publish matching @useapron/client first (client-v*)
+#   2. Point packages/seat dependency at "^X.Y.Z" (not file:../client); refresh lock
+#   3. Bump version in packages/seat/package.json if needed; merge to default branch
+#   4. git tag seat-vX.Y.Z && git push origin seat-vX.Y.Z
 
 name: Publish seat
 
@@ -51,6 +52,12 @@ jobs:
       - name: Ensure npm ≥ 11.5.1
         run: npm install -g npm@latest
 
+      - name: Build local @useapron/client (file: lock / monorepo)
+        working-directory: packages/client
+        run: |
+          npm ci
+          npm run build
+
       - name: Install
         run: npm ci
 
@@ -67,6 +74,17 @@ jobs:
           echo "Publishing @useapron/seat@$PKG (tag $TAG)"
           npm --version
           node --version
+
+      - name: Refuse file: client dependency on publish
+        run: |
+          set -euo pipefail
+          DEP="$(node -p "require('./package.json').dependencies['@useapron/client']")"
+          case "$DEP" in
+            file:*)
+              echo "package.json still depends on $DEP — switch to a published ^version before seat-v* publish"
+              exit 1
+              ;;
+          esac
 
       - name: Test
         run: npm test

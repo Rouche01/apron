@@ -132,3 +132,77 @@ def test_lease_record_screenshot_list(client):
     assert gone.status_code == 200
     meta = store.get(sid)["meta"]
     assert meta.get("ended_at")
+
+
+def test_utility_proxy_and_recording(client):
+    tc, _store, fake = client
+    calls: list[tuple[str, dict | None]] = []
+
+    def fake_proxy_post(session_id: str, path: str, body=None):
+        calls.append((path, body))
+        if path == "/utility":
+            return 200, {
+                "ok": True,
+                "op": "run",
+                "tool": "kebab-case",
+                "duration_ms": 1,
+                "files": [],
+            }
+        return 200, {"ok": True}
+
+    fake.proxy_post = fake_proxy_post  # type: ignore[method-assign]
+
+    r = tc.post("/v1/sessions", json={"agent_id": "t", "record": True})
+    assert r.status_code == 200
+    sid = r.json()["session_id"]
+
+    util = tc.post(
+        f"/v1/sessions/{sid}/utility",
+        json={"op": "run", "tool": "kebab-case", "argv": ["Hello World"]},
+    )
+    assert util.status_code == 200, util.text
+    assert any(path == "/utility" for path, _ in calls)
+
+    manifest = tc.get(f"/v1/recordings/{sid}")
+    kinds = [e["kind"] for e in manifest.json()["events"]]
+    assert "utility" in kinds
+
+
+def test_utility_phone_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
+    monkeypatch.setattr(app_mod, "recordings", store)
+    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+
+    fake = SessionPool(
+        [
+            WorkerSpec(
+                id="phone1",
+                kind="phone",
+                url="http://phone-1:8003",
+                vnc_url="http://localhost:6083/watch.html",
+            )
+        ],
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+    )
+    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(
+        fake,
+        "proxy_post",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no proxy")),
+    )
+
+    tc = TestClient(app_mod.app)
+    # Physical phone requires seat_id pin (cloud-default lease would 503 here).
+    r = tc.post(
+        "/v1/sessions",
+        json={"kind": "phone", "seat_id": "phone1", "agent_id": "t"},
+    )
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    util = tc.post(
+        f"/v1/sessions/{sid}/utility",
+        json={"op": "search", "query": "pdf"},
+    )
+    assert util.status_code == 404
+    assert "desktop-only" in util.text

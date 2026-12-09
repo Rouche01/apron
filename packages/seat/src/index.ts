@@ -1,5 +1,5 @@
 /**
- * `@useapron/seat` — observe → decide → act loop on `@useapron/client`.
+ * `@useapron/seat` — observe → decide → act|utility loop on `@useapron/client`.
  *
  * Inference stays outside — inject a SeatDecider.
  */
@@ -18,6 +18,7 @@ export type {
   SeatProgressGuardResult,
   SeatStepRecord,
   SeatTimingConfig,
+  SeatUtilityOp,
   SeatWaitDistribution,
 } from "./types.js";
 
@@ -32,6 +33,10 @@ export {
   captureScreenshotObservation,
 } from "./observe.js";
 
-export { actionFingerprint, defaultScreenSignature } from "./stuck.js";
+export {
+  actionFingerprint,
+  defaultScreenSignature,
+  utilityFingerprint,
+} from "./stuck.js";
 
 export { runSeatPolicyLoop } from "./loop.js";

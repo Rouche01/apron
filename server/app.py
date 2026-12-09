@@ -5,9 +5,12 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+import utility as utility_mod
 
 app = FastAPI()
 
@@ -75,6 +78,7 @@ def health():
         "status": "ok" if ok else "degraded",
         "display": DISPLAY,
         "checks": checks,
+        "utility_tools": utility_mod.utilities_enabled(),
     }
     if geometry:
         body["geometry"] = geometry
@@ -137,6 +141,12 @@ def session_reset(_body: ResetBody = ResetBody()):
             status_code=500,
             detail=f"{START_FIREFOX} not found",
         ) from e
+    # Drop seat work dir (utility I/O) on hard wipe.
+    if _body.hard:
+        try:
+            utility_mod.clear_seat_work()
+        except OSError:
+            pass
     # Brief settle so the first screenshot/action is not mid-startup.
     time.sleep(1.5)
     return {"ok": True, "reset": "firefox", "profile": PROFILE_NAME, "hard": True}
@@ -183,3 +193,34 @@ def action(a: Action):
     else:
         raise HTTPException(status_code=400, detail=f"unknown action type: {a.type}")
     return {"ok": True}
+
+
+class UtilityBody(BaseModel):
+    op: str
+    query: str | None = None
+    tool: str | None = None
+    argv: list[str] | None = None
+    args: dict[str, Any] | None = Field(default=None)
+
+
+@app.post("/utility")
+def utility(body: UtilityBody):
+    """Kimoyo-shaped seat utilities (search / describe / run). Opt-in via UTILITY_TOOLS=1."""
+    if not utility_mod.utilities_enabled():
+        raise HTTPException(status_code=404, detail="utilities disabled")
+    try:
+        return utility_mod.handle_utility(
+            op=body.op,
+            query=body.query,
+            tool=body.tool,
+            argv=body.argv,
+            args=body.args,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except TimeoutError as e:
+        raise HTTPException(status_code=504, detail=str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e

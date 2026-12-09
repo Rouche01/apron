@@ -145,12 +145,13 @@ class SlidingWindowLimiter:
 
 
 def observe_path(path: str) -> bool:
-    """True for screenshot / observe / action control-plane paths."""
+    """True for screenshot / observe / action / utility control-plane paths."""
     p = (path or "").rstrip("/")
     return (
         p.endswith("/screenshot")
         or p.endswith("/observe")
         or p.endswith("/action")
+        or p.endswith("/utility")
     )
 
 

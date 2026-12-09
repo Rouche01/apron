@@ -2,14 +2,43 @@ import type {
   ComputerActionPayload,
   ComputerEngine,
 } from "@useapron/client";
-import { actionFingerprint, defaultScreenSignature } from "./stuck.js";
+import {
+  actionFingerprint,
+  defaultScreenSignature,
+  utilityFingerprint,
+} from "./stuck.js";
 import { sampleWaitMs, shouldExit } from "./timing.js";
 import type {
   SeatGoalBase,
   SeatLoopOptions,
   SeatLoopResult,
   SeatStepRecord,
+  SeatUtilityOp,
 } from "./types.js";
+
+function utilityOpAllowed(
+  goal: SeatGoalBase,
+  op: SeatUtilityOp
+): { ok: true } | { ok: false; error: string } {
+  const ops = goal.allowedUtilityOps;
+  if (ops && ops.length > 0) {
+    if (!ops.includes(op)) {
+      return {
+        ok: false,
+        error: `utility op "${op}" not in allowedUtilityOps`,
+      };
+    }
+    return { ok: true };
+  }
+  const actions = goal.allowedActions;
+  if (actions && actions.length > 0 && !actions.includes("utility")) {
+    return {
+      ok: false,
+      error: '"utility" not in allowedActions',
+    };
+  }
+  return { ok: true };
+}
 
 const sleepDefault = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -237,6 +266,100 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
           success: false,
           stoppedReason: "need_human",
           error: decision.reason ?? "needs human",
+          steps,
+          evidencePaths: evidencePaths.length ? evidencePaths : undefined,
+          vncUrl: engine.getVncUrl() ?? undefined,
+        };
+      }
+
+      if (decision.kind === "utility") {
+        if (!decision.utility?.op) {
+          record.actionOk = false;
+          record.actionError = 'decision kind "utility" missing utility.op';
+          steps.push(record);
+          return {
+            success: false,
+            stoppedReason: "error",
+            error: record.actionError,
+            steps,
+            evidencePaths: evidencePaths.length ? evidencePaths : undefined,
+            vncUrl: engine.getVncUrl() ?? undefined,
+          };
+        }
+
+        const allow = utilityOpAllowed(normalizedGoal, decision.utility.op);
+        if (!allow.ok) {
+          record.actionOk = false;
+          record.actionError = allow.error;
+          steps.push(record);
+          return {
+            success: false,
+            stoppedReason: "error",
+            error: record.actionError,
+            steps,
+            evidencePaths: evidencePaths.length ? evidencePaths : undefined,
+            vncUrl: engine.getVncUrl() ?? undefined,
+          };
+        }
+
+        const utilResult = await engine.execute({
+          type: "utility",
+          params: { utility: decision.utility },
+        });
+        record.actionOk = utilResult.success;
+        if (!utilResult.success) {
+          record.actionError = utilResult.error ?? "utility failed";
+          steps.push(record);
+          return {
+            success: false,
+            stoppedReason: "error",
+            error: record.actionError,
+            steps,
+            evidencePaths: evidencePaths.length ? evidencePaths : undefined,
+            vncUrl: engine.getVncUrl() ?? undefined,
+          };
+        }
+        steps.push(record);
+        // Utility is not a UI act: no settleAfterAction, no hasActed.
+
+        if (actionStreakEnabled) {
+          const fp = utilityFingerprint(decision.utility);
+          if (fp === lastActionFp) {
+            actionStreak += 1;
+          } else {
+            lastActionFp = fp;
+            actionStreak = 1;
+          }
+          if (actionStreak >= maxSameActionStreak!) {
+            return stuckResult(
+              steps,
+              evidencePaths,
+              engine,
+              `same utility ${actionStreak} times (maxSameActionStreak=${maxSameActionStreak}): ${fp}`
+            );
+          }
+        }
+
+        if (shouldExit(timing.exitRateMu, random)) {
+          return {
+            success: true,
+            stoppedReason: "exit_hazard",
+            steps,
+            evidencePaths: evidencePaths.length ? evidencePaths : undefined,
+            vncUrl: engine.getVncUrl() ?? undefined,
+          };
+        }
+        continue;
+      }
+
+      if (decision.kind !== "act") {
+        record.actionOk = false;
+        record.actionError = `unknown decision kind: ${String((decision as { kind?: string }).kind)}`;
+        steps.push(record);
+        return {
+          success: false,
+          stoppedReason: "error",
+          error: record.actionError,
           steps,
           evidencePaths: evidencePaths.length ? evidencePaths : undefined,
           vncUrl: engine.getVncUrl() ?? undefined,
