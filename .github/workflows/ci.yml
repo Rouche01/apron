@@ -89,7 +89,17 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: packages/seat/package-lock.json
+          # Seat locks @useapron/client as file:../client until 0.1.3 is on npm;
+          # build that sibling so types resolve under dist/.
+          cache-dependency-path: |
+            packages/seat/package-lock.json
+            packages/client/package-lock.json
+
+      - name: Build local @useapron/client
+        working-directory: packages/client
+        run: |
+          npm ci
+          npm run build
 
       - name: Install
         run: npm ci
