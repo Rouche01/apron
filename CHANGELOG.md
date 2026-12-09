@@ -6,9 +6,9 @@
 
 - Desktop seat utilities: Kimoyo `POST …/utility` (`UTILITY_TOOLS=1`, `SEAT_WORK_DIR`); `@useapron/client` / `@useapron/seat` **0.1.3**; `computer_utility` schema; [`demos/utility_loop.py`](demos/utility_loop.py)
 - Release tracks: [docs/release.md](docs/release.md), `docs/releases/`, runtime `v*` GitHub Release (Latest), npm `client-v*` / `seat-v*` non-Latest Releases, `scripts/release-*.sh`
-- Hosted: Stripe billing, abuse limits / tenant disable, [docs/hosted-ops.md](docs/hosted-ops.md) + health/backup scripts, security checks
 - Phone: wireless pairing, seat/device status; Compose amd64 compatibility where needed
 - Branding: Apron / `@useapron/*` docs and package names
+- (Also on this tag, for hosted operators) billing / abuse / [docs/hosted-ops.md](docs/hosted-ops.md) — see release notes **Notes**
 
 ## [v0.1.0] — OSS launch
 
