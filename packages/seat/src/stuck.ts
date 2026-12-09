@@ -1,4 +1,7 @@
-import type { ComputerActionPayload } from "@useapron/client";
+import type {
+  ComputerActionPayload,
+  ComputerUtilityPayload,
+} from "@useapron/client";
 import type { SeatObservation } from "./types.js";
 
 /** Default screen fingerprint: element list, else image length + edges. */
@@ -52,5 +55,15 @@ export function actionFingerprint(action: ComputerActionPayload): string {
   if (a.direction != null) parts.push(`direction=${JSON.stringify(a.direction)}`);
   if (a.amount != null) parts.push(`amount=${a.amount}`);
   if (a.duration_ms != null) parts.push(`duration_ms=${a.duration_ms}`);
+  return parts.join("&");
+}
+
+/** Stable fingerprint for same-utility streak comparison. */
+export function utilityFingerprint(utility: ComputerUtilityPayload): string {
+  const parts: string[] = [`op=${utility.op}`];
+  if (utility.query != null) parts.push(`query=${JSON.stringify(utility.query)}`);
+  if (utility.tool != null) parts.push(`tool=${JSON.stringify(utility.tool)}`);
+  if (utility.argv != null) parts.push(`argv=${JSON.stringify(utility.argv)}`);
+  if (utility.args != null) parts.push(`args=${JSON.stringify(utility.args)}`);
   return parts.join("&");
 }

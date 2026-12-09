@@ -1,10 +1,10 @@
 # `@useapron/seat`
 
-Seat policy loop for Apron: lease → wait → observe → decide → act → park.
+Seat policy loop for Apron: lease → wait → observe → decide → act|utility → park.
 
 | | |
 |--|--|
-| **Depends on** | [`@useapron/client`](../client) (`^0.1.1`) |
+| **Depends on** | [`@useapron/client`](../client) (`^0.1.3`) |
 | **Inference** | Out of scope — inject a `SeatDecider` (LLM or scripted) |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) · [`BINDING.md`](../../BINDING.md) §7 |
 | **License** | Apache-2.0 |
@@ -13,7 +13,7 @@ Seat policy loop for Apron: lease → wait → observe → decide → act → pa
 
 | Package | Role |
 |---------|------|
-| `@useapron/client` | Gateway HTTP — lease / screenshot / observe / action / park |
+| `@useapron/client` | Gateway HTTP — lease / screenshot / observe / action / utility / park |
 | `@useapron/seat` | Shared loop — timing, stuck guards, `runSeatPolicyLoop` |
 | Your agent | `decide()` — BYO vision model or heuristics |
 
@@ -51,6 +51,7 @@ const engine = new ComputerEngine({
 async function decide(input: SeatDecideInput): Promise<SeatDecision> {
   // Pass input.observation.imageBase64 (+ optional elements) to your model.
   // return { kind: "act", action: { type: "click", x: 100, y: 200 } };
+  // return { kind: "utility", utility: { op: "run", tool: "kebab-case", argv: ["Hi"] } };
   // return { kind: "need_human", reason: "CAPTCHA" };
   void input;
   return { kind: "done", reason: "stub" };
@@ -84,6 +85,10 @@ await runSeatPolicyLoop(engine, {
   maxSameScreenStreak: 6,
 });
 ```
+
+### Seat utilities
+
+`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", ... })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state.
 
 ## Develop
 

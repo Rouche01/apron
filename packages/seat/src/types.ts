@@ -2,6 +2,7 @@ import type {
   ComputerActionPayload,
   ComputerObserveElement,
   ComputerSeatKind,
+  ComputerUtilityPayload,
 } from "@useapron/client";
 
 export type SeatWaitDistribution = "exponential" | "lognormal";
@@ -29,13 +30,17 @@ export interface SeatObservation {
   meta?: Record<string, unknown>;
 }
 
-export type SeatDecisionKind = "act" | "done" | "need_human";
+export type SeatDecisionKind = "act" | "utility" | "done" | "need_human";
+
+export type SeatUtilityOp = ComputerUtilityPayload["op"];
 
 export interface SeatDecision {
   kind: SeatDecisionKind;
   reason?: string;
   /** Required when kind === "act" */
   action?: ComputerActionPayload;
+  /** Required when kind === "utility" (desktop Kimoyo; phone → 404) */
+  utility?: ComputerUtilityPayload;
 }
 
 export interface SeatStepRecord {
@@ -77,7 +82,14 @@ export interface SeatProgressGuardContext {
 /** Minimal goal shape required by the shared loop. */
 export interface SeatGoalBase {
   text: string;
+  /** When set, `act` action.type must be listed. */
   allowedActions?: string[];
+  /**
+   * When set, `utility` op must be listed.
+   * If unset and `allowedActions` is set, `"utility"` must appear in allowedActions.
+   * If neither allowlist applies, all utility ops are allowed.
+   */
+  allowedUtilityOps?: SeatUtilityOp[];
 }
 
 export interface SeatDecideInput<G extends SeatGoalBase = SeatGoalBase> {

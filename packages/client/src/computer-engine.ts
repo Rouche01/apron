@@ -421,11 +421,17 @@ export class ComputerEngine {
       };
     }
     const lease = (await res.json()) as ComputerLeaseInfo;
-    this.applyLease(lease);
+    // Gateway returns a full lease; ignore partial bodies so a bad mock/proxy
+    // cannot clear the local session mid-loop.
+    if (lease?.session_id) {
+      this.applyLease(lease);
+    }
     return {
       success: true,
       data: {
-        ...this.leaseResultData(lease),
+        ...(lease?.session_id
+          ? this.leaseResultData(lease)
+          : { session_id: sid }),
       },
     };
   }
