@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-- Hosted beta ops: [docs/hosted-ops.md](docs/hosted-ops.md), [`scripts/hosted-health-probe.sh`](scripts/hosted-health-probe.sh), [`scripts/recording-backup.sh`](scripts/recording-backup.sh)
+## [v0.2.0] — Utilities, packages 0.1.3, release tracks
+
+- Desktop seat utilities: Kimoyo `POST …/utility` (`UTILITY_TOOLS=1`, `SEAT_WORK_DIR`); `@useapron/client` / `@useapron/seat` **0.1.3**; `computer_utility` schema; [`demos/utility_loop.py`](demos/utility_loop.py)
+- Release tracks: [docs/release.md](docs/release.md), `docs/releases/`, runtime `v*` GitHub Release (Latest), npm `client-v*` / `seat-v*` non-Latest Releases, `scripts/release-*.sh`
+- Phone: wireless pairing, seat/device status; Compose amd64 compatibility where needed
+- Branding: Apron / `@useapron/*` docs and package names
+- (Also on this tag, for hosted operators) billing / abuse / [docs/hosted-ops.md](docs/hosted-ops.md) — see release notes **Notes**
 
 ## [v0.1.0] — OSS launch
 
