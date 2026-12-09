@@ -55,12 +55,6 @@ jobs:
       - name: Ensure npm ≥ 11.5.1
         run: npm install -g npm@latest
 
-      - name: Build local @useapron/client (file: lock / monorepo)
-        working-directory: packages/client
-        run: |
-          npm ci
-          npm run build
-
       - name: Install
         run: npm ci
 
