@@ -15,6 +15,9 @@
 #   2. Point packages/seat dependency at "^X.Y.Z" (not file:../client); refresh lock
 #   3. Bump version in packages/seat/package.json if needed; merge to default branch
 #   4. git tag seat-vX.Y.Z && git push origin seat-vX.Y.Z
+#
+# Also creates a GitHub Release for the tag (not Latest — runtime v* owns Latest).
+# Checklist: docs/release.md
 
 name: Publish seat
 
@@ -24,7 +27,7 @@ on:
       - "seat-v*"
 
 permissions:
-  contents: read
+  contents: write # GitHub Release (not Latest)
   id-token: write # OIDC for npm trusted publishing
 
 # One run per tag — overlapping re-runs / double pushes cancel the older one
@@ -104,3 +107,30 @@ jobs:
             exit 0
           fi
           npm publish --access public
+
+      # Do not steal Latest — runtime v* owns /releases/latest.
+      - name: Create GitHub Release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PKG="${TAG#seat-v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Seat ${PKG}" \
+              --latest=false
+            echo "Updated existing GitHub Release $TAG (not Latest)"
+            exit 0
+          fi
+          NOTES="$(printf '%s\n' \
+            "\`@useapron/seat@${PKG}\` — seat policy loop on top of @useapron/client." \
+            "Runtime / Compose pins ship on \`v*\` releases (GitHub Latest)." \
+            "" \
+            "npm: \`npm view @useapron/seat version\`")"
+          gh release create "$TAG" \
+            --title "Seat ${PKG}" \
+            --latest=false \
+            --notes "$NOTES"
+          echo "Created GitHub Release $TAG (not Latest)"

@@ -24,6 +24,8 @@ git grep -E 'pck_[a-zA-Z0-9]{20,}' -- ':!.cursor' || true
 
 ## Tag
 
+Maintainer tracks for runtime vs npm packages: [release.md](release.md).
+
 Annotated tags mark OSS releases strangers can pin:
 
 ```bash

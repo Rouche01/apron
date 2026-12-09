@@ -1,0 +1,72 @@
+# Runtime / OSS GitHub Release for annotated tags vX.Y.Z (Latest).
+# Requires curated notes on the tagged commit: docs/releases/vX.Y.Z.md
+# Optional title: docs/releases/vX.Y.Z.name
+# Checklist: docs/release.md
+#
+# npm packages use client-v* / seat-v* (separate workflows; not Latest).
+
+name: Release runtime
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  github-release:
+    name: GitHub Release (Latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load release notes
+        id: notes
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *)
+              echo "Tag '$TAG' must look like vX.Y.Z" >&2
+              exit 1
+              ;;
+          esac
+          NOTES="docs/releases/${TAG}.md"
+          if [[ ! -f "$NOTES" ]]; then
+            echo "Missing $NOTES" >&2
+            echo "Commit curated notes on main before tagging (see docs/release.md)." >&2
+            exit 1
+          fi
+          NAME_FILE="docs/releases/${TAG}.name"
+          if [[ -f "$NAME_FILE" ]]; then
+            NAME="$(tr -d '\r' < "$NAME_FILE" | sed -n '1p' | sed 's/[[:space:]]*$//')"
+          else
+            NAME=""
+          fi
+          if [[ -z "$NAME" ]]; then
+            NAME="${TAG}"
+          fi
+          {
+            echo "path=${NOTES}"
+            echo "name=${NAME}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Using notes=$NOTES name=$NAME"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.notes.outputs.name }}
+          body_path: ${{ steps.notes.outputs.path }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
