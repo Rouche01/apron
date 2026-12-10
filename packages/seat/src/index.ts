@@ -40,3 +40,19 @@ export {
 } from "./stuck.js";
 
 export { runSeatPolicyLoop } from "./loop.js";
+
+export {
+  runSeatSession,
+  type SeatSessionCaptureMode,
+  type SeatSessionConfig,
+} from "./session.js";
+
+/** Happy-path hosts can import engine + navigate from seat only. */
+export {
+  ComputerEngine,
+  navigateToUrl,
+  type ComputerActionPayload,
+  type ComputerEngineOptions,
+  type ComputerSeatKind,
+  type ComputerUtilityPayload,
+} from "@useapron/client";

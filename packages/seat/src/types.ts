@@ -132,6 +132,8 @@ export interface SeatLoopOptions<G extends SeatGoalBase = SeatGoalBase> {
    * Omit for gateway default (desktop).
    */
   leaseKind?: ComputerSeatKind;
+  /** Opt-in session recording journal on lease. */
+  record?: boolean;
   maxIterations?: number;
   /** Heartbeat once per iteration (default true). */
   heartbeatEachIteration?: boolean;
