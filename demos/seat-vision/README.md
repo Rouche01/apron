@@ -1,15 +1,14 @@
 # Demo: seat + vision LLM
 
-Product-shaped agent host using **`@useapron/seat`** + **`@useapron/client`** (^0.1.3). Inference stays **outside** Apron.
+Product-shaped agent host using **`@useapron/seat`** `runSeatSession` (^0.1.4). Inference stays **outside** Apron — import seat only (client is transitive).
 
-Flow: **lease (`record: true`) → `navigateToUrl` → observe → vision `decide` → act\*** → recycle → **assert recording journal**.
+Flow: **`runSeatSession({ record, recycle, startUrl, decide })`** → **assert recording journal**.
 
 ## Evidence (fails closed)
 
-- Lease returns `recording: true`
-- `session_id` + `vnc_url` present
+- A recording exists for `job_id=seat-vision-demo` (implies `record: true`)
 - Loop ends `stoppedReason: "done"` with ≥1 step (exit `2` on `need_human`)
-- After recycle: `GET /v1/recordings/{id}` lists **screenshot** + **action** events (`job_id=seat-vision-demo`)
+- After recycle (owned by the facade): `GET /v1/recordings/{id}` lists **screenshot** + **action** events
 
 ## Prerequisites
 

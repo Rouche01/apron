@@ -5,16 +5,16 @@ Runnable examples against a **local** Apron gateway. Inference stays outside —
 | Path | What it shows | Needs |
 |------|----------------|--------|
 | [`utility_loop.py`](utility_loop.py) | Lease (`record=true`) → utility search/describe/run → **assert** kebab + journal | `UTILITY_TOOLS=1` |
-| [`seat-vision/`](seat-vision/) | TS `@useapron/seat` + BYO vision (or `SEAT_VISION_STUB=1`) → navigate → act → **assert** journal | Gateway + optional LLM key |
+| [`seat-vision/`](seat-vision/) | TS `@useapron/seat` `runSeatSession` + BYO vision (or `SEAT_VISION_STUB=1`) → **assert** journal | Gateway + optional LLM key |
 
 **Evidence (demos exit non‑zero on failure):**
 
 - **utility_loop:** kebab output `hello-apron-utility`; recording has screenshot + utility ops `search` / `describe` / `run`
-- **seat-vision:** `recording=true`, `vnc_url`, loop `done`; recording has screenshot + action events
+- **seat-vision:** recording for `job_id`, loop `done`; journal has screenshot + action events
 
 **vs `scripts/`:** `scripts/oss-smoke.sh` is the CI/release golden path. Demos are pedagogical.
 
-**vs `packages/`:** Prefer packages (`@useapron/client` / `@useapron/seat` ≥0.1.3) for product-shaped hosts; `utility_loop.py` is raw HTTP learning.
+**vs `packages/`:** Prefer `@useapron/seat` ≥0.1.4 (`runSeatSession`) for product-shaped hosts; `@useapron/client` for advanced control; `utility_loop.py` is raw HTTP learning.
 
 ## Prerequisites
 

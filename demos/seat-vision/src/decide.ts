@@ -1,5 +1,5 @@
-import type { ComputerActionPayload } from "@useapron/client";
 import type {
+  ComputerActionPayload,
   SeatDecideInput,
   SeatDecision,
   SeatDecider,
