@@ -4,7 +4,7 @@ Seat policy loop for Apron: lease → wait → observe → decide → act|utilit
 
 | | |
 |--|--|
-| **Depends on** | [`@useapron/client`](../client) (`^0.1.3`) |
+| **Depends on** | [`@useapron/client`](../client) (`^0.1.3`) — still required as a package dependency (types + engine); happy-path apps can `import` from `@useapron/seat` only |
 | **Inference** | Out of scope — inject a `SeatDecider` (LLM or scripted) |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) · [`BINDING.md`](../../BINDING.md) §7 |
 | **License** | Apache-2.0 |
@@ -14,12 +14,20 @@ Seat policy loop for Apron: lease → wait → observe → decide → act|utilit
 | Package | Role |
 |---------|------|
 | `@useapron/client` | Gateway HTTP — lease / screenshot / observe / action / utility / park |
-| `@useapron/seat` | Shared loop — timing, stuck guards, `runSeatPolicyLoop` |
+| `@useapron/seat` | Session facade + shared loop — `runSeatSession`, `runSeatPolicyLoop`, timing, stuck guards |
 | Your agent | `decide()` — BYO vision model or heuristics |
 
 Curl / raw HTTP still work without either package ([BINDING](../../BINDING.md) §2).
 
 ## Install
+
+Happy path (seat re-exports `ComputerEngine` / `navigateToUrl`; client still installs transitively):
+
+```bash
+npm install @useapron/seat
+```
+
+Or install both when you already wire the client yourself:
 
 ```bash
 npm install @useapron/client @useapron/seat
@@ -31,22 +39,17 @@ From a sibling checkout (unpublished):
 npm install ../apron/packages/client ../apron/packages/seat
 ```
 
-## Quick use (inject `decide`)
+## Quick use — `runSeatSession`
+
+Builds the engine, leases, optionally navigates, runs the policy loop, then parks/recycles:
 
 ```ts
-import { ComputerEngine } from "@useapron/client";
 import {
-  captureScreenshotObservation,
   defaultSeatTiming,
-  runSeatPolicyLoop,
+  runSeatSession,
   type SeatDecideInput,
   type SeatDecision,
 } from "@useapron/seat";
-
-const engine = new ComputerEngine({
-  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
-  token: process.env.COMPUTER_API_TOKEN,
-});
 
 async function decide(input: SeatDecideInput): Promise<SeatDecision> {
   // Pass input.observation.imageBase64 (+ optional elements) to your model.
@@ -57,6 +60,61 @@ async function decide(input: SeatDecideInput): Promise<SeatDecision> {
   return { kind: "done", reason: "stub" };
 }
 
+const result = await runSeatSession({
+  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
+  token: process.env.COMPUTER_API_TOKEN,
+  agentId: "my-agent",
+  goal: {
+    text: "Open https://example.com and confirm the heading",
+    allowedActions: ["click", "type", "key", "scroll"],
+  },
+  decide: { decide },
+  timing: defaultSeatTiming({ exitRateMu: 0 }),
+  startUrl: "https://example.com",
+  record: true,
+  recycle: true,
+  maxIterations: 12,
+  maxSameActionStreak: 3,
+  maxSameScreenStreak: 6,
+});
+
+console.log(result.stoppedReason, result.steps.length, result.vncUrl);
+```
+
+Defaults: desktop `capture: "screenshot"`; `leaseKind: "phone"` → `capture: "observe"`. Override with `captureObservation` or `capture: "screenshot" | "observe"`.
+
+### Phone
+
+```ts
+await runSeatSession({
+  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
+  token: process.env.COMPUTER_API_TOKEN,
+  goal: { text: "Open Settings → About phone" },
+  leaseKind: "phone",
+  timing: defaultSeatTiming({ exitRateMu: 0 }),
+  decide: { decide },
+  maxSameActionStreak: 3,
+  maxSameScreenStreak: 6,
+});
+```
+
+### Advanced — injectable engine
+
+Hosts that already hold a `ComputerEngine` (tests, custom lease, `reuseSession`) keep using `runSeatPolicyLoop`:
+
+```ts
+import { ComputerEngine } from "@useapron/seat"; // or @useapron/client
+import {
+  captureScreenshotObservation,
+  defaultSeatTiming,
+  runSeatPolicyLoop,
+} from "@useapron/seat";
+
+const engine = new ComputerEngine({
+  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
+  token: process.env.COMPUTER_API_TOKEN,
+});
+
 const result = await runSeatPolicyLoop(engine, {
   goal: { text: "Find the pricing page" },
   timing: defaultSeatTiming({ exitRateMu: 0 }),
@@ -65,30 +123,11 @@ const result = await runSeatPolicyLoop(engine, {
   captureObservation: ({ iteration }) =>
     captureScreenshotObservation(engine, iteration),
 });
-
-console.log(result.stoppedReason, result.steps.length, result.vncUrl);
-```
-
-### Phone
-
-```ts
-import { captureObserveObservation } from "@useapron/seat";
-
-await runSeatPolicyLoop(engine, {
-  goal: { text: "Open Settings → About phone" },
-  leaseKind: "phone",
-  timing: defaultSeatTiming({ exitRateMu: 0 }),
-  decide: { decide },
-  captureObservation: ({ iteration }) =>
-    captureObserveObservation(engine, iteration),
-  maxSameActionStreak: 3,
-  maxSameScreenStreak: 6,
-});
 ```
 
 ### Seat utilities
 
-`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", ... })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state.
+`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", … })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state.
 
 ## Develop
 
@@ -117,13 +156,13 @@ Allow direct `npm publish` if the UI offers staged-only vs publish.
 
 ### Each release
 
-1. Bump `"version"` in `package.json` (currently `0.1.0`)
+1. Bump `"version"` in `package.json` (currently `0.1.4`)
 2. Merge to the default branch
 3. Tag and push (must match the version):
 
 ```bash
-git tag seat-v0.1.0
-git push origin seat-v0.1.0
+git tag seat-v0.1.4
+git push origin seat-v0.1.4
 ```
 
 Push the tag **once**. Re-running the workflow or re-pushing the same tag will no-op if that version is already on npm (workflow skips). Do not force-recreate `seat-v*` tags after a successful publish.

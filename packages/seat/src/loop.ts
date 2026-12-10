@@ -74,6 +74,7 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
     beforeLoop,
     settleAfterAction,
     leaseKind,
+    record,
     maxIterations = 20,
     heartbeatEachIteration = true,
     recycle = false,
@@ -134,6 +135,7 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
           agent_id: options.agentId,
           ttl_sec: options.ttlSec,
           ...(leaseKind ? { kind: leaseKind } : {}),
+          ...(typeof record === "boolean" ? { record } : {}),
         },
       });
       if (!lease.success) {
