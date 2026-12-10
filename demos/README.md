@@ -6,6 +6,7 @@ Runnable examples against a **local** Apron gateway. Inference stays outside —
 |------|----------------|--------|
 | [`utility_loop.py`](utility_loop.py) | Lease (`record=true`) → utility search/describe/run → **assert** kebab + journal | `UTILITY_TOOLS=1` |
 | [`seat-vision/`](seat-vision/) | TS `@useapron/seat` `runSeatSession` + BYO vision (or `SEAT_VISION_STUB=1`) → **assert** journal | Gateway + optional LLM key |
+| [`fixtures/seat-work-seed/`](fixtures/seat-work-seed/) | Sample `seeded.png` for utilities (Compose bind; wipe+re-seed on recycle) | Desktop workers (default mount) |
 
 **Evidence (demos exit non‑zero on failure):**
 

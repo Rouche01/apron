@@ -43,6 +43,31 @@ def test_sandbox_argv_allows_relative(tmp_path: Path, monkeypatch: pytest.Monkey
     assert out[1:] == ["--width", "100"]
 
 
+def test_clear_seat_work_reseeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    work = tmp_path / "work"
+    seed = tmp_path / "seed"
+    work.mkdir()
+    seed.mkdir()
+    (seed / "seeded.png").write_bytes(b"png-bytes")
+    (work / "stale.txt").write_text("gone")
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_SEED_DIR", str(seed))
+
+    utility_mod.clear_seat_work()
+
+    assert not (work / "stale.txt").exists()
+    assert (work / "seeded.png").read_bytes() == b"png-bytes"
+
+
+def test_seed_seat_work_noop_without_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.delenv("SEAT_SEED_DIR", raising=False)
+    assert utility_mod.seed_seat_work() == 0
+    assert list(work.iterdir()) == []
+
+
 def test_utility_disabled_404(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("UTILITY_TOOLS", "0")
     monkeypatch.setenv("SEAT_WORK_DIR", str(tmp_path))

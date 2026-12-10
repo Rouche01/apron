@@ -51,14 +51,53 @@ def utility_timeout_sec() -> float:
         return 25.0
 
 
+def seat_seed_dir() -> Path | None:
+    """Read-only fixture tree (Compose mount). Empty/unset → no seed."""
+    raw = (os.environ.get("SEAT_SEED_DIR") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        return None
+    return path.resolve()
+
+
+def seed_seat_work() -> int:
+    """Copy SEAT_SEED_DIR contents into SEAT_WORK_DIR. Returns items copied.
+
+    Temporary stand-in for durable workspace import (see workspace_artifacts plan).
+    Safe no-op when the seed mount is missing or empty.
+    """
+    src = seat_seed_dir()
+    if src is None:
+        return 0
+    dest = seat_work_dir()
+    n = 0
+    for child in sorted(src.iterdir(), key=lambda p: p.name):
+        if child.name.startswith("."):
+            continue
+        target = dest / child.name
+        if child.is_dir():
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(child, target)
+        elif child.is_file():
+            shutil.copy2(child, target)
+        else:
+            continue
+        n += 1
+    return n
+
+
 def clear_seat_work() -> None:
-    """Wipe SEAT_WORK_DIR contents (used on hard session reset)."""
+    """Wipe SEAT_WORK_DIR contents (hard session reset), then re-apply seed."""
     root = seat_work_dir()
     for child in root.iterdir():
         if child.is_symlink() or child.is_file():
             child.unlink(missing_ok=True)
         elif child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
+    seed_seat_work()
 
 
 def args_to_argv(args: dict[str, Any]) -> list[str]:
