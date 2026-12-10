@@ -1,6 +1,6 @@
 /**
- * Seat + vision demo: lease → navigate → observe/decide/act loop.
- * Utility ops deferred (demo 2). Evidence polish: plan todo demo1-evidence.
+ * Seat + vision demo: lease → navigate → observe/decide/act → evidence.
+ * Fails closed on lease/loop/recording asserts (see evidence.ts).
  */
 import { ComputerEngine, navigateToUrl } from "@useapron/client";
 import {
@@ -13,7 +13,26 @@ import {
   createVisionDecider,
   resolveVisionOptionsFromEnv,
 } from "./decide.js";
+import {
+  assertLeaseRecording,
+  assertLoopBasics,
+  assertRecordingJournal,
+  EvidenceError,
+  fail,
+} from "./evidence.js";
 import { loadEnvFiles } from "./load-env.js";
+
+const JOB_ID = "seat-vision-demo";
+
+const DESKTOP_ALLOWED = [
+  "click",
+  "double_click",
+  "right_click",
+  "move",
+  "type",
+  "key",
+  "scroll",
+] as const;
 
 function requireEnv(name: string): string {
   const v = process.env[name]?.trim();
@@ -46,6 +65,11 @@ async function main(): Promise<void> {
       ? createStubDecider()
       : createVisionDecider(vision.options);
 
+  console.log(`demo seat-vision  gw=${baseUrl}  mode=${vision.mode}`);
+  console.log(
+    "evidence: record=true + vnc_url + loop steps + recording journal (screenshot+action)",
+  );
+
   const engine = new ComputerEngine({
     baseUrl,
     token,
@@ -55,19 +79,27 @@ async function main(): Promise<void> {
   const lease = await engine.execute({
     type: "lease",
     params: {
-      job_id: `seat-vision-${Date.now()}`,
+      job_id: JOB_ID,
       ttl_sec: 900,
       record: true,
     },
   });
   if (!lease.success) {
-    console.error("lease failed:", lease.error);
-    process.exit(1);
+    fail(`lease failed: ${lease.error ?? "unknown"}`);
   }
+  assertLeaseRecording(lease.data);
 
   const sessionId = engine.getSessionId();
   const vnc = engine.getVncUrl();
-  console.log("leased", { sessionId, vncUrl: vnc, recording: true });
+  if (!sessionId || !vnc) {
+    fail("lease missing session_id or vnc_url on engine");
+  }
+
+  console.log("leased", {
+    sessionId,
+    vncUrl: vnc,
+    recording: true,
+  });
 
   try {
     const result = await runSeatPolicyLoop(engine, {
@@ -83,6 +115,7 @@ async function main(): Promise<void> {
       }),
       maxIterations,
       reuseSession: true,
+      jobId: JOB_ID,
       recycle: true,
       decide,
       captureObservation: ({ iteration }) =>
@@ -99,17 +132,13 @@ async function main(): Promise<void> {
       maxSameScreenStreak: 6,
     });
 
-    console.log("stopped", {
-      success: result.success,
-      reason: result.stoppedReason,
-      error: result.error,
-      steps: result.steps.length,
-      vncUrl: result.vncUrl ?? vnc,
+    assertLoopBasics({
       sessionId,
-      recording: sessionId
-        ? `${baseUrl.replace(/\/$/, "")}/v1/recordings/${sessionId}`
-        : undefined,
+      vncUrl: result.vncUrl ?? vnc,
+      stoppedReason: result.stoppedReason,
+      stepCount: result.steps.length,
     });
+
     for (const step of result.steps) {
       const a = step.decision.action;
       console.log(
@@ -120,28 +149,51 @@ async function main(): Promise<void> {
       );
     }
 
-    if (!result.success && result.stoppedReason !== "done") {
-      process.exit(1);
-    }
     if (result.stoppedReason === "need_human") {
+      console.error("need_human:", result.error ?? result.steps.at(-1)?.decision.reason);
       process.exit(2);
     }
+    if (result.stoppedReason !== "done" || !result.success) {
+      fail(
+        `expected stoppedReason=done success=true, got ${result.stoppedReason} success=${result.success} error=${result.error ?? ""}`,
+      );
+    }
+
+    console.log("evidence: recording journal");
+    const journal = await assertRecordingJournal({
+      baseUrl,
+      token,
+      sessionId,
+      jobId: JOB_ID,
+    });
+    const recordingUrl = `${baseUrl.replace(/\/$/, "")}/v1/recordings/${sessionId}`;
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          sessionId,
+          vncUrl: result.vncUrl ?? vnc,
+          recording: recordingUrl,
+          steps: result.steps.length,
+          journal,
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(
+      `OK  session=${sessionId}  recording=${recordingUrl}  screenshots=${journal.screenshotCount} actions=${journal.actionCount}`,
+    );
   } catch (err) {
-    console.error(err);
-    await engine.execute({ type: "recycle", params: {} }).catch(() => {});
+    if (!(err instanceof EvidenceError)) {
+      console.error(err);
+      await engine.execute({ type: "recycle", params: {} }).catch(() => {});
+    } else {
+      console.error(`evidence failed: ${err.message}`);
+    }
     process.exit(1);
   }
 }
-
-const DESKTOP_ALLOWED = [
-  "click",
-  "double_click",
-  "right_click",
-  "move",
-  "type",
-  "key",
-  "scroll",
-] as const;
 
 main().catch((err) => {
   console.error(err);
