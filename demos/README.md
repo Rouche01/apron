@@ -5,6 +5,7 @@ Runnable examples against a **local** Apron gateway. Inference stays outside —
 | Path | What it shows |
 |------|----------------|
 | [`utility_loop.py`](utility_loop.py) | Lease (`record=true`) → screenshot → utility search/describe/run → recycle → **assert** kebab + recording journal |
+| [`seat-vision/`](seat-vision/) | **Scaffold** — `@useapron/seat` + `@useapron/client` ^0.1.3; BYO vision LLM (decide/evidence next) |
 
 **Evidence (demo exits non‑zero on failure):** lease journal on; kebab output must be `hello-apron-utility`; `GET /v1/recordings/{session_id}` must list `screenshot` plus utility ops `search` / `describe` / `run`.
 
