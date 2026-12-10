@@ -146,14 +146,14 @@ git push origin seat-vX.Y.Z
 - [ ] Confirm dependency: `npm view @useapron/seat@X.Y.Z dependencies`
 - [ ] Confirm GitHub: Releases lists **Seat X.Y.Z**; Latest badge stays on the newest runtime `v*`
 
-### Next npm cut after utility bake-in
+### Next npm cut
 
-- Client **0.1.3** is on npm (`client-v0.1.3`).
-- Seat **0.1.3** package version is ready; depend on `^0.1.3` from the registry (this PR), then:
+- Client **0.1.3** is on npm (`client-v0.1.3`) — unchanged for seat **0.1.4**.
+- Seat **0.1.4** adds `runSeatSession`; depend on `@useapron/client` `^0.1.3`, then:
 
 ```bash
-scripts/release-npm.sh seat 0.1.3 --dry-run
-scripts/release-npm.sh seat 0.1.3
+scripts/release-npm.sh seat 0.1.4 --dry-run
+scripts/release-npm.sh seat 0.1.4
 ```
 
 Ensure `@useapron/seat` Trusted Publisher points at `publish-seat.yml` and is validated within 48h of creating the config.

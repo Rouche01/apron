@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `@useapron/seat` **0.1.4**: `runSeatSession` facade (engine + lease + optional navigate + loop); re-exports `ComputerEngine` / `navigateToUrl`; loop `record` on lease
+
 ## [v0.2.0] — Utilities, packages 0.1.3, release tracks
 
 - Desktop seat utilities: Kimoyo `POST …/utility` (`UTILITY_TOOLS=1`, `SEAT_WORK_DIR`); `@useapron/client` / `@useapron/seat` **0.1.3**; `computer_utility` schema; [`demos/utility_loop.py`](demos/utility_loop.py)

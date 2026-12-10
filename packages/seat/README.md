@@ -156,7 +156,7 @@ Allow direct `npm publish` if the UI offers staged-only vs publish.
 
 ### Each release
 
-1. Bump `"version"` in `package.json` (currently `0.1.3`; facade ships as `0.1.4`)
+1. Bump `"version"` in `package.json` (currently `0.1.4`)
 2. Merge to the default branch
 3. Tag and push (must match the version):
 
