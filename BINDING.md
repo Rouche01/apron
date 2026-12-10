@@ -4,7 +4,7 @@ Inference stays **outside** this project. Your agent leases a seat, loops (scree
 
 Stable gateway paths, status codes, and compatibility freeze: **[docs/v1.md](docs/v1.md)**.
 
-Bind with **curl** (below), raw HTTP, [`@useapron/client`](packages/client) (§6), or the seat loop [`@useapron/seat`](packages/seat) (§7). Curl alone is enough for the OSS golden path.
+Bind with **curl** (below), raw HTTP, [`@useapron/client`](packages/client) (§6), or the seat facade/loop [`@useapron/seat`](packages/seat) (§7 — prefer `runSeatSession`). Curl alone is enough for the OSS golden path.
 
 Default display (desktop): **1280×800**. Gateway: `http://localhost:9000` (Compose).
 
@@ -378,27 +378,23 @@ Higher-level **observe → decide → act|utility** chassis on top of `@useapron
 | Layer | Package | Role |
 |-------|---------|------|
 | HTTP | `@useapron/client` | lease / screenshot / observe / action / utility / park |
-| Loop | `@useapron/seat` | timing, stuck guards, `runSeatPolicyLoop` |
+| Loop | `@useapron/seat` | `runSeatSession` (happy path), `runSeatPolicyLoop` (injectable engine), timing, stuck guards |
 | Brain | your code | `SeatDecider` + prompts (BYO) |
 
+Seat depends on `@useapron/client` (`^0.1.3`) and re-exports `ComputerEngine` / `navigateToUrl` (+ useful payload types). Happy-path apps may `npm install @useapron/seat` alone; advanced hosts that already hold an engine keep importing client directly.
+
 ```bash
-npm install @useapron/client @useapron/seat
+npm install @useapron/seat
+# or: npm install @useapron/client @useapron/seat
 ```
 
 ```ts
-import { ComputerEngine } from "@useapron/client";
 import {
-  captureScreenshotObservation,
   defaultSeatTiming,
-  runSeatPolicyLoop,
+  runSeatSession,
   type SeatDecideInput,
   type SeatDecision,
 } from "@useapron/seat";
-
-const engine = new ComputerEngine({
-  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
-  token: process.env.COMPUTER_API_TOKEN,
-});
 
 async function decide(input: SeatDecideInput): Promise<SeatDecision> {
   // … send input.observation.imageBase64 to your vision model …
@@ -410,22 +406,26 @@ async function decide(input: SeatDecideInput): Promise<SeatDecision> {
   return { kind: "done", reason: "stub" };
 }
 
-const result = await runSeatPolicyLoop(engine, {
+const result = await runSeatSession({
+  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
+  token: process.env.COMPUTER_API_TOKEN,
   goal: {
     text: "Find the pricing page",
     // optional: allowedUtilityOps: ["search", "describe", "run"],
   },
-  timing: defaultSeatTiming({ exitRateMu: 0 }),
-  maxIterations: 12,
   decide: { decide },
-  captureObservation: ({ iteration }) =>
-    captureScreenshotObservation(engine, iteration),
-  // Soft park when finished (default). Wipe with recycle: true.
+  timing: defaultSeatTiming({ exitRateMu: 0 }),
+  startUrl: "https://example.com", // optional → navigateToUrl after lease
+  record: true, // optional journal on lease
+  recycle: true, // wipe when finished (default soft-parks)
+  maxIterations: 12,
 });
 console.log(result.stoppedReason, result.steps.length, result.vncUrl);
 ```
 
-Phone: `leaseKind: "phone"` and `captureObserveObservation(engine, iteration)` (utility still 404 on phone). Optional stuck guards: `maxSameActionStreak`, `maxSameScreenStreak` (utility uses `utilityFingerprint`). Package README: [`packages/seat/README.md`](packages/seat/README.md).
+Phone: `leaseKind: "phone"` (default capture becomes observe). Optional stuck guards: `maxSameActionStreak`, `maxSameScreenStreak` (utility uses `utilityFingerprint`).
+
+Injectable engine / custom lease: `runSeatPolicyLoop(engine, { …, captureObservation, reuseSession? })`. Package README: [`packages/seat/README.md`](packages/seat/README.md).
 
 ## 8. Minimal Python bind
 
