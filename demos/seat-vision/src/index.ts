@@ -101,6 +101,9 @@ async function main(): Promise<void> {
     recording: true,
   });
 
+  // Lease is outside the loop (reuseSession). Seat's finally only
+  // release/recycles when it leased — so we always recycle here.
+  let exitCode = 0;
   try {
     const result = await runSeatPolicyLoop(engine, {
       goal: {
@@ -116,7 +119,7 @@ async function main(): Promise<void> {
       maxIterations,
       reuseSession: true,
       jobId: JOB_ID,
-      recycle: true,
+      recycle: true, // no-op while reuseSession + outer lease; kept for clarity
       decide,
       captureObservation: ({ iteration }) =>
         captureScreenshotObservation(engine, iteration),
@@ -150,8 +153,12 @@ async function main(): Promise<void> {
     }
 
     if (result.stoppedReason === "need_human") {
-      console.error("need_human:", result.error ?? result.steps.at(-1)?.decision.reason);
-      process.exit(2);
+      console.error(
+        "need_human:",
+        result.error ?? result.steps.at(-1)?.decision.reason,
+      );
+      exitCode = 2;
+      return;
     }
     if (result.stoppedReason !== "done" || !result.success) {
       fail(
@@ -185,14 +192,18 @@ async function main(): Promise<void> {
       `OK  session=${sessionId}  recording=${recordingUrl}  screenshots=${journal.screenshotCount} actions=${journal.actionCount}`,
     );
   } catch (err) {
-    if (!(err instanceof EvidenceError)) {
-      console.error(err);
-      await engine.execute({ type: "recycle", params: {} }).catch(() => {});
-    } else {
+    exitCode = 1;
+    if (err instanceof EvidenceError) {
       console.error(`evidence failed: ${err.message}`);
+    } else {
+      console.error(err);
     }
-    process.exit(1);
+  } finally {
+    if (engine.getSessionId()) {
+      await engine.execute({ type: "recycle", params: {} }).catch(() => {});
+    }
   }
+  if (exitCode !== 0) process.exit(exitCode);
 }
 
 main().catch((err) => {
