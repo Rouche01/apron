@@ -285,7 +285,7 @@ export function resolveVisionOptionsFromEnv():
         provider: "anthropic",
         apiKey: anthropicKey,
         model:
-          process.env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-4-20250514",
+          process.env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-5-5",
       },
     };
   }
