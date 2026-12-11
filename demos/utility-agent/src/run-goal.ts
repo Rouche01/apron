@@ -97,9 +97,14 @@ export async function runUtilityGoal(
 ): Promise<RunGoalResult> {
   const decideBackend =
     options.decideBackend ?? resolveDecideBackend();
-  if (!process.env.JEV_API_KEY?.trim()) {
+  const rankBackend = (
+    process.env.SEAT_RANK_BACKEND ?? "jev"
+  ).trim().toLowerCase();
+  const needsJev =
+    rankBackend !== "heuristic" || decideBackend !== "heuristic";
+  if (needsJev && !process.env.JEV_API_KEY?.trim()) {
     throw new EvidenceError(
-      "rank is Jev-only — set JEV_API_KEY (see .env.example)",
+      "Jev rank/fill need JEV_API_KEY (or set SEAT_RANK_BACKEND and SEAT_FILL_BACKEND=heuristic)",
     );
   }
 

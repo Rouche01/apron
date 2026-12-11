@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fillUtilityArgs } from "../src/fill-utility.js";
+import {
+  createJevUtilityArgsFiller,
+  fillUtilityArgs,
+} from "../src/fill-utility.js";
 import { jevDecide } from "../src/jev.js";
-import { rankUtilityTools } from "../src/rank-utility.js";
+import {
+  createJevUtilityRanker,
+  rankUtilityTools,
+} from "../src/rank-utility.js";
 
 function mockJevFetch(
   answers: Record<
@@ -71,12 +77,12 @@ describe("rankUtilityTools jev", () => {
         { name: "case", summary: "case convert", aliases: ["kebab-case"] },
         { name: "pdf-merge" },
       ],
-      jev: {
+      ranker: createJevUtilityRanker({
         apiKey: "test-key",
         fetchImpl: mockJevFetch({
           tool: { type: "choice", choice: "case", confidence: 0.88 },
         }),
-      },
+      }),
     });
     assert.equal(ranked.tool, "case");
     assert.equal(ranked.backend, "jev");
@@ -87,7 +93,7 @@ describe("rankUtilityTools jev", () => {
 describe("fillUtilityArgs jev", () => {
   it("fills case args from mocked per-field choices", async () => {
     const filled = await fillUtilityArgs({
-      goal: 'Make this string kebab-case: Hello Apron',
+      goal: "Make this string kebab-case: Hello Apron",
       tool: "case",
       schema: {
         type: "object",
@@ -100,12 +106,14 @@ describe("fillUtilityArgs jev", () => {
           },
         },
       },
-      backend: "jev",
-      jev: {
+      filler: createJevUtilityArgsFiller({
         apiKey: "test-key",
         fetchImpl: async (_input, init) => {
           const body = JSON.parse(String(init?.body ?? "{}")) as {
-            questions: Record<string, { criteria: Record<string, string | null> }>;
+            questions: Record<
+              string,
+              { criteria: Record<string, string | null> }
+            >;
           };
           const answers: Record<
             string,
@@ -135,7 +143,7 @@ describe("fillUtilityArgs jev", () => {
             headers: { "Content-Type": "application/json" },
           });
         },
-      },
+      }),
     });
     assert.equal(filled.backend, "jev");
     assert.equal(filled.args.to, "kebab");

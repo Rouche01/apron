@@ -48,6 +48,8 @@ export {
 } from "./session.js";
 
 export {
+  createHeuristicUtilityRanker,
+  createJevUtilityRanker,
   rankUtilityTools,
   rankUtilityToolsHeuristic,
   utilitySearchTools,
@@ -55,14 +57,21 @@ export {
   type UtilityRankBackend,
   type UtilityToolCandidate,
   type UtilityToolHeuristicRankResult,
+  type UtilityToolRanker,
+  type UtilityToolRankRequest,
   type UtilityToolRankResult,
 } from "./rank-utility.js";
 
 export {
+  createHeuristicUtilityArgsFiller,
+  createJevUtilityArgsFiller,
   fillUtilityArgs,
+  fillUtilityArgsHeuristic,
   utilityDescribeSchema,
   type FillUtilityArgsInput,
+  type UtilityArgsFillRequest,
   type UtilityArgsFillResult,
+  type UtilityArgsFiller,
   type UtilityFillBackend,
   type UtilityInputSchema,
   type UtilitySchemaProperty,

@@ -1,12 +1,9 @@
 /**
  * Host-side tool pick after Kimoyo `utility.search`.
- * Product path is **Jev only**. Heuristic remains as `rankUtilityToolsHeuristic`
- * for offline unit tests — not a supported product backend.
+ * Inject a {@link UtilityToolRanker} (Jev built-in, BYO LLM, or degraded heuristic).
  */
 
 import { jevDecide, type JevClientOptions } from "./jev.js";
-
-export type UtilityRankBackend = "jev";
 
 /** One candidate from search (or any host shortlist). */
 export interface UtilityToolCandidate {
@@ -15,12 +12,10 @@ export interface UtilityToolCandidate {
   aliases?: string[];
 }
 
-export interface RankUtilityToolsInput {
+export interface UtilityToolRankRequest {
   goal: string;
   tools: UtilityToolCandidate[];
-  /** Jev client options (`JEV_API_KEY` / overrides). */
-  jev?: JevClientOptions;
-  /** Max tools sent to Jev (search order). Default 20. */
+  /** Max tools considered (search order). Default 20 for Jev shortlists. */
   maxCandidates?: number;
 }
 
@@ -28,15 +23,25 @@ export interface UtilityToolRankResult {
   tool: string;
   confidence: number;
   rationale?: string;
-  backend: UtilityRankBackend;
+  /** Ranker id (`jev`, `heuristic`, or host-chosen name). */
+  backend: string;
 }
 
-/** Result of {@link rankUtilityToolsHeuristic} (tests only). */
-export interface UtilityToolHeuristicRankResult {
-  tool: string;
-  confidence: number;
-  rationale?: string;
-  backend: "heuristic";
+/**
+ * Pluggable tool picker. Apron does not embed a model — hosts inject Jev or BYO.
+ */
+export interface UtilityToolRanker {
+  readonly name: string;
+  rank(input: UtilityToolRankRequest): Promise<{
+    tool: string;
+    confidence: number;
+    rationale?: string;
+  }>;
+}
+
+export interface RankUtilityToolsInput extends UtilityToolRankRequest {
+  /** Required: Jev factory, heuristic (degraded), or BYO. */
+  ranker: UtilityToolRanker;
 }
 
 const JEV_RANK_MAX = 20;
@@ -69,75 +74,120 @@ const GOAL_STOPWORDS = new Set([
 ]);
 
 /**
- * Rank search hits for an NL goal via Jev Choice.
- * Requires `JEV_API_KEY` (or `jev.apiKey`). Does not call the gateway/Kimoyo.
+ * Rank search hits for an NL goal via the injected ranker.
+ * Does not call the gateway or Kimoyo.
  */
 export async function rankUtilityTools(
   input: RankUtilityToolsInput
 ): Promise<UtilityToolRankResult> {
-  return rankJev(input);
+  if (!input.ranker) {
+    throw new Error("rankUtilityTools: ranker is required");
+  }
+  if (!input.tools.length) {
+    throw new Error("rankUtilityTools: tools must not be empty");
+  }
+  const out = await input.ranker.rank({
+    goal: input.goal,
+    tools: input.tools,
+    maxCandidates: input.maxCandidates,
+  });
+  const known = input.tools.some((t) => t.name === out.tool);
+  if (!known) {
+    throw new Error(
+      `rankUtilityTools: ranker "${input.ranker.name}" returned unknown tool ${JSON.stringify(out.tool)}`
+    );
+  }
+  return {
+    tool: out.tool,
+    confidence: out.confidence,
+    rationale: out.rationale,
+    backend: input.ranker.name,
+  };
+}
+
+/** Built-in TypeSafe Jev Choice ranker (`JEV_API_KEY` or options.apiKey). */
+export function createJevUtilityRanker(
+  options: JevClientOptions = {}
+): UtilityToolRanker {
+  return {
+    name: "jev",
+    async rank(input) {
+      const cap = Math.max(1, input.maxCandidates ?? JEV_RANK_MAX);
+      const shortlist = input.tools.slice(0, cap);
+      if (!shortlist.length) {
+        throw new Error("rankUtilityTools: tools must not be empty");
+      }
+      const criteria: Record<string, string | null> = {};
+      for (const t of shortlist) {
+        const bits = [
+          t.summary?.trim(),
+          t.aliases?.length ? `aliases: ${t.aliases.join(", ")}` : "",
+        ].filter(Boolean);
+        criteria[t.name] = bits.length ? bits.join(" | ") : null;
+      }
+
+      const decided = await jevDecide({
+        ...options,
+        state: {
+          goal: input.goal,
+          task: "Pick the single best Kimoyo utility tool for this goal.",
+        },
+        questions: {
+          tool: {
+            type: "choice",
+            instructions:
+              "Choose the one tool that best accomplishes the user's goal. " +
+              "Prefer modality match (image vs video vs pdf). Prefer canonical " +
+              "tool names whose aliases match the goal wording.",
+            criteria,
+          },
+        },
+      });
+
+      const ans = decided.answers.tool!;
+      return {
+        tool: ans.choice,
+        confidence: ans.confidence,
+        rationale: decided.rationale,
+      };
+    },
+  };
 }
 
 /**
- * Offline keyword ranker for unit tests / fixtures. Not used by product hosts.
+ * Degraded keyword ranker for unit tests / air-gapped experiments.
+ * Not a product default — prefer Jev or BYO LLM.
+ */
+export function createHeuristicUtilityRanker(): UtilityToolRanker {
+  return {
+    name: "heuristic",
+    async rank(input) {
+      const r = rankHeuristic(input.goal, input.tools);
+      return {
+        tool: r.tool,
+        confidence: r.confidence,
+        rationale: r.rationale,
+      };
+    },
+  };
+}
+
+/**
+ * @deprecated Use {@link createHeuristicUtilityRanker} — kept for existing tests.
  */
 export function rankUtilityToolsHeuristic(
   goal: string,
   tools: UtilityToolCandidate[]
-): UtilityToolHeuristicRankResult {
-  return rankHeuristic(goal, tools);
+): UtilityToolRankResult {
+  const r = rankHeuristic(goal, tools);
+  return { ...r, backend: "heuristic" };
 }
 
-async function rankJev(
-  input: RankUtilityToolsInput
-): Promise<UtilityToolRankResult> {
-  if (!input.tools.length) {
-    throw new Error("rankUtilityTools: tools must not be empty");
-  }
-  const cap = Math.max(1, input.maxCandidates ?? JEV_RANK_MAX);
-  const shortlist = input.tools.slice(0, cap);
-  const criteria: Record<string, string | null> = {};
-  for (const t of shortlist) {
-    const bits = [
-      t.summary?.trim(),
-      t.aliases?.length ? `aliases: ${t.aliases.join(", ")}` : "",
-    ].filter(Boolean);
-    criteria[t.name] = bits.length ? bits.join(" | ") : null;
-  }
+/** @deprecated Alias — use {@link UtilityToolRankResult}. */
+export type UtilityToolHeuristicRankResult = UtilityToolRankResult;
 
-  const decided = await jevDecide({
-    ...input.jev,
-    state: {
-      goal: input.goal,
-      task: "Pick the single best Kimoyo utility tool for this goal.",
-    },
-    questions: {
-      tool: {
-        type: "choice",
-        instructions:
-          "Choose the one tool that best accomplishes the user's goal. " +
-          "Prefer modality match (image vs video vs pdf). Prefer canonical " +
-          "tool names whose aliases match the goal wording.",
-        criteria,
-      },
-    },
-  });
-
-  const ans = decided.answers.tool!;
-  const known = shortlist.some((t) => t.name === ans.choice);
-  if (!known) {
-    throw new Error(
-      `rankUtilityTools jev: choice "${ans.choice}" not in shortlist`
-    );
-  }
-
-  return {
-    tool: ans.choice,
-    confidence: ans.confidence,
-    rationale: decided.rationale,
-    backend: "jev",
-  };
-}
+/** @deprecated Rankers replace backend enums. */
+export type UtilityRankBackend = string;
 
 /**
  * Pull `{ name, summary?, aliases? }[]` from a utility search response body.
@@ -185,7 +235,12 @@ export function utilitySearchTools(data: unknown): UtilityToolCandidate[] {
 function rankHeuristic(
   goal: string,
   tools: UtilityToolCandidate[]
-): UtilityToolHeuristicRankResult {
+): {
+  tool: string;
+  confidence: number;
+  rationale?: string;
+  backend: "heuristic";
+} {
   if (!tools.length) {
     throw new Error("rankUtilityTools: tools must not be empty");
   }
@@ -201,7 +256,7 @@ function rankHeuristic(
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.index - b.index; // preserve search order on ties
+    return a.index - b.index;
   });
 
   const best = scored[0]!;
@@ -211,7 +266,8 @@ function rankHeuristic(
   return {
     tool: best.tool.name,
     confidence,
-    rationale: `heuristic score=${best.score}` +
+    rationale:
+      `heuristic score=${best.score}` +
       (second ? ` (runner-up ${second.tool.name}=${second.score})` : ""),
     backend: "heuristic",
   };
@@ -231,7 +287,6 @@ function scoreTool(
 
   let score = 0;
 
-  // Full tool name as its own phrase — not a fragment inside "kebab-case"
   if (hasStandalonePhrase(goalLower, name)) {
     score += 12;
   }
@@ -242,13 +297,11 @@ function scoreTool(
     }
   }
 
-  // Prefer tools whose *whole* name is explained by the goal (kebab-case > case)
   const matchedParts = nameParts.filter((p) => goalTokens.includes(p));
   score += matchedParts.length * 3;
   if (nameParts.length > 0) {
     score += (matchedParts.length / nameParts.length) * 6;
   }
-  // Specificity: longer multi-segment names that fully match beat short generics
   if (
     nameParts.length > 1 &&
     matchedParts.length === nameParts.length
@@ -264,7 +317,6 @@ function scoreTool(
     }
   }
 
-  // Soft domain priors — require the distinctive token on the tool side
   if (/\bkebab\b/i.test(goalLower) && /kebab|slug/i.test(haystack)) {
     score += 5;
   } else if (
@@ -274,7 +326,6 @@ function scoreTool(
     score += 3;
   }
 
-  // Media modality: .png/.jpg → image tools; mp4/video → video tools
   const wantsImage =
     /\b(png|jpe?g|gif|webp|image|photo|seeded)\b/i.test(goalLower);
   const wantsVideo =
@@ -298,9 +349,6 @@ function scoreTool(
     score += 3;
   }
 
-  // Penalize generic fragments when the goal names a longer compound
-  // (e.g. bare tool "case" vs goal "...kebab-case...") — skip when an
-  // alias is that compound (Kimoyo: name=case, aliases=["kebab-case"]).
   const compounds = goalLower.match(/\b[a-z0-9]+(?:-[a-z0-9]+)+\b/g) ?? [];
   for (const compound of compounds) {
     if (aliases.includes(compound)) {
@@ -319,10 +367,6 @@ function scoreTool(
   return score;
 }
 
-/**
- * True when `needle` appears in `hay` as its own phrase, not glued into a
- * longer hyphenated/compound token (e.g. "case" inside "kebab-case").
- */
 function hasStandalonePhrase(hay: string, needle: string): boolean {
   if (!needle) return false;
   let from = 0;
@@ -334,7 +378,6 @@ function hasStandalonePhrase(hay: string, needle: string): boolean {
     const after = afterIdx >= hay.length ? "" : hay[afterIdx]!;
     const beforeOk = !before || /[^a-z0-9-]/i.test(before);
     const afterOk = !after || /[^a-z0-9-]/i.test(after);
-    // Reject mid-compound: letter-hyphen-needle or needle-hyphen-letter
     const gluedBefore =
       before === "-" && i >= 2 && /[a-z0-9]/i.test(hay[i - 2]!);
     const gluedAfter =
@@ -349,7 +392,6 @@ function hasStandalonePhrase(hay: string, needle: string): boolean {
 
 function confidenceFromScores(best: number, second?: number): number {
   if (best <= 0) {
-    // No signal — still return first search hit, but low confidence
     return 0.25;
   }
   if (second == null) {

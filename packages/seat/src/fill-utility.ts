@@ -1,74 +1,163 @@
 /**
- * Host-side arg fill after Kimoyo `utility.describe`.
- * Heuristic for CI/offline; Jev Choice over per-field candidates for live hosts.
+ * Host-side utility arg fill: schema + goal → typed args before `utility run`.
+ *
+ * Callers inject a {@link UtilityArgsFiller}. Use {@link createJevUtilityArgsFiller}
+ * (default for demos) or {@link createHeuristicUtilityArgsFiller} (degraded /
+ * offline). BYO: implement the port against your LLM.
  */
 
-import { jevDecide, type JevClientOptions, type JevChoiceQuestion } from "./jev.js";
+import { jevDecide, type JevClientOptions } from "./jev.js";
 
-export type UtilityFillBackend = "heuristic" | "jev";
-
-/** Minimal JSON Schema object shape from Kimoyo describe. */
-export interface UtilityInputSchema {
-  type?: string;
-  properties?: Record<string, UtilitySchemaProperty>;
-  required?: readonly string[];
-  additionalProperties?: boolean;
-}
-
-export interface UtilitySchemaProperty {
+export type UtilitySchemaProperty = {
   type?: string | string[];
   description?: string;
-  enum?: readonly unknown[];
+  enum?: unknown[];
   default?: unknown;
-  minLength?: number;
-  maxLength?: number;
-}
+  [key: string]: unknown;
+};
 
-export interface FillUtilityArgsInput {
+export type UtilityInputSchema = {
+  type?: string;
+  properties?: Record<string, UtilitySchemaProperty>;
+  required?: string[];
+  additionalProperties?: boolean;
+};
+
+export type UtilityArgsFillRequest = {
   goal: string;
   tool: string;
   schema: UtilityInputSchema;
-  /** Default `heuristic` (CI). Demo/product: `jev`. */
-  backend?: UtilityFillBackend;
-  /** Passed through when `backend: "jev"`. */
-  jev?: JevClientOptions;
-}
+  description?: string;
+};
 
-export interface UtilityArgsFillResult {
+export type UtilityArgsFillResult = {
+  /** Proposed args for `utility run`. */
   args: Record<string, unknown>;
   confidence: number;
-  /** Required property names still unset after fill. */
+  /** Required keys still missing after fill. */
   missing: string[];
-  rationale?: string;
-  backend: UtilityFillBackend;
+  rationale: string;
+  /** Filler id (`jev`, `heuristic`, or host-chosen name). */
+  backend: string;
+};
+
+/** Pluggable fill backend — Jev factory, heuristic factory, or BYO LLM. */
+export interface UtilityArgsFiller {
+  readonly name: string;
+  fill(input: UtilityArgsFillRequest): Promise<{
+    args: Record<string, unknown>;
+    confidence: number;
+    missing: string[];
+    rationale: string;
+  }>;
 }
 
-const OMIT = "__omit__";
+export type FillUtilityArgsInput = UtilityArgsFillRequest & {
+  /** Required: Jev factory, heuristic (degraded), or BYO. */
+  filler: UtilityArgsFiller;
+};
 
 /**
- * Map an NL goal onto describe `input_schema` properties.
- * Does not call the gateway. Does not run the tool.
+ * Fill args via the injected filler. Does not call the gateway.
+ * Callers fail closed on `missing` / low `confidence`.
  */
 export async function fillUtilityArgs(
   input: FillUtilityArgsInput
 ): Promise<UtilityArgsFillResult> {
-  const backend = input.backend ?? "heuristic";
-  if (backend === "jev") {
-    return fillJev(input);
+  if (!input.filler) {
+    throw new Error("fillUtilityArgs: filler is required");
   }
-  return fillHeuristic(input.goal, input.tool, input.schema);
+  const props = input.schema.properties ?? {};
+  if (!Object.keys(props).length) {
+    return {
+      args: {},
+      confidence: 0,
+      missing: input.schema.required ?? [],
+      rationale: "describe returned no properties",
+      backend: input.filler.name,
+    };
+  }
+
+  const out = await input.filler.fill({
+    goal: input.goal,
+    tool: input.tool,
+    schema: input.schema,
+    description: input.description,
+  });
+
+  return {
+    args: out.args,
+    confidence: out.confidence,
+    missing: out.missing,
+    rationale: out.rationale,
+    backend: input.filler.name,
+  };
 }
 
-async function fillJev(
-  input: FillUtilityArgsInput
-): Promise<UtilityArgsFillResult> {
+/**
+ * Default fill path: SystemOne Choice over candidate values derived from the goal.
+ */
+export function createJevUtilityArgsFiller(
+  options: JevClientOptions = {}
+): UtilityArgsFiller {
+  const minSlot = 0.45;
+  return {
+    name: "jev",
+    async fill(input) {
+      return fillWithJev(options, input, minSlot);
+    },
+  };
+}
+
+/**
+ * Degraded / offline fill — regex + schema heuristics. Prefer Jev or BYO for
+ * production quality.
+ */
+export function createHeuristicUtilityArgsFiller(): UtilityArgsFiller {
+  return {
+    name: "heuristic",
+    async fill(input) {
+      return fillHeuristic(input.goal, input.tool, input.schema);
+    },
+  };
+}
+
+/**
+ * @deprecated Prefer {@link createHeuristicUtilityArgsFiller} + {@link fillUtilityArgs}.
+ */
+export function fillUtilityArgsHeuristic(
+  goal: string,
+  tool: string,
+  schema: UtilityInputSchema
+): UtilityArgsFillResult {
+  return { ...fillHeuristic(goal, tool, schema), backend: "heuristic" };
+}
+
+/** @deprecated Fillers replace backend enums. */
+export type UtilityFillBackend = string;
+
+type JevChoiceQuestion = {
+  type: "choice";
+  instructions: string;
+  criteria: Record<string, string | null>;
+};
+
+const OMIT = "__omit__";
+
+async function fillWithJev(
+  options: JevClientOptions,
+  input: UtilityArgsFillRequest,
+  minSlotConfidence: number
+): Promise<{
+  args: Record<string, unknown>;
+  confidence: number;
+  missing: string[];
+  rationale: string;
+}> {
   const props = input.schema.properties ?? {};
   const required = input.schema.required ?? [];
   const questions: Record<string, JevChoiceQuestion> = {};
-  const codecs: Record<
-    string,
-    { decode: (choice: string) => unknown }
-  > = {};
+  const codecs: Record<string, { decode: (choice: string) => unknown }> = {};
 
   for (const [key, prop] of Object.entries(props)) {
     const built = buildFieldChoice(input.goal, key, prop);
@@ -81,19 +170,19 @@ async function fillJev(
     return {
       args: {},
       confidence: 0.2,
-      missing: [...required],
-      rationale: "jev: no fillable schema fields",
-      backend: "jev",
+      missing: required.slice(),
+      rationale: "jev fill: no candidate values extracted from goal",
     };
   }
 
   const decided = await jevDecide({
-    ...input.jev,
+    ...options,
     state: {
       goal: input.goal,
       tool: input.tool,
-      required,
-      task: "Fill Kimoyo tool arguments from the user goal and schema.",
+      description: input.description ?? "",
+      schema_keys: Object.keys(props).join(","),
+      required: required.join(","),
     },
     questions,
   });
@@ -105,6 +194,10 @@ async function fillJev(
   for (const [key, codec] of Object.entries(codecs)) {
     const ans = decided.answers[`arg_${key}`];
     if (!ans) continue;
+    if (ans.confidence < minSlotConfidence) {
+      notes.push(`${key}=low_conf(${ans.confidence.toFixed(2)})`);
+      continue;
+    }
     confidences.push(ans.confidence);
     const value = codec.decode(ans.choice);
     if (value === undefined) {
@@ -125,7 +218,6 @@ async function fillJev(
     confidence: missing.length ? Math.min(confidence, 0.4) : confidence,
     missing,
     rationale: `${decided.rationale}; ${notes.join(", ") || "no slots"}`,
-    backend: "jev",
   };
 }
 
@@ -147,7 +239,11 @@ function buildFieldChoice(
   if (prop.enum && prop.enum.length) {
     const criteria: Record<string, string | null> = {};
     for (const v of prop.enum) {
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+      if (
+        typeof v === "string" ||
+        typeof v === "number" ||
+        typeof v === "boolean"
+      ) {
         criteria[String(v)] = String(v);
       }
     }
@@ -161,8 +257,7 @@ function buildFieldChoice(
       },
       decode: (choice) => {
         if (choice === OMIT) return undefined;
-        const raw = prop.enum!.find((v) => String(v) === choice);
-        return raw;
+        return prop.enum!.find((v) => String(v) === choice);
       },
     };
   }
@@ -187,7 +282,13 @@ function buildFieldChoice(
     };
   }
 
-  if (types.includes("number") || types.includes("integer") || key === "width" || key === "height" || key === "percent") {
+  if (
+    types.includes("number") ||
+    types.includes("integer") ||
+    key === "width" ||
+    key === "height" ||
+    key === "percent"
+  ) {
     const nums = extractNumbers(goal);
     if (!nums.length) return null;
     const criteria: Record<string, string | null> = {};
@@ -209,12 +310,10 @@ function buildFieldChoice(
     };
   }
 
-  // string-like
   const candidates = extractStringCandidates(goal, key);
   if (!candidates.length) return null;
   const criteria: Record<string, string | null> = {};
   for (const c of candidates) {
-    // Encode as base64url-ish id to avoid criteria key collisions / length issues
     const id = `s_${hashId(c)}`;
     criteria[id] = c;
   }
@@ -325,7 +424,7 @@ function fillHeuristic(
   goal: string,
   tool: string,
   schema: UtilityInputSchema
-): UtilityArgsFillResult {
+): Omit<UtilityArgsFillResult, "backend"> & { backend?: string } {
   const props = schema.properties ?? {};
   const required = schema.required ?? [];
   const args: Record<string, unknown> = {};
@@ -349,9 +448,7 @@ function fillHeuristic(
   } else if (missing.length === 0) {
     confidence = clamp01(0.65 + Math.min(optionalFilled, 3) * 0.08);
   } else {
-    confidence = clamp01(
-      0.2 + (filledRequired / required.length) * 0.35
-    );
+    confidence = clamp01(0.2 + (filledRequired / required.length) * 0.35);
   }
 
   return {
@@ -365,7 +462,6 @@ function fillHeuristic(
         : missing.length
           ? `heuristic missing ${missing.join(",")}`
           : "heuristic no slots filled",
-    backend: "heuristic",
   };
 }
 
@@ -424,7 +520,6 @@ function guessProperty(
 
   if (k === "overwrite" || k === "force") {
     if (/\b(overwrite|force|replace)\b/i.test(goalTrim)) return true;
-    // Safe default for seat-work demos when output is also filled
     if (tool.includes("resize") || /\bresize\b/i.test(goalTrim)) return true;
   }
 
@@ -436,7 +531,10 @@ function guessProperty(
   return undefined;
 }
 
-function pickCaseTarget(goal: string, enumValues: unknown[]): string | undefined {
+function pickCaseTarget(
+  goal: string,
+  enumValues: unknown[]
+): string | undefined {
   const allowed = enumValues.filter((v): v is string => typeof v === "string");
   const g = goal.toLowerCase();
   const hints: Array<[RegExp, string]> = [
@@ -455,7 +553,6 @@ function pickCaseTarget(goal: string, enumValues: unknown[]): string | undefined
   return undefined;
 }
 
-/** Prefer quoted string, then text after the last colon. */
 function extractTextPayload(goal: string): string | undefined {
   const double = /"([^"]+)"/.exec(goal);
   if (double?.[1]?.trim()) return double[1].trim();
@@ -464,14 +561,15 @@ function extractTextPayload(goal: string): string | undefined {
   const afterColon = /:\s*(.+)$/.exec(goal.trim());
   if (afterColon?.[1]?.trim()) {
     const rest = afterColon[1].trim();
-    // Avoid treating "width: 32" style as text for case tools
     if (!/^\d+$/.test(rest)) return rest;
   }
   return undefined;
 }
 
 function extractFilename(goal: string): string | undefined {
-  return /\b([a-z0-9_.-]+\.(?:png|jpe?g|gif|webp|pdf|txt|csv))\b/i.exec(goal)?.[1];
+  return /\b([a-z0-9_.-]+\.(?:png|jpe?g|gif|webp|pdf|txt|csv))\b/i.exec(
+    goal
+  )?.[1];
 }
 
 function clamp01(n: number): number {

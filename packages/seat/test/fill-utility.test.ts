@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  createHeuristicUtilityArgsFiller,
+  createJevUtilityArgsFiller,
   fillUtilityArgs,
   utilityDescribeSchema,
 } from "../src/fill-utility.js";
@@ -17,7 +19,7 @@ const CASE_SCHEMA = {
     overwrite: { type: "boolean", default: false },
   },
   required: ["to"],
-} as const;
+};
 
 const RESIZE_SCHEMA = {
   type: "object",
@@ -29,7 +31,7 @@ const RESIZE_SCHEMA = {
     overwrite: { type: "boolean" },
   },
   required: ["input"],
-} as const;
+};
 
 describe("utilityDescribeSchema", () => {
   it("reads result.input_schema", () => {
@@ -44,15 +46,19 @@ describe("utilityDescribeSchema", () => {
 });
 
 describe("fillUtilityArgs heuristic", () => {
+  const filler = createHeuristicUtilityArgsFiller();
+
   it("fills case tool text + to=kebab from goal", async () => {
     const filled = await fillUtilityArgs({
       goal: "Make this string kebab-case: Hello Apron Utility",
       tool: "case",
       schema: CASE_SCHEMA,
+      filler,
     });
     assert.equal(filled.args.to, "kebab");
     assert.equal(filled.args.text, "Hello Apron Utility");
     assert.deepEqual(filled.missing, []);
+    assert.equal(filled.backend, "heuristic");
     assert.ok(filled.confidence >= 0.5);
   });
 
@@ -61,6 +67,7 @@ describe("fillUtilityArgs heuristic", () => {
       goal: "Convert this somehow: Hello",
       tool: "case",
       schema: CASE_SCHEMA,
+      filler,
     });
     assert.equal(filled.args.text, "Hello");
     assert.deepEqual(filled.missing, ["to"]);
@@ -72,6 +79,7 @@ describe("fillUtilityArgs heuristic", () => {
       goal: "Resize seeded.png to width 32 as resized.png",
       tool: "image-resize",
       schema: RESIZE_SCHEMA,
+      filler,
     });
     assert.equal(filled.args.input, "seeded.png");
     assert.equal(filled.args.width, 32);
@@ -80,7 +88,7 @@ describe("fillUtilityArgs heuristic", () => {
     assert.deepEqual(filled.missing, []);
   });
 
-  it("jev without key fails closed", async () => {
+  it("jev factory without key fails closed", async () => {
     const prev = process.env.JEV_API_KEY;
     delete process.env.JEV_API_KEY;
     try {
@@ -90,7 +98,7 @@ describe("fillUtilityArgs heuristic", () => {
             goal: "x",
             tool: "case",
             schema: CASE_SCHEMA,
-            backend: "jev",
+            filler: createJevUtilityArgsFiller(),
           }),
         /JEV_API_KEY/
       );
@@ -98,5 +106,25 @@ describe("fillUtilityArgs heuristic", () => {
       if (prev !== undefined) process.env.JEV_API_KEY = prev;
     }
   });
-});
 
+  it("accepts BYO filler", async () => {
+    const filled = await fillUtilityArgs({
+      goal: "x",
+      tool: "case",
+      schema: CASE_SCHEMA,
+      filler: {
+        name: "byo",
+        async fill() {
+          return {
+            args: { to: "kebab", text: "hi" },
+            confidence: 0.95,
+            missing: [],
+            rationale: "forced",
+          };
+        },
+      },
+    });
+    assert.equal(filled.backend, "byo");
+    assert.equal(filled.args.to, "kebab");
+  });
+});

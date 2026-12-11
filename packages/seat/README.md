@@ -131,10 +131,12 @@ const result = await runSeatPolicyLoop(engine, {
 
 ### Rank + fill after search/describe (0.1.5+)
 
-Host-side tool pick and schema-aware args (inference stays outside the gateway):
+Host-side tool pick and schema-aware args via pluggable ports (inference stays outside the gateway):
 
 ```ts
 import {
+  createJevUtilityArgsFiller,
+  createJevUtilityRanker,
   fillUtilityArgs,
   rankUtilityTools,
   utilityDescribeSchema,
@@ -145,7 +147,7 @@ const tools = utilitySearchTools(searchStep.utilityData);
 const ranked = await rankUtilityTools({
   goal: "Make this string kebab-case: Hello",
   tools,
-  // always Jev — JEV_API_KEY or jev: { apiKey, baseUrl, model }
+  ranker: createJevUtilityRanker(), // or BYO UtilityToolRanker / createHeuristicUtilityRanker()
 });
 // … utility.describe(ranked.tool) …
 const schema = utilityDescribeSchema(describeStep.utilityData)!;
@@ -153,15 +155,15 @@ const filled = await fillUtilityArgs({
   goal: "Make this string kebab-case: Hello",
   tool: ranked.tool,
   schema,
-  backend: "jev", // or "heuristic" for offline fill
+  filler: createJevUtilityArgsFiller(), // or BYO / createHeuristicUtilityArgsFiller()
 });
-if (filled.missing.length) {
+if (filled.missing.length || filled.confidence < 0.45) {
   // need_human — do not run
 }
 // … utility.run({ tool: ranked.tool, args: filled.args })
 ```
 
-**Rank is Jev-only** (`JEV_API_KEY` required). Offline keyword scoring lives in `rankUtilityToolsHeuristic` for unit tests — not a product backend.
+**Tool pick needs a ranker** (Jev convenience or BYO). Apron does not embed a model. Heuristic factories are degraded / tests-only.
 
 ## Develop
 

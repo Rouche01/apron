@@ -1,4 +1,8 @@
 import {
+  createHeuristicUtilityArgsFiller,
+  createHeuristicUtilityRanker,
+  createJevUtilityArgsFiller,
+  createJevUtilityRanker,
   fillUtilityArgs,
   rankUtilityTools,
   utilityDescribeSchema,
@@ -6,7 +10,8 @@ import {
   type SeatDecider,
   type SeatDecision,
   type UtilityArgsFillResult,
-  type UtilityFillBackend,
+  type UtilityArgsFiller,
+  type UtilityToolRanker,
   type UtilityToolRankResult,
 } from "@useapron/seat";
 import type { UtilityPlan } from "./plan.js";
@@ -14,27 +19,42 @@ import type { UtilityPlan } from "./plan.js";
 const RANK_CONFIDENCE_FLOOR = 0.45;
 const FILL_CONFIDENCE_FLOOR = 0.45;
 
-/** Fill backend only — rank is always Jev. */
-export type DecideBackend = UtilityFillBackend;
+/** Fill path: default `jev`. `heuristic` offline escape for fill only. */
+export type DecideBackend = "jev" | "heuristic";
 
-/** Resolve fill backend: default `jev`. `heuristic` offline escape for fill only. */
+/** Resolve fill backend: default `jev`. Rank defaults to Jev (required key). */
 export function resolveDecideBackend(
   raw = process.env.SEAT_FILL_BACKEND ??
-    process.env.SEAT_DECIDE_BACKEND ??
-    process.env.SEAT_RANK_BACKEND
+    process.env.SEAT_DECIDE_BACKEND
 ): DecideBackend {
   const v = (raw ?? "jev").trim().toLowerCase();
   if (v === "heuristic") return "heuristic";
   return "jev";
 }
 
-/** Scripted agent: search → rank(Jev) → describe → fill → run → done. */
+function resolveRanker(): UtilityToolRanker {
+  // Optional escape: SEAT_RANK_BACKEND=heuristic (degraded; not product default)
+  const raw = (process.env.SEAT_RANK_BACKEND ?? "jev").trim().toLowerCase();
+  if (raw === "heuristic") return createHeuristicUtilityRanker();
+  return createJevUtilityRanker();
+}
+
+function resolveFiller(fillBackend: DecideBackend): UtilityArgsFiller {
+  if (fillBackend === "heuristic") {
+    return createHeuristicUtilityArgsFiller();
+  }
+  return createJevUtilityArgsFiller();
+}
+
+/** Scripted agent: search → rank → describe → fill → run → done. */
 export function createUtilityAgentDecider(
   plan: UtilityPlan,
   fillBackend: DecideBackend = resolveDecideBackend()
 ): SeatDecider {
   let ranked: UtilityToolRankResult | undefined;
   let filled: UtilityArgsFillResult | undefined;
+  const ranker = resolveRanker();
+  const filler = resolveFiller(fillBackend);
 
   return {
     async decide({ goal, history }): Promise<SeatDecision> {
@@ -68,6 +88,7 @@ export function createUtilityAgentDecider(
           ranked = await rankUtilityTools({
             goal: goal.text,
             tools,
+            ranker,
           });
         } catch (err) {
           return {
@@ -88,7 +109,7 @@ export function createUtilityAgentDecider(
 
         return {
           kind: "utility",
-          reason: `describe ${ranked.tool} (rank=jev conf=${ranked.confidence.toFixed(2)})`,
+          reason: `describe ${ranked.tool} (rank=${ranked.backend} conf=${ranked.confidence.toFixed(2)})`,
           utility: { op: "describe", tool: ranked.tool },
         };
       }
@@ -115,7 +136,7 @@ export function createUtilityAgentDecider(
             goal: goal.text,
             tool,
             schema,
-            backend: fillBackend,
+            filler,
           });
         } catch (err) {
           return {
