@@ -15,7 +15,7 @@
     "stress": "tsx src/stress.ts"
   },
   "dependencies": {
-    "@useapron/seat": "file:../../packages/seat"
+    "@useapron/seat": "^0.1.5"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -7,8 +7,8 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 | Path | Shows | `UTILITY_TOOLS` | Seed | LLM / key | Package |
 |------|--------|:---------------:|:----:|-----------|---------|
 | [`utility_loop.py`](utility_loop.py) | Raw HTTP: lease → search/describe/run kebab → journal | **1** | — | — | curl-style learning |
-| [`seat-vision/`](seat-vision/) | `runSeatSession` + vision (or stub) → navigate → act → journal | — | — | Optional (`SEAT_VISION_STUB=1` or OpenAI/Anthropic) | `@useapron/seat` ≥0.1.4 |
-| [`seat-hybrid/`](seat-hybrid/) | Navigate + `image-resize` on `seeded.png` (scripted) → journal | **1** | **yes** | — (scripted) | `@useapron/seat` ≥0.1.4 |
+| [`seat-vision/`](seat-vision/) | `runSeatSession` + vision (or stub) → navigate → act → journal | — | — | Optional (`SEAT_VISION_STUB=1` or OpenAI/Anthropic) | `@useapron/seat` ≥0.1.5 |
+| [`seat-hybrid/`](seat-hybrid/) | Navigate + `image-resize` on `seeded.png` (scripted) → journal | **1** | **yes** | — (scripted) | `@useapron/seat` ≥0.1.5 |
 | [`utility-agent/`](utility-agent/) | NL → search → rank → describe → fill → run (no vision); `npm run stress` | **1** | only if resize goal | `JEV_API_KEY` (default); heuristic escapes | `@useapron/seat` ≥0.1.5 |
 | [`fixtures/seat-work-seed/`](fixtures/) | `seeded.png` bind → `/opt/apron-seed` → `SEAT_WORK_DIR` | — | source | — | Compose default mount |
 

@@ -1,6 +1,6 @@
 # Demo: seat + vision LLM
 
-Product-shaped agent host using **`@useapron/seat`** `runSeatSession` (^0.1.4). Inference stays **outside** Apron — import seat only (client is transitive).
+Product-shaped agent host using **`@useapron/seat`** `runSeatSession` (^0.1.5). Inference stays **outside** Apron — import seat only (client is transitive).
 
 Flow: **`runSeatSession({ record, recycle, startUrl, decide })`** → **assert recording journal**.
 

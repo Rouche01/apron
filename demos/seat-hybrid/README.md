@@ -1,6 +1,6 @@
 # Demo: browser + Kimoyo hybrid
 
-Product-shaped host using **`@useapron/seat`** `runSeatSession` (^0.1.4): navigate Firefox, then **search → describe → run** `image-resize` on seeded seat-work files. Inference is a **scripted** `SeatDecider` (swap for vision later).
+Product-shaped host using **`@useapron/seat`** `runSeatSession` (^0.1.5): navigate Firefox, then **search → describe → run** `image-resize` on seeded seat-work files. Inference is a **scripted** `SeatDecider` (swap for vision later).
 
 Flow: **`runSeatSession({ startUrl, record, recycle, decide })`** → assert journal (actions + utility ops + `resized.png` in run `files`).
 
