@@ -450,9 +450,9 @@ utility.run({ tool, args }) | need_human
 | `UtilityArgsFiller` | `{ name, fill({ goal, tool, schema }) }` → `{ args, confidence, missing[] }` |
 | `createJevUtilityRanker` / `createJevUtilityArgsFiller` | TypeSafe SystemOne Choice (`JEV_API_KEY`) |
 | `createHeuristicUtilityRanker` / `createHeuristicUtilityArgsFiller` | Degraded / tests only — not a product default |
-| BYO | Implement the port; pass into `rankUtilityTools` / `fillUtilityArgs` |
+| BYO | Implement the port; pass into `rankUtilityTools` / `fillUtilityArgs` (callback stub in [`packages/seat/README.md`](packages/seat/README.md) — no second vendor SDK in seat) |
 
-Fail closed on low confidence or missing required args (`need_human`). Live demo: [`demos/utility-agent`](demos/utility-agent/) (`npm run stress` for the golden matrix).
+Fail closed on low confidence or missing required args (`need_human`). Live demo: [`demos/utility-agent`](demos/utility-agent/) wires Jev factories (`npm run stress` for the golden matrix).
 
 ## 8. Minimal Python bind
 

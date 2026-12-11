@@ -141,8 +141,6 @@ import {
   rankUtilityTools,
   utilityDescribeSchema,
   utilitySearchTools,
-  type UtilityArgsFiller,
-  type UtilityToolRanker,
 } from "@useapron/seat";
 
 const tools = utilitySearchTools(searchStep.utilityData);
@@ -176,6 +174,8 @@ if (filled.missing.length || filled.confidence < 0.45) {
 BYO stub (replace the body with your LLM call):
 
 ```ts
+import type { UtilityArgsFiller, UtilityToolRanker } from "@useapron/seat";
+
 const ranker: UtilityToolRanker = {
   name: "my-llm",
   async rank({ goal, tools }) {
