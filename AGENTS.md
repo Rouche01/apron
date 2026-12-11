@@ -6,6 +6,8 @@ Guidance for agents working in this repo. Inference stays **outside**; this proj
 
 Self-hosted **computer-use** stack: warm Linux desktops (XFCE + Firefox) and optional **Android phone** seats behind a **gateway** that leases exclusive sessions. Agents call HTTP (screenshot / input); humans watch via noVNC or scrcpy-web.
 
+Seat anatomy + pool lifecycle diagrams: [`docs/architecture.md`](docs/architecture.md).
+
 Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEngager `REDDIT_TRANSPORT=computer`).
 
 ## Layout

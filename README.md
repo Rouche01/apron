@@ -61,7 +61,8 @@ Loop: `POST /v1/sessions` → screenshot → model → `POST …/action` → `DE
 
 ## Docs for contributors / ops
 
-Repo layout, seat lifecycle (lease / park / recycle), env vars, reverse-proxy notes: **[AGENTS.md](AGENTS.md)**
+How seats are built and wired (desktop / phone diagrams, lease · park · recycle): **[docs/architecture.md](docs/architecture.md)**  
+Repo layout, env vars, reverse-proxy notes: **[AGENTS.md](AGENTS.md)**
 
 ## Advanced profiles
 
