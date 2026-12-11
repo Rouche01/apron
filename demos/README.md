@@ -1,25 +1,39 @@
 # Demos
 
-Runnable examples against a **local** Apron gateway. Inference stays outside — these scripts are the “agent host.”
+Runnable **agent hosts** against a local Apron gateway. Inference stays outside the gateway/worker — these scripts decide and call `/v1`.
 
-| Path | What it shows | Needs |
-|------|----------------|--------|
-| [`utility_loop.py`](utility_loop.py) | Lease (`record=true`) → utility search/describe/run → **assert** kebab + journal | `UTILITY_TOOLS=1` |
-| [`seat-vision/`](seat-vision/) | TS `@useapron/seat` `runSeatSession` + BYO vision (or `SEAT_VISION_STUB=1`) → **assert** journal | Gateway + optional LLM key |
-| [`seat-hybrid/`](seat-hybrid/) | Navigate + Kimoyo `image-resize` on `seeded.png` (scripted decide) → **assert** journal | `UTILITY_TOOLS=1` + seed |
-| [`utility-agent/`](utility-agent/) | NL goal → plan → search/describe/run (no vision) → **assert** kebab or files | `UTILITY_TOOLS=1` (+ seed if resize) |
-| [`fixtures/seat-work-seed/`](fixtures/seat-work-seed/) | Sample `seeded.png` for utilities (Compose bind; wipe+re-seed on recycle) | Desktop workers (default mount) |
+## Matrix
 
-**Evidence (demos exit non‑zero on failure):**
+| Path | Shows | `UTILITY_TOOLS` | Seed | LLM / key | Package |
+|------|--------|:---------------:|:----:|-----------|---------|
+| [`utility_loop.py`](utility_loop.py) | Raw HTTP: lease → search/describe/run kebab → journal | **1** | — | — | curl-style learning |
+| [`seat-vision/`](seat-vision/) | `runSeatSession` + vision (or stub) → navigate → act → journal | — | — | Optional (`SEAT_VISION_STUB=1` or OpenAI/Anthropic) | `@useapron/seat` ≥0.1.4 |
+| [`seat-hybrid/`](seat-hybrid/) | Navigate + `image-resize` on `seeded.png` (scripted) → journal | **1** | **yes** | — (scripted) | `@useapron/seat` ≥0.1.4 |
+| [`utility-agent/`](utility-agent/) | NL goal → plan → search/describe/run (no vision) → kebab or files | **1** | only if resize goal | — (structured plan; Jev later) | `@useapron/seat` ≥0.1.4 |
+| [`fixtures/seat-work-seed/`](fixtures/) | `seeded.png` bind → `/opt/apron-seed` → `SEAT_WORK_DIR` | — | source | — | Compose default mount |
 
-- **utility_loop:** kebab output `hello-apron-utility`; recording has screenshot + utility ops `search` / `describe` / `run`
-- **seat-vision:** recording for `job_id`, loop `done`; journal has screenshot + action events
-- **seat-hybrid:** navigate actions + utility search/describe/run; run `files` includes `resized.png`
-- **utility-agent:** plan picks tool from goal; journal search/describe/run; kebab text or output file
+**Seed:** Compose mounts `demos/fixtures/seat-work-seed` into desktop workers; boot/hard-recycle re-copy into work. Helper: [`scripts/seed-seat-work.sh`](../scripts/seed-seat-work.sh). See [fixtures/README.md](fixtures/README.md).
 
-**vs `scripts/`:** `scripts/oss-smoke.sh` is the CI/release golden path. Demos are pedagogical.
+## Evidence (fail closed)
 
-**vs `packages/`:** Prefer `@useapron/seat` ≥0.1.4 (`runSeatSession`) for product-shaped hosts; `@useapron/client` for advanced control; `utility_loop.py` is raw HTTP learning.
+| Demo | Pass bar |
+|------|----------|
+| **utility_loop** | Kebab `hello-apron-utility`; journal screenshot + utility `search` / `describe` / `run` |
+| **seat-vision** | Recording for `job_id`; loop `done`; journal screenshot + action |
+| **seat-hybrid** | Navigate actions + utility trio; run `files` includes `resized.png` |
+| **utility-agent** | Plan picks tool; journal utility trio; kebab text or output file |
+
+## vs `scripts/` and `packages/`
+
+| | Role |
+|--|------|
+| [`scripts/oss-smoke.sh`](../scripts/oss-smoke.sh) | **CI / release golden path** — lease → act → recycle (no Kimoyo, no LLM). See [docs/oss-smoke.md](../docs/oss-smoke.md). |
+| **Demos** | Pedagogical product-shaped hosts (seat loop, utilities, optional vision). Not required for OSS smoke. |
+| **`@useapron/seat`** | Prefer ≥0.1.4 (`runSeatSession` / policy loop) for new TS demos. |
+| **`@useapron/client`** | Advanced control / custom engines; seat re-exports the happy path. |
+| **`utility_loop.py`** | Minimal HTTP binding for utilities — keep for teaching raw `/v1`. |
+
+Related plans: [seat demos](../.cursor/plans/seat_demos_vision_utility.plan.md) · [utility tool rank / Jev](../.cursor/plans/utility_tool_rank.plan.md) · [workspace artifacts](../.cursor/plans/workspace_artifacts.plan.md).
 
 ## Prerequisites
 
@@ -29,10 +43,11 @@ docker compose up --build -d
 curl -sf http://localhost:9000/health
 ```
 
-### utility_loop (Kimoyo)
+For Kimoyo demos, set `UTILITY_TOOLS=1` in `.env` and recreate workers if they were started without it.
+
+### utility_loop
 
 ```bash
-# .env: UTILITY_TOOLS=1  then rebuild workers
 python3 demos/utility_loop.py
 ```
 
@@ -41,13 +56,13 @@ python3 demos/utility_loop.py
 ```bash
 cd demos/seat-vision && npm install
 SEAT_VISION_STUB=1 npm start
-# or set OPENAI_API_KEY / ANTHROPIC_API_KEY and omit STUB
+# live: OPENAI_API_KEY or ANTHROPIC_API_KEY, omit STUB
 ```
 
 ### seat-hybrid
 
 ```bash
-# .env: UTILITY_TOOLS=1  then recreate workers if needed
+# UTILITY_TOOLS=1 + seed (Compose mount or ./scripts/seed-seat-work.sh)
 cd demos/seat-hybrid && npm install && npm start
 ```
 
@@ -55,5 +70,5 @@ cd demos/seat-hybrid && npm install && npm start
 
 ```bash
 cd demos/utility-agent && npm install && npm start
-# or: SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
+# resize: SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
 ```
