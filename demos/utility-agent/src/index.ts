@@ -30,15 +30,20 @@ async function main(): Promise<void> {
 
   const plan = planFromGoal(goalText);
   const decideBackend = resolveDecideBackend();
-  if (!process.env.JEV_API_KEY?.trim()) {
+  const rankBackend = (
+    process.env.SEAT_RANK_BACKEND ?? "jev"
+  ).trim().toLowerCase();
+  const needsJev =
+    rankBackend !== "heuristic" || decideBackend !== "heuristic";
+  if (needsJev && !process.env.JEV_API_KEY?.trim()) {
     console.error(
-      "Rank is Jev-only — set JEV_API_KEY in demos/utility-agent/.env (see .env.example).",
+      "Jev rank/fill need JEV_API_KEY (or set SEAT_RANK_BACKEND and SEAT_FILL_BACKEND=heuristic). See .env.example.",
     );
     process.exit(1);
   }
 
   console.log(
-    `demo utility-agent  gw=${baseUrl}  plan=${plan.label}  rank=jev  fill=${decideBackend}`,
+    `demo utility-agent  gw=${baseUrl}  plan=${plan.label}  rank=${rankBackend}  fill=${decideBackend}`,
   );
   console.log("goal:", goalText);
   console.log(

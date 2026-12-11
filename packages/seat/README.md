@@ -141,6 +141,8 @@ import {
   rankUtilityTools,
   utilityDescribeSchema,
   utilitySearchTools,
+  type UtilityArgsFiller,
+  type UtilityToolRanker,
 } from "@useapron/seat";
 
 const tools = utilitySearchTools(searchStep.utilityData);
@@ -163,7 +165,43 @@ if (filled.missing.length || filled.confidence < 0.45) {
 // … utility.run({ tool: ranked.tool, args: filled.args })
 ```
 
-**Tool pick needs a ranker** (Jev convenience or BYO). Apron does not embed a model. Heuristic factories are degraded / tests-only.
+**Tool pick needs a ranker** (Jev convenience or BYO). Apron does not embed a model.
+
+| Factory | Use |
+|---------|-----|
+| `createJevUtilityRanker` / `createJevUtilityArgsFiller` | Default product path (`JEV_API_KEY`) |
+| `createHeuristicUtilityRanker` / `createHeuristicUtilityArgsFiller` | Degraded / unit tests only |
+| BYO `UtilityToolRanker` / `UtilityArgsFiller` | Any host LLM — implement the port (no second vendor SDK in seat) |
+
+BYO stub (replace the body with your LLM call):
+
+```ts
+const ranker: UtilityToolRanker = {
+  name: "my-llm",
+  async rank({ goal, tools }) {
+    // e.g. ask your model to pick tools[i].name
+    return { tool: tools[0]!.name, confidence: 0.5, rationale: `stub for: ${goal}` };
+  },
+};
+
+const filler: UtilityArgsFiller = {
+  name: "my-llm",
+  async fill({ goal, tool, schema }) {
+    // e.g. ask your model for JSON args matching schema.properties
+    return {
+      args: {},
+      confidence: 0.4,
+      missing: schema.required ?? [],
+      rationale: `stub fill ${tool} for: ${goal}`,
+    };
+  },
+};
+
+await rankUtilityTools({ goal, tools, ranker });
+await fillUtilityArgs({ goal, tool, schema, filler });
+```
+
+Live matrix: [`demos/utility-agent`](../../demos/utility-agent/) (`npm run stress` — Jev factories). Binding: [`BINDING.md`](../../BINDING.md) §7a.
 
 ## Develop
 

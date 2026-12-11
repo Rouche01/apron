@@ -63,4 +63,12 @@ Exit non-zero on first unexpected outcome. See plan [utility_tool_rank](../../.c
 
 ## Env
 
+| Variable | Default | Notes |
+|----------|---------|--------|
+| `JEV_API_KEY` | — | Required for Jev rank and/or fill |
+| `SEAT_RANK_BACKEND` | `jev` | `heuristic` = degraded ranker |
+| `SEAT_FILL_BACKEND` | `jev` | `heuristic` = degraded filler (`SEAT_DECIDE_BACKEND` alias) |
+| `SEAT_UTILITY_GOAL` | kebab-case Hello Apron Utility | NL goal |
+| `STRESS_ROUNDS` / `STRESS_CASES` | `1` / all | Stress harness only |
+
 See [`.env.example`](.env.example).

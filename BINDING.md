@@ -373,13 +373,14 @@ Phone: `params: { kind: "phone" }` on lease, or `claimPhoneSeat(engine)`. Deskto
 
 ## 7. Seat loop (`@useapron/seat`)
 
-Higher-level **observe → decide → act|utility** chassis on top of `@useapron/client`. Still **no LLM inside** — you inject `decide` (vision model, heuristics, or a stub).
+Higher-level **observe → decide → act|utility** chassis on top of `@useapron/client`. Still **no LLM inside the loop** — you inject `decide` (vision model, heuristics, or a stub). Tool pick / arg fill after Kimoyo search are also host-side ports (see below).
 
 | Layer | Package | Role |
 |-------|---------|------|
 | HTTP | `@useapron/client` | lease / screenshot / observe / action / utility / park |
 | Loop | `@useapron/seat` | `runSeatSession` (happy path), `runSeatPolicyLoop` (injectable engine), timing, stuck guards |
 | Brain | your code | `SeatDecider` + prompts (BYO) |
+| Utility pick | `@useapron/seat` helpers | `rankUtilityTools` + `fillUtilityArgs` — inject ranker/filler (Jev factories or BYO) |
 
 Seat depends on `@useapron/client` (`^0.1.3`) and re-exports `ComputerEngine` / `navigateToUrl` (+ useful payload types). Happy-path apps may `npm install @useapron/seat` alone; advanced hosts that already hold an engine keep importing client directly.
 
@@ -426,6 +427,32 @@ console.log(result.stoppedReason, result.steps.length, result.vncUrl);
 Phone: `leaseKind: "phone"` (default capture becomes observe). Optional stuck guards: `maxSameActionStreak`, `maxSameScreenStreak` (utility uses `utilityFingerprint`).
 
 Injectable engine / custom lease: `runSeatPolicyLoop(engine, { …, captureObservation, reuseSession? })`. Package README: [`packages/seat/README.md`](packages/seat/README.md).
+
+### 7a. Host-side utility rank + fill (0.1.5+)
+
+After `utility.search` / `utility.describe`, pick a tool name and fill run args **outside** the gateway. Tool pick needs a ranker (Jev convenience or BYO). Apron does not embed a model.
+
+```text
+utility.search → candidates[]
+        ↓
+rankUtilityTools({ goal, tools, ranker })   ← UtilityToolRanker
+        ↓
+utility.describe → input_schema
+        ↓
+fillUtilityArgs({ goal, tool, schema, filler }) ← UtilityArgsFiller
+        ↓
+utility.run({ tool, args }) | need_human
+```
+
+| Port / factory | Role |
+|----------------|------|
+| `UtilityToolRanker` | `{ name, rank({ goal, tools }) }` → `{ tool, confidence, rationale? }` |
+| `UtilityArgsFiller` | `{ name, fill({ goal, tool, schema }) }` → `{ args, confidence, missing[] }` |
+| `createJevUtilityRanker` / `createJevUtilityArgsFiller` | TypeSafe SystemOne Choice (`JEV_API_KEY`) |
+| `createHeuristicUtilityRanker` / `createHeuristicUtilityArgsFiller` | Degraded / tests only — not a product default |
+| BYO | Implement the port; pass into `rankUtilityTools` / `fillUtilityArgs` |
+
+Fail closed on low confidence or missing required args (`need_human`). Live demo: [`demos/utility-agent`](demos/utility-agent/) (`npm run stress` for the golden matrix).
 
 ## 8. Minimal Python bind
 

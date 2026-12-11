@@ -107,13 +107,20 @@ async function main(): Promise<void> {
   );
   const cases = selectedCases();
 
-  if (!process.env.JEV_API_KEY?.trim()) {
-    console.error("stress requires JEV_API_KEY (rank is Jev-only)");
+  const rankBackend = (
+    process.env.SEAT_RANK_BACKEND ?? "jev"
+  ).trim().toLowerCase();
+  const needsJev =
+    rankBackend !== "heuristic" || decideBackend !== "heuristic";
+  if (needsJev && !process.env.JEV_API_KEY?.trim()) {
+    console.error(
+      "stress: Jev rank/fill need JEV_API_KEY (or set both backends to heuristic)",
+    );
     process.exit(1);
   }
 
   console.log(
-    `utility-agent stress  gw=${baseUrl}  rank=jev  fill=${decideBackend}  rounds=${rounds}  cases=${cases.map((c) => c.id).join(",")}`,
+    `utility-agent stress  gw=${baseUrl}  rank=${rankBackend}  fill=${decideBackend}  rounds=${rounds}  cases=${cases.map((c) => c.id).join(",")}`,
   );
 
   const results: Array<{

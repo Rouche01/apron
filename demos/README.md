@@ -9,7 +9,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 | [`utility_loop.py`](utility_loop.py) | Raw HTTP: lease → search/describe/run kebab → journal | **1** | — | — | curl-style learning |
 | [`seat-vision/`](seat-vision/) | `runSeatSession` + vision (or stub) → navigate → act → journal | — | — | Optional (`SEAT_VISION_STUB=1` or OpenAI/Anthropic) | `@useapron/seat` ≥0.1.4 |
 | [`seat-hybrid/`](seat-hybrid/) | Navigate + `image-resize` on `seeded.png` (scripted) → journal | **1** | **yes** | — (scripted) | `@useapron/seat` ≥0.1.4 |
-| [`utility-agent/`](utility-agent/) | NL goal → plan → search/describe/run (no vision) → kebab or files | **1** | only if resize goal | — (structured plan; Jev later) | `@useapron/seat` ≥0.1.4 |
+| [`utility-agent/`](utility-agent/) | NL → search → rank → describe → fill → run (no vision); `npm run stress` | **1** | only if resize goal | `JEV_API_KEY` (default); heuristic escapes | `@useapron/seat` ≥0.1.5 |
 | [`fixtures/seat-work-seed/`](fixtures/) | `seeded.png` bind → `/opt/apron-seed` → `SEAT_WORK_DIR` | — | source | — | Compose default mount |
 
 **Seed:** Compose mounts `demos/fixtures/seat-work-seed` into desktop workers; boot/hard-recycle re-copy into work. Helper: [`scripts/seed-seat-work.sh`](../scripts/seed-seat-work.sh). See [fixtures/README.md](fixtures/README.md).
@@ -21,7 +21,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 | **utility_loop** | Kebab `hello-apron-utility`; journal screenshot + utility `search` / `describe` / `run` |
 | **seat-vision** | Recording for `job_id`; loop `done`; journal screenshot + action |
 | **seat-hybrid** | Navigate actions + utility trio; run `files` includes `resized.png` |
-| **utility-agent** | Plan picks tool; journal utility trio; kebab text or output file |
+| **utility-agent** | Rank+fill pick tool/args; journal utility trio; kebab text or output file; stress matrix fail-closed |
 
 ## vs `scripts/` and `packages/`
 
@@ -29,7 +29,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 |--|------|
 | [`scripts/oss-smoke.sh`](../scripts/oss-smoke.sh) | **CI / release golden path** — lease → act → recycle (no Kimoyo, no LLM). See [docs/oss-smoke.md](../docs/oss-smoke.md). |
 | **Demos** | Pedagogical product-shaped hosts (seat loop, utilities, optional vision). Not required for OSS smoke. |
-| **`@useapron/seat`** | Prefer ≥0.1.4 (`runSeatSession` / policy loop) for new TS demos. |
+| **`@useapron/seat`** | Prefer ≥0.1.5 (`runSeatSession` + `UtilityToolRanker` / `UtilityArgsFiller`) for new TS demos. |
 | **`@useapron/client`** | Advanced control / custom engines; seat re-exports the happy path. |
 | **`utility_loop.py`** | Minimal HTTP binding for utilities — keep for teaching raw `/v1`. |
 
@@ -69,6 +69,8 @@ cd demos/seat-hybrid && npm install && npm start
 ### utility-agent
 
 ```bash
-cd demos/utility-agent && npm install && npm start
+cd demos/utility-agent && cp -n .env.example .env   # set JEV_API_KEY
+npm install && npm start
 # resize: SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
+# stress: npm run stress
 ```
