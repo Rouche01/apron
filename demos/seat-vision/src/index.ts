@@ -1,12 +1,10 @@
 /**
- * Seat + vision demo: lease → navigate → observe/decide/act → evidence.
- * Fails closed on lease/loop/recording asserts (see evidence.ts).
+ * Seat + vision demo: runSeatSession → evidence.
+ * Fails closed on loop/recording asserts (see evidence.ts).
  */
-import { ComputerEngine, navigateToUrl } from "@useapron/client";
 import {
-  captureScreenshotObservation,
   defaultSeatTiming,
-  runSeatPolicyLoop,
+  runSeatSession,
 } from "@useapron/seat";
 import {
   createStubDecider,
@@ -14,11 +12,11 @@ import {
   resolveVisionOptionsFromEnv,
 } from "./decide.js";
 import {
-  assertLeaseRecording,
   assertLoopBasics,
   assertRecordingJournal,
   EvidenceError,
   fail,
+  resolveLatestRecordingSessionId,
 } from "./evidence.js";
 import { loadEnvFiles } from "./load-env.js";
 
@@ -67,45 +65,21 @@ async function main(): Promise<void> {
 
   console.log(`demo seat-vision  gw=${baseUrl}  mode=${vision.mode}`);
   console.log(
-    "evidence: record=true + vnc_url + loop steps + recording journal (screenshot+action)",
+    "evidence: runSeatSession(record+recycle) + recording journal (screenshot+action)",
   );
+  console.log("navigate →", startUrl);
 
-  const engine = new ComputerEngine({
-    baseUrl,
-    token,
-    agentId: "demo-seat-vision",
-  });
-
-  const lease = await engine.execute({
-    type: "lease",
-    params: {
-      job_id: JOB_ID,
-      ttl_sec: 900,
-      record: true,
-    },
-  });
-  if (!lease.success) {
-    fail(`lease failed: ${lease.error ?? "unknown"}`);
-  }
-  assertLeaseRecording(lease.data);
-
-  const sessionId = engine.getSessionId();
-  const vnc = engine.getVncUrl();
-  if (!sessionId || !vnc) {
-    fail("lease missing session_id or vnc_url on engine");
-  }
-
-  console.log("leased", {
-    sessionId,
-    vncUrl: vnc,
-    recording: true,
-  });
-
-  // Lease is outside the loop (reuseSession). Seat's finally only
-  // release/recycles when it leased — so we always recycle here.
   let exitCode = 0;
   try {
-    const result = await runSeatPolicyLoop(engine, {
+    const result = await runSeatSession({
+      baseUrl,
+      token,
+      agentId: "demo-seat-vision",
+      jobId: JOB_ID,
+      ttlSec: 900,
+      record: true,
+      recycle: true,
+      startUrl,
       goal: {
         text: goalText,
         allowedActions: [...DESKTOP_ALLOWED],
@@ -117,27 +91,24 @@ async function main(): Promise<void> {
         maxMs: 2500,
       }),
       maxIterations,
-      reuseSession: true,
-      jobId: JOB_ID,
-      recycle: true, // no-op while reuseSession + outer lease; kept for clarity
       decide,
-      captureObservation: ({ iteration }) =>
-        captureScreenshotObservation(engine, iteration),
-      beforeLoop: async () => {
-        console.log("navigate →", startUrl);
-        const nav = await navigateToUrl(engine, startUrl, 2500);
-        if (!nav.success) {
-          return { success: false, error: nav.error ?? "navigate failed" };
-        }
-        return { success: true };
-      },
       maxSameActionStreak: 3,
       maxSameScreenStreak: 6,
     });
 
+    if (result.stoppedReason === "error" && result.steps.length === 0) {
+      fail(result.error ?? "runSeatSession failed before any step");
+    }
+
+    // Session is recycled inside the facade; resolve id via durable journal.
+    const sessionId = await resolveLatestRecordingSessionId({
+      baseUrl,
+      token,
+      jobId: JOB_ID,
+    });
+
     assertLoopBasics({
       sessionId,
-      vncUrl: result.vncUrl ?? vnc,
       stoppedReason: result.stoppedReason,
       stepCount: result.steps.length,
     });
@@ -179,7 +150,7 @@ async function main(): Promise<void> {
         {
           ok: true,
           sessionId,
-          vncUrl: result.vncUrl ?? vnc,
+          vncUrl: result.vncUrl,
           recording: recordingUrl,
           steps: result.steps.length,
           journal,
@@ -197,10 +168,6 @@ async function main(): Promise<void> {
       console.error(`evidence failed: ${err.message}`);
     } else {
       console.error(err);
-    }
-  } finally {
-    if (engine.getSessionId()) {
-      await engine.execute({ type: "recycle", params: {} }).catch(() => {});
     }
   }
   if (exitCode !== 0) process.exit(exitCode);

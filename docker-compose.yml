@@ -26,6 +26,11 @@ x-desktop-worker: &desktop-worker
     UTILITY_TOOLS: ${UTILITY_TOOLS:-0}
     # On-seat hot files for utilities (not the durable API "workspace" entity).
     SEAT_WORK_DIR: ${SEAT_WORK_DIR:-/home/agent/work}
+    # Read-only fixtures copied into SEAT_WORK_DIR on boot and after hard recycle.
+    SEAT_SEED_DIR: ${SEAT_SEED_DIR:-/opt/apron-seed}
+  volumes:
+    # Temporary seed (no upload API yet). Wipe-on-recycle re-copies from here.
+    - ${SEAT_SEED_HOST_DIR:-./demos/fixtures/seat-work-seed}:/opt/apron-seed:ro
   shm_size: "256mb"
   healthcheck:
     test:

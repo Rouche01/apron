@@ -81,20 +81,46 @@ export async function assertRecordingJournal(args: {
   };
 }
 
-export function assertLeaseRecording(leaseData: Record<string, unknown> | undefined): void {
-  if (!leaseData || leaseData.recording !== true) {
-    fail(`expected lease.recording=true, got ${JSON.stringify(leaseData?.recording)}`);
+/**
+ * Facade recycles before return — use the durable recording list (job_id)
+ * to recover the session id for journal asserts.
+ */
+export async function resolveLatestRecordingSessionId(args: {
+  baseUrl: string;
+  token: string;
+  jobId: string;
+}): Promise<string> {
+  const base = args.baseUrl.replace(/\/$/, "");
+  const res = await fetch(
+    `${base}/v1/recordings?job_id=${encodeURIComponent(args.jobId)}&limit=1`,
+    {
+      headers: {
+        Authorization: `Bearer ${args.token}`,
+        Accept: "application/json",
+      },
+    },
+  );
+  if (!res.ok) {
+    fail(`GET /v1/recordings?job_id=… → HTTP ${res.status}`);
   }
+  const body = (await res.json()) as {
+    recordings?: Array<{ session_id?: string }>;
+  };
+  const sid = body.recordings?.[0]?.session_id;
+  if (!sid) {
+    fail(
+      `no recording for job_id=${args.jobId} (expected record:true on runSeatSession)`,
+    );
+  }
+  return sid;
 }
 
 export function assertLoopBasics(args: {
   sessionId: string | null | undefined;
-  vncUrl: string | null | undefined;
   stoppedReason: string;
   stepCount: number;
 }): void {
-  if (!args.sessionId) fail("missing session_id after lease");
-  if (!args.vncUrl) fail("missing vnc_url after lease");
+  if (!args.sessionId) fail("missing session_id (recording journal)");
   if (args.stepCount < 1) fail(`expected ≥1 loop step, got ${args.stepCount}`);
   if (args.stoppedReason === "error" || args.stoppedReason === "stuck") {
     fail(`loop stopped with ${args.stoppedReason}`);

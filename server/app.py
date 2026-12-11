@@ -4,15 +4,29 @@ import shutil
 import socket
 import subprocess
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 import utility as utility_mod
 
-app = FastAPI()
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Populate SEAT_WORK_DIR from SEAT_SEED_DIR (Compose bind) before first lease."""
+    try:
+        n = utility_mod.seed_seat_work()
+        if n:
+            print(f"seat work seeded {n} item(s) from {utility_mod.seat_seed_dir()}")
+    except OSError as e:
+        print(f"seat work seed skipped: {e}")
+    yield
+
+
+app = FastAPI(lifespan=_lifespan)
 
 DISPLAY = os.environ.get("DISPLAY", ":1")
 START_FIREFOX = os.environ.get("START_FIREFOX", "/opt/start-firefox.sh")
