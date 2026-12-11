@@ -49,10 +49,12 @@ export {
 
 export {
   rankUtilityTools,
+  rankUtilityToolsHeuristic,
   utilitySearchTools,
   type RankUtilityToolsInput,
   type UtilityRankBackend,
   type UtilityToolCandidate,
+  type UtilityToolHeuristicRankResult,
   type UtilityToolRankResult,
 } from "./rank-utility.js";
 

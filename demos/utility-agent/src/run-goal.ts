@@ -97,9 +97,9 @@ export async function runUtilityGoal(
 ): Promise<RunGoalResult> {
   const decideBackend =
     options.decideBackend ?? resolveDecideBackend();
-  if (decideBackend === "jev" && !process.env.JEV_API_KEY?.trim()) {
+  if (!process.env.JEV_API_KEY?.trim()) {
     throw new EvidenceError(
-      "SEAT_DECIDE_BACKEND=jev requires JEV_API_KEY (or use heuristic)",
+      "rank is Jev-only — set JEV_API_KEY (see .env.example)",
     );
   }
 

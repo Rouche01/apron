@@ -1,11 +1,12 @@
 /**
  * Host-side tool pick after Kimoyo `utility.search`.
- * Heuristic for CI/offline; Jev Choice for live product hosts.
+ * Product path is **Jev only**. Heuristic remains as `rankUtilityToolsHeuristic`
+ * for offline unit tests — not a supported product backend.
  */
 
 import { jevDecide, type JevClientOptions } from "./jev.js";
 
-export type UtilityRankBackend = "heuristic" | "jev";
+export type UtilityRankBackend = "jev";
 
 /** One candidate from search (or any host shortlist). */
 export interface UtilityToolCandidate {
@@ -17,9 +18,7 @@ export interface UtilityToolCandidate {
 export interface RankUtilityToolsInput {
   goal: string;
   tools: UtilityToolCandidate[];
-  /** Default `heuristic` (CI). Demo/product: `jev`. */
-  backend?: UtilityRankBackend;
-  /** Passed through when `backend: "jev"`. */
+  /** Jev client options (`JEV_API_KEY` / overrides). */
   jev?: JevClientOptions;
   /** Max tools sent to Jev (search order). Default 20. */
   maxCandidates?: number;
@@ -30,6 +29,14 @@ export interface UtilityToolRankResult {
   confidence: number;
   rationale?: string;
   backend: UtilityRankBackend;
+}
+
+/** Result of {@link rankUtilityToolsHeuristic} (tests only). */
+export interface UtilityToolHeuristicRankResult {
+  tool: string;
+  confidence: number;
+  rationale?: string;
+  backend: "heuristic";
 }
 
 const JEV_RANK_MAX = 20;
@@ -62,16 +69,23 @@ const GOAL_STOPWORDS = new Set([
 ]);
 
 /**
- * Rank search hits for an NL goal. Does not call the gateway or Kimoyo.
+ * Rank search hits for an NL goal via Jev Choice.
+ * Requires `JEV_API_KEY` (or `jev.apiKey`). Does not call the gateway/Kimoyo.
  */
 export async function rankUtilityTools(
   input: RankUtilityToolsInput
 ): Promise<UtilityToolRankResult> {
-  const backend = input.backend ?? "heuristic";
-  if (backend === "jev") {
-    return rankJev(input);
-  }
-  return rankHeuristic(input.goal, input.tools);
+  return rankJev(input);
+}
+
+/**
+ * Offline keyword ranker for unit tests / fixtures. Not used by product hosts.
+ */
+export function rankUtilityToolsHeuristic(
+  goal: string,
+  tools: UtilityToolCandidate[]
+): UtilityToolHeuristicRankResult {
+  return rankHeuristic(goal, tools);
 }
 
 async function rankJev(
@@ -171,7 +185,7 @@ export function utilitySearchTools(data: unknown): UtilityToolCandidate[] {
 function rankHeuristic(
   goal: string,
   tools: UtilityToolCandidate[]
-): UtilityToolRankResult {
+): UtilityToolHeuristicRankResult {
   if (!tools.length) {
     throw new Error("rankUtilityTools: tools must not be empty");
   }

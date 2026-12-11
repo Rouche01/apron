@@ -1,6 +1,6 @@
 # Demo: utility agent (NL → search → rank → describe → fill → run)
 
-Stronger than [`../utility_loop.py`](../utility_loop.py): a structured planner builds the **search query + expect**, then a scripted `SeatDecider` runs **search → rank → describe → fill → run**. No vision; tool name and args default to **TypeSafe Jev** (`JEV_API_KEY`). Use `SEAT_DECIDE_BACKEND=heuristic` for offline CI.
+Stronger than [`../utility_loop.py`](../utility_loop.py): a structured planner builds the **search query + expect**, then a scripted `SeatDecider` runs **search → rank → describe → fill → run**. No vision; **rank is Jev-only** (`JEV_API_KEY`). Fill defaults to Jev; `SEAT_FILL_BACKEND=heuristic` is an offline escape for fill only.
 
 ## Prerequisites
 

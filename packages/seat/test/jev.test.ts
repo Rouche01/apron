@@ -71,7 +71,6 @@ describe("rankUtilityTools jev", () => {
         { name: "case", summary: "case convert", aliases: ["kebab-case"] },
         { name: "pdf-merge" },
       ],
-      backend: "jev",
       jev: {
         apiKey: "test-key",
         fetchImpl: mockJevFetch({

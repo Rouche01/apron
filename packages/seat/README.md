@@ -145,8 +145,7 @@ const tools = utilitySearchTools(searchStep.utilityData);
 const ranked = await rankUtilityTools({
   goal: "Make this string kebab-case: Hello",
   tools,
-  backend: "jev", // product path; "heuristic" for CI/offline
-  // jev: { apiKey, baseUrl, model } — or JEV_API_KEY env
+  // always Jev — JEV_API_KEY or jev: { apiKey, baseUrl, model }
 });
 // … utility.describe(ranked.tool) …
 const schema = utilityDescribeSchema(describeStep.utilityData)!;
@@ -154,7 +153,7 @@ const filled = await fillUtilityArgs({
   goal: "Make this string kebab-case: Hello",
   tool: ranked.tool,
   schema,
-  backend: "jev",
+  backend: "jev", // or "heuristic" for offline fill
 });
 if (filled.missing.length) {
   // need_human — do not run
@@ -162,7 +161,7 @@ if (filled.missing.length) {
 // … utility.run({ tool: ranked.tool, args: filled.args })
 ```
 
-`JEV_API_KEY` is required for `backend: "jev"`. Library default remains `heuristic` so unit tests stay offline.
+**Rank is Jev-only** (`JEV_API_KEY` required). Offline keyword scoring lives in `rankUtilityToolsHeuristic` for unit tests — not a product backend.
 
 ## Develop
 

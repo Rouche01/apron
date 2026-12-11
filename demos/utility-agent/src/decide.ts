@@ -7,7 +7,6 @@ import {
   type SeatDecision,
   type UtilityArgsFillResult,
   type UtilityFillBackend,
-  type UtilityRankBackend,
   type UtilityToolRankResult,
 } from "@useapron/seat";
 import type { UtilityPlan } from "./plan.js";
@@ -15,26 +14,27 @@ import type { UtilityPlan } from "./plan.js";
 const RANK_CONFIDENCE_FLOOR = 0.45;
 const FILL_CONFIDENCE_FLOOR = 0.45;
 
-export type DecideBackend = UtilityRankBackend;
+/** Fill backend only — rank is always Jev. */
+export type DecideBackend = UtilityFillBackend;
 
-/** Resolve demo backend: default `jev` (product path). `heuristic` for offline CI. */
+/** Resolve fill backend: default `jev`. `heuristic` offline escape for fill only. */
 export function resolveDecideBackend(
-  raw = process.env.SEAT_DECIDE_BACKEND ?? process.env.SEAT_RANK_BACKEND
+  raw = process.env.SEAT_FILL_BACKEND ??
+    process.env.SEAT_DECIDE_BACKEND ??
+    process.env.SEAT_RANK_BACKEND
 ): DecideBackend {
   const v = (raw ?? "jev").trim().toLowerCase();
   if (v === "heuristic") return "heuristic";
   return "jev";
 }
 
-/** Scripted agent: search → rank → describe → fill → run → done. */
+/** Scripted agent: search → rank(Jev) → describe → fill → run → done. */
 export function createUtilityAgentDecider(
   plan: UtilityPlan,
-  backend: DecideBackend = resolveDecideBackend()
+  fillBackend: DecideBackend = resolveDecideBackend()
 ): SeatDecider {
   let ranked: UtilityToolRankResult | undefined;
   let filled: UtilityArgsFillResult | undefined;
-  const rankBackend = backend as UtilityRankBackend;
-  const fillBackend = backend as UtilityFillBackend;
 
   return {
     async decide({ goal, history }): Promise<SeatDecision> {
@@ -68,7 +68,6 @@ export function createUtilityAgentDecider(
           ranked = await rankUtilityTools({
             goal: goal.text,
             tools,
-            backend: rankBackend,
           });
         } catch (err) {
           return {
@@ -89,7 +88,7 @@ export function createUtilityAgentDecider(
 
         return {
           kind: "utility",
-          reason: `describe ${ranked.tool} (rank=${ranked.backend} conf=${ranked.confidence.toFixed(2)})`,
+          reason: `describe ${ranked.tool} (rank=jev conf=${ranked.confidence.toFixed(2)})`,
           utility: { op: "describe", tool: ranked.tool },
         };
       }
