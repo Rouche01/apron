@@ -2,7 +2,7 @@ FROM debian:bookworm-slim
 # HEIGHT is derived in entrypoint from ASPECT_RATIO × WIDTH when unset (16:10 → 800).
 ENV DEBIAN_FRONTEND=noninteractive DISPLAY=:1 ASPECT_RATIO=16:10 WIDTH=1280
 # Seat utilities (Kimoyo) — opt-in; gateway proxies POST /utility when enabled.
-ENV UTILITY_TOOLS=0 SEAT_WORK_DIR=/home/agent/work KIMOYO_BIN=/usr/local/bin/kimoyo
+ENV UTILITY_TOOLS=0 SEAT_WORK_DIR=/home/agent/work SEAT_WORK_MAX_BYTES=268435456 KIMOYO_BIN=/usr/local/bin/kimoyo
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb xfce4 xfce4-terminal dbus-x11 x11vnc novnc websockify \

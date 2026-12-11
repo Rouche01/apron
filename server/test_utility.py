@@ -129,3 +129,152 @@ def test_handle_utility_search_passes_query(
     assert recorded[0] == "search"
     assert "merge" in recorded and "pdf" in recorded
     assert "--json" in recorded
+
+
+def test_seat_work_usage_skips_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.txt").write_bytes(b"abcd")
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"x" * 1000)
+    (work / "link.bin").symlink_to(outside)
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    assert utility_mod.seat_work_usage_bytes() == 4
+
+
+def test_ensure_seat_work_quota_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "big.bin").write_bytes(b"x" * 100)
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "50")
+    with pytest.raises(utility_mod.SeatWorkQuotaExceeded) as ei:
+        utility_mod.ensure_seat_work_quota()
+    assert ei.value.used == 100
+    assert ei.value.limit == 50
+
+
+def test_run_refuses_when_already_over_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "big.bin").write_bytes(b"x" * 200)
+    fake = tmp_path / "fake-kimoyo"
+    fake.write_text("#!/bin/sh\necho '{}'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("UTILITY_TOOLS", "1")
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "100")
+    monkeypatch.setenv("KIMOYO_BIN", str(fake))
+    with pytest.raises(utility_mod.SeatWorkQuotaExceeded):
+        utility_mod.handle_utility(op="run", tool="file-hash", argv=["a.txt"])
+
+
+def test_run_post_quota_after_tool_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    fake = tmp_path / "fake-kimoyo"
+    # Tool writes a large file under work, then prints ok JSON.
+    fake.write_text(
+        "#!/bin/sh\n"
+        f"dd if=/dev/zero of={work}/out.bin bs=1 count=200 2>/dev/null\n"
+        'echo \'{"ok":true}\'\n'
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("UTILITY_TOOLS", "1")
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "100")
+    monkeypatch.setenv("KIMOYO_BIN", str(fake))
+    with pytest.raises(utility_mod.SeatWorkQuotaExceeded):
+        utility_mod.handle_utility(op="run", tool="file-hash", argv=["a.txt"])
+    assert (work / "out.bin").exists()
+
+
+def test_seed_refuses_when_seed_exceeds_max(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    seed = tmp_path / "seed"
+    work.mkdir()
+    seed.mkdir()
+    (seed / "huge.bin").write_bytes(b"y" * 500)
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_SEED_DIR", str(seed))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "100")
+    with pytest.raises(utility_mod.SeatWorkQuotaExceeded):
+        utility_mod.seed_seat_work()
+    assert list(work.iterdir()) == []
+
+
+def test_export_import_bundle_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.txt").write_bytes(b"hello")
+    nested = work / "dir"
+    nested.mkdir()
+    (nested / "b.bin").write_bytes(b"xyz")
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "10000")
+
+    bundle = utility_mod.export_seat_work_bundle()
+    assert bundle["file_count"] == 2
+    paths = {f["path"] for f in bundle["files"]}
+    assert paths == {"a.txt", "dir/b.bin"}
+
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work2))
+    out = utility_mod.import_seat_work_bundle(bundle["files"], replace=True)
+    assert out["written"] == 2
+    assert (work2 / "a.txt").read_bytes() == b"hello"
+    assert (work2 / "dir" / "b.bin").read_bytes() == b"xyz"
+
+
+def test_import_refuses_over_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "10")
+    import base64
+
+    files = [
+        {
+            "path": "big.bin",
+            "content_b64": base64.b64encode(b"x" * 50).decode("ascii"),
+        }
+    ]
+    with pytest.raises(utility_mod.SeatWorkQuotaExceeded):
+        utility_mod.import_seat_work_bundle(files, replace=True)
+
+
+def test_utility_http_413_on_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "big.bin").write_bytes(b"x" * 200)
+    monkeypatch.setenv("UTILITY_TOOLS", "1")
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "50")
+    import app as worker_app
+
+    client = TestClient(worker_app.app)
+    r = client.post(
+        "/utility",
+        json={"op": "run", "tool": "file-hash", "argv": ["a.txt"]},
+    )
+    assert r.status_code == 413
+    detail = r.json()["detail"]
+    assert detail["error"] == "seat_work_quota_exceeded"
+    assert detail["max_bytes"] == 50

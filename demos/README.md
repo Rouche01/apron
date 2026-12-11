@@ -6,7 +6,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 
 | Path | Shows | `UTILITY_TOOLS` | Seed | LLM / key | Package |
 |------|--------|:---------------:|:----:|-----------|---------|
-| [`utility_loop.py`](utility_loop.py) | Raw HTTP: lease → search/describe/run kebab → journal | **1** | — | — | curl-style learning |
+| [`utility_loop.py`](utility_loop.py) | Raw HTTP: kebab + `image-resize` marker → workspace export/recycle/import (+ optional quota 413) | **1** | **yes** | — | curl-style learning |
 | [`seat-vision/`](seat-vision/) | `runSeatSession` + vision (or stub) → navigate → act → journal | — | — | Optional (`SEAT_VISION_STUB=1` or OpenAI/Anthropic) | `@useapron/seat` ≥0.1.5 |
 | [`seat-hybrid/`](seat-hybrid/) | Navigate + `image-resize` on `seeded.png` (scripted) → journal | **1** | **yes** | — (scripted) | `@useapron/seat` ≥0.1.5 |
 | [`utility-agent/`](utility-agent/) | NL → search → rank → describe → fill → run (no vision); `npm run stress` | **1** | only if resize goal | `JEV_API_KEY` (default); heuristic escapes | `@useapron/seat` ≥0.1.5 |
@@ -18,7 +18,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 
 | Demo | Pass bar |
 |------|----------|
-| **utility_loop** | Kebab `hello-apron-utility`; journal screenshot + utility `search` / `describe` / `run` |
+| **utility_loop** | Kebab `hello-apron-utility`; journal screenshot + utility ops; `resized.png` survives export → recycle → import; optional quota 413 when `SEAT_WORK_MAX_BYTES` ≤1MiB (or `DEMO_QUOTA_FILL=1`) |
 | **seat-vision** | Recording for `job_id`; loop `done`; journal screenshot + action |
 | **seat-hybrid** | Navigate actions + utility trio; run `files` includes `resized.png` |
 | **utility-agent** | Rank+fill pick tool/args; journal utility trio; kebab text or output file; stress matrix fail-closed |
@@ -48,7 +48,12 @@ For Kimoyo demos, set `UTILITY_TOOLS=1` in `.env` and recreate workers if they w
 ### utility_loop
 
 ```bash
+# UTILITY_TOOLS=1 + seed mount (resized.png marker). Gateway must include /v1/workspaces.
 python3 demos/utility_loop.py
+
+# Fast quota 413 dogfood (optional):
+# SEAT_WORK_MAX_BYTES=8192 WORKSPACE_MAX_BYTES=1048576 docker compose up --build -d
+# python3 demos/utility_loop.py
 ```
 
 ### seat-vision

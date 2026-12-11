@@ -26,6 +26,8 @@ x-desktop-worker: &desktop-worker
     UTILITY_TOOLS: ${UTILITY_TOOLS:-0}
     # On-seat hot files for utilities (not the durable API "workspace" entity).
     SEAT_WORK_DIR: ${SEAT_WORK_DIR:-/home/agent/work}
+    # Hard ceiling for SEAT_WORK_DIR (bytes). Default 256 MiB; fail closed on utility run / seed.
+    SEAT_WORK_MAX_BYTES: ${SEAT_WORK_MAX_BYTES:-268435456}
     # Read-only fixtures copied into SEAT_WORK_DIR on boot and after hard recycle.
     SEAT_SEED_DIR: ${SEAT_SEED_DIR:-/opt/apron-seed}
   volumes:
@@ -188,6 +190,9 @@ services:
       PHONE_HARNESS_PROFILE_ID: ${PHONE_HARNESS_PROFILE_ID:-}
       RECORDING_DIR: ${RECORDING_DIR:-/data/recordings}
       RECORDING_TTL_SEC: ${RECORDING_TTL_SEC:-604800}
+      WORKSPACE_DIR: ${WORKSPACE_DIR:-/data/workspaces}
+      WORKSPACE_TTL_SEC: ${WORKSPACE_TTL_SEC:-604800}
+      WORKSPACE_MAX_BYTES: ${WORKSPACE_MAX_BYTES:-268435456}
       RECORD_SESSIONS_DEFAULT: ${RECORD_SESSIONS_DEFAULT:-0}
       RECORDING_MAX_FRAME_BYTES: ${RECORDING_MAX_FRAME_BYTES:-2000000}
       RECORDING_BACKEND: ${RECORDING_BACKEND:-local}
@@ -211,6 +216,7 @@ services:
       # Host file must exist (missing path → Docker mounts an empty dir → gateway exits).
       - ${WORKER_INVENTORY_FILE:-./gateway/workers.json}:/etc/computer/workers.json:ro
       - gateway_recordings:/data/recordings
+      - gateway_workspaces:/data/workspaces
       # Uncomment with TENANTS_PATH for multi-customer keys (see docs/hosted.md):
       # Invite-only hand edits: :ro. Stripe Checkout provision needs rw (omit :ro).
       # - ${TENANTS_FILE:-./gateway/tenants.json}:/etc/computer/tenants.json:ro
@@ -236,6 +242,7 @@ services:
 
 volumes:
   gateway_recordings:
+  gateway_workspaces:
 
 networks:
   computer_internal:
