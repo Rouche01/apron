@@ -1,7 +1,9 @@
 /**
  * Host-side tool pick after Kimoyo `utility.search`.
- * Heuristic default (CI/offline); Jev backend lands in a follow-up.
+ * Heuristic for CI/offline; Jev Choice for live product hosts.
  */
+
+import { jevDecide, type JevClientOptions } from "./jev.js";
 
 export type UtilityRankBackend = "heuristic" | "jev";
 
@@ -15,8 +17,12 @@ export interface UtilityToolCandidate {
 export interface RankUtilityToolsInput {
   goal: string;
   tools: UtilityToolCandidate[];
-  /** Default `heuristic`. `jev` throws until that backend ships. */
+  /** Default `heuristic` (CI). Demo/product: `jev`. */
   backend?: UtilityRankBackend;
+  /** Passed through when `backend: "jev"`. */
+  jev?: JevClientOptions;
+  /** Max tools sent to Jev (search order). Default 20. */
+  maxCandidates?: number;
 }
 
 export interface UtilityToolRankResult {
@@ -25,6 +31,8 @@ export interface UtilityToolRankResult {
   rationale?: string;
   backend: UtilityRankBackend;
 }
+
+const JEV_RANK_MAX = 20;
 
 const MIN_TOKEN_LEN = 2;
 
@@ -61,11 +69,60 @@ export async function rankUtilityTools(
 ): Promise<UtilityToolRankResult> {
   const backend = input.backend ?? "heuristic";
   if (backend === "jev") {
-    throw new Error(
-      'rankUtilityTools: backend "jev" is not implemented yet; use "heuristic"'
-    );
+    return rankJev(input);
   }
   return rankHeuristic(input.goal, input.tools);
+}
+
+async function rankJev(
+  input: RankUtilityToolsInput
+): Promise<UtilityToolRankResult> {
+  if (!input.tools.length) {
+    throw new Error("rankUtilityTools: tools must not be empty");
+  }
+  const cap = Math.max(1, input.maxCandidates ?? JEV_RANK_MAX);
+  const shortlist = input.tools.slice(0, cap);
+  const criteria: Record<string, string | null> = {};
+  for (const t of shortlist) {
+    const bits = [
+      t.summary?.trim(),
+      t.aliases?.length ? `aliases: ${t.aliases.join(", ")}` : "",
+    ].filter(Boolean);
+    criteria[t.name] = bits.length ? bits.join(" | ") : null;
+  }
+
+  const decided = await jevDecide({
+    ...input.jev,
+    state: {
+      goal: input.goal,
+      task: "Pick the single best Kimoyo utility tool for this goal.",
+    },
+    questions: {
+      tool: {
+        type: "choice",
+        instructions:
+          "Choose the one tool that best accomplishes the user's goal. " +
+          "Prefer modality match (image vs video vs pdf). Prefer canonical " +
+          "tool names whose aliases match the goal wording.",
+        criteria,
+      },
+    },
+  });
+
+  const ans = decided.answers.tool!;
+  const known = shortlist.some((t) => t.name === ans.choice);
+  if (!known) {
+    throw new Error(
+      `rankUtilityTools jev: choice "${ans.choice}" not in shortlist`
+    );
+  }
+
+  return {
+    tool: ans.choice,
+    confidence: ans.confidence,
+    rationale: decided.rationale,
+    backend: "jev",
+  };
 }
 
 /**

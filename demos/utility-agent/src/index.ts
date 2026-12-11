@@ -10,7 +10,10 @@ import {
 } from "@useapron/seat";
 
 type Engine = ComputerEngine;
-import { createUtilityAgentDecider } from "./decide.js";
+import {
+  createUtilityAgentDecider,
+  resolveDecideBackend,
+} from "./decide.js";
 import {
   assertExpectation,
   assertLoopBasics,
@@ -21,6 +24,7 @@ import {
 } from "./evidence.js";
 import { loadEnvFiles } from "./load-env.js";
 import { planFromGoal } from "./plan.js";
+
 
 const JOB_ID = "utility-agent-demo";
 
@@ -82,9 +86,19 @@ async function main(): Promise<void> {
   );
 
   const plan = planFromGoal(goalText);
-  const decide = createUtilityAgentDecider(plan);
+  const decideBackend = resolveDecideBackend();
+  if (decideBackend === "jev" && !process.env.JEV_API_KEY?.trim()) {
+    console.error(
+      "SEAT_DECIDE_BACKEND=jev (default) requires JEV_API_KEY. " +
+        "Set it in demos/utility-agent/.env or export SEAT_DECIDE_BACKEND=heuristic for offline.",
+    );
+    process.exit(1);
+  }
+  const decide = createUtilityAgentDecider(plan, decideBackend);
 
-  console.log(`demo utility-agent  gw=${baseUrl}  plan=${plan.label}`);
+  console.log(
+    `demo utility-agent  gw=${baseUrl}  plan=${plan.label}  decide=${decideBackend}`,
+  );
   console.log("goal:", goalText);
   console.log(
     "flow: search → rank → describe → fill → run (no vision); needs UTILITY_TOOLS=1" +

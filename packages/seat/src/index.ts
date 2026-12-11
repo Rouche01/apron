@@ -66,6 +66,16 @@ export {
   type UtilitySchemaProperty,
 } from "./fill-utility.js";
 
+export {
+  jevDecide,
+  DEFAULT_JEV_BASE_URL,
+  type JevClientOptions,
+  type JevChoiceQuestion,
+  type JevChoiceResult,
+  type JevDecideInput,
+  type JevDecideResult,
+} from "./jev.js";
+
 /** Happy-path hosts can import engine + navigate from seat only. */
 export {
   ComputerEngine,

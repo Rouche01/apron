@@ -6,6 +6,8 @@ import {
   type SeatDecider,
   type SeatDecision,
   type UtilityArgsFillResult,
+  type UtilityFillBackend,
+  type UtilityRankBackend,
   type UtilityToolRankResult,
 } from "@useapron/seat";
 import type { UtilityPlan } from "./plan.js";
@@ -13,10 +15,26 @@ import type { UtilityPlan } from "./plan.js";
 const RANK_CONFIDENCE_FLOOR = 0.45;
 const FILL_CONFIDENCE_FLOOR = 0.45;
 
+export type DecideBackend = UtilityRankBackend;
+
+/** Resolve demo backend: default `jev` (product path). `heuristic` for offline CI. */
+export function resolveDecideBackend(
+  raw = process.env.SEAT_DECIDE_BACKEND ?? process.env.SEAT_RANK_BACKEND
+): DecideBackend {
+  const v = (raw ?? "jev").trim().toLowerCase();
+  if (v === "heuristic") return "heuristic";
+  return "jev";
+}
+
 /** Scripted agent: search → rank → describe → fill → run → done. */
-export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
+export function createUtilityAgentDecider(
+  plan: UtilityPlan,
+  backend: DecideBackend = resolveDecideBackend()
+): SeatDecider {
   let ranked: UtilityToolRankResult | undefined;
   let filled: UtilityArgsFillResult | undefined;
+  const rankBackend = backend as UtilityRankBackend;
+  const fillBackend = backend as UtilityFillBackend;
 
   return {
     async decide({ goal, history }): Promise<SeatDecision> {
@@ -50,7 +68,7 @@ export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
           ranked = await rankUtilityTools({
             goal: goal.text,
             tools,
-            backend: "heuristic",
+            backend: rankBackend,
           });
         } catch (err) {
           return {
@@ -71,7 +89,7 @@ export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
 
         return {
           kind: "utility",
-          reason: `describe ${ranked.tool} (rank conf=${ranked.confidence.toFixed(2)})`,
+          reason: `describe ${ranked.tool} (rank=${ranked.backend} conf=${ranked.confidence.toFixed(2)})`,
           utility: { op: "describe", tool: ranked.tool },
         };
       }
@@ -98,7 +116,7 @@ export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
             goal: goal.text,
             tool,
             schema,
-            backend: "heuristic",
+            backend: fillBackend,
           });
         } catch (err) {
           return {
@@ -123,7 +141,7 @@ export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
 
         return {
           kind: "utility",
-          reason: `run ${tool} (${filled.rationale ?? "filled"})`,
+          reason: `run ${tool} (${filled.backend}; ${filled.rationale ?? "filled"})`,
           utility: {
             op: "run",
             tool,

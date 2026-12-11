@@ -150,15 +150,22 @@ describe("rankUtilityTools heuristic", () => {
     );
   });
 
-  it("rejects jev until implemented", async () => {
-    await assert.rejects(
-      () =>
-        rankUtilityTools({
-          goal: "kebab",
-          tools: catalog,
-          backend: "jev",
-        }),
-      /jev/
-    );
+  it("jev without key fails closed", async () => {
+    const prev = process.env.JEV_API_KEY;
+    delete process.env.JEV_API_KEY;
+    try {
+      await assert.rejects(
+        () =>
+          rankUtilityTools({
+            goal: "kebab",
+            tools: catalog,
+            backend: "jev",
+          }),
+        /JEV_API_KEY/
+      );
+    } finally {
+      if (prev !== undefined) process.env.JEV_API_KEY = prev;
+    }
   });
 });
+
