@@ -1,10 +1,30 @@
 # k3s burst workers
 
-Reserved seats stay on **Docker Compose**. On-demand burst seats are **Kubernetes Jobs** on a single-node **k3s** cluster.
+Reserved seats stay on **Docker Compose**. On-demand burst seats are **Kubernetes Jobs** (k3s, OrbStack Kubernetes, or any kube API `kubectl` can reach).
 
-Gateway talks to the cluster through `SEAT_BURST_BACKEND=k3s` (`gateway/workers/k3s.py`).
+The **Compose gateway** talks to the cluster through `SEAT_BURST_BACKEND=k3s` (`gateway/workers/k3s.py`). The gateway image includes `kubectl`. Worker control `:8000` stays on the private Compose network (not published to the host).
 
-## One-time host setup (ThinkPad / deploy box)
+## Compose overlay (recommended local / OrbStack)
+
+```bash
+# Cluster ready (OrbStack: enable Kubernetes in the app; or k3s below)
+kubectl apply -f deploy/k3s/namespace.yaml
+
+# Toggle like a profile — in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml
+# Then normal up (overlay mounts kubeconfig + deploy/k3s; DESKTOP_BURST_MAX default 1):
+docker compose up --build -d
+
+# One-shot equivalent without .env:
+#   docker compose -f docker-compose.yml -f docker-compose.burst.yml up --build -d
+# Optional: KUBECONFIG_FILE=/path/to/config if not ~/.kube/config
+```
+
+Fill both warm desks, then lease again — expect `seat_id` like `desk-burst-…`. Recycle destroys the Job/Svc.
+
+**OrbStack notes:** Docker + Kubernetes both in OrbStack share images (`apron-worker:local` needs no `ctr import`). If the API server in kubeconfig is `127.0.0.1`, the gateway container cannot reach it as-is — enable OrbStack “Use domain in kubeconfig” / container domain access, or point the cluster server at a host-reachable address (`host.docker.internal`). Post-spawn control URL (`*.svc.cluster.local`) is the next dogfood check — see [compose_gateway_burst.plan.md](../../.cursor/plans/compose_gateway_burst.plan.md).
+
+## One-time host setup (ThinkPad / bare k3s)
 
 ```bash
 # Install k3s (writes kubeconfig to /etc/rancher/k3s/k3s.yaml)

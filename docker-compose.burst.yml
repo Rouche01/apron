@@ -1,0 +1,33 @@
+# Overlay: lease-burst from the Compose gateway (kubectl already in apron-gateway image).
+#
+# Preferred toggle — set in .env, then normal compose commands:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml
+#   docker compose up --build -d
+#
+# Equivalent one-shot: docker compose -f docker-compose.yml -f docker-compose.burst.yml up --build -d
+#
+# Prerequisites: cluster ready (OrbStack Kubernetes or k3s), namespace applied:
+#   kubectl apply -f deploy/k3s/namespace.yaml
+# Host KUBECONFIG_FILE must exist (missing path → empty-dir mount footgun).
+#
+# Worker control :8000 stays unpublished. Post-spawn Pod reachability is a
+# separate step (OrbStack domain / cluster DNS) — see deploy/k3s/README.md.
+
+services:
+  gateway:
+    environment:
+      SEAT_BURST_BACKEND: ${SEAT_BURST_BACKEND:-k3s}
+      DESKTOP_BURST_MAX: ${DESKTOP_BURST_MAX:-1}
+      PHONE_BURST_MAX: ${PHONE_BURST_MAX:-0}
+      PHONE_BURST_PROVIDER: ${PHONE_BURST_PROVIDER:-phone-harness}
+      PHONE_WARM_SPAWN_MAX: ${PHONE_WARM_SPAWN_MAX:-0}
+      KUBECONFIG: /kube/config
+      SEAT_BURST_MANIFEST_DIR: /opt/deploy/k3s
+      SEAT_BURST_NAMESPACE: ${SEAT_BURST_NAMESPACE:-computer-burst}
+      SEAT_BURST_DESKTOP_IMAGE: ${SEAT_BURST_DESKTOP_IMAGE:-apron-worker:local}
+      SEAT_BURST_PHONE_IMAGE: ${SEAT_BURST_PHONE_IMAGE:-apron-phone:local}
+      GATEWAY_BURST_VNC_BASE: ${GATEWAY_BURST_VNC_BASE:-http://localhost:30080}
+    volumes:
+      # Default: OrbStack / k3s user kubeconfig. Override with KUBECONFIG_FILE=.
+      - ${KUBECONFIG_FILE:-${HOME}/.kube/config}:/kube/config:ro
+      - ./deploy/k3s:/opt/deploy/k3s:ro
