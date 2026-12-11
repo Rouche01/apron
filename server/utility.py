@@ -8,7 +8,9 @@ Hot disk ceiling: SEAT_WORK_MAX_BYTES (default 256 MiB) — fail closed on run/s
 
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -18,6 +20,9 @@ from pathlib import Path
 from typing import Any
 
 _TOOL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_SAFE_REL_PATH = re.compile(
+    r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+$"
+)
 _DEFAULT_SEAT_WORK = "/home/agent/work"
 # Positive default so production is never "unlimited by accident."
 _DEFAULT_SEAT_WORK_MAX_BYTES = 256 * 1024 * 1024  # 256 MiB
@@ -205,15 +210,132 @@ def seed_seat_work() -> int:
     return n
 
 
-def clear_seat_work() -> None:
-    """Wipe SEAT_WORK_DIR contents (hard session reset), then re-apply seed."""
+def wipe_seat_work(*, reseed: bool = False) -> None:
+    """Remove all contents under SEAT_WORK_DIR. Optionally re-apply seed."""
     root = seat_work_dir()
     for child in root.iterdir():
         if child.is_symlink() or child.is_file():
             child.unlink(missing_ok=True)
         elif child.is_dir():
             shutil.rmtree(child, ignore_errors=True)
-    seed_seat_work()
+    if reseed:
+        seed_seat_work()
+
+
+def clear_seat_work() -> None:
+    """Wipe SEAT_WORK_DIR contents (hard session reset), then re-apply seed."""
+    wipe_seat_work(reseed=True)
+
+
+def _validate_rel_path(path: str) -> str:
+    p = (path or "").strip().replace("\\", "/")
+    if not p or not _SAFE_REL_PATH.match(p) or p.endswith("/"):
+        raise ValueError(f"invalid seat work path: {path!r}")
+    return p
+
+
+def resolve_seat_work_path(rel: str, *, root: Path | None = None) -> Path:
+    """Resolve a relative path under SEAT_WORK_DIR; refuse escapes."""
+    rel = _validate_rel_path(rel)
+    root = (root or seat_work_dir()).resolve()
+    candidate = (root / rel).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as e:
+        raise ValueError(f"path escapes seat work dir: {rel}") from e
+    return candidate
+
+
+def list_seat_work_files(*, root: Path | None = None) -> list[dict[str, Any]]:
+    """List regular files under SEAT_WORK_DIR (relative paths)."""
+    root = (root or seat_work_dir()).resolve()
+    out: list[dict[str, Any]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [
+            d for d in dirnames if not Path(dirpath, d).is_symlink()
+        ]
+        for name in filenames:
+            path = Path(dirpath, name)
+            try:
+                st = path.lstat()
+            except OSError:
+                continue
+            if path.is_symlink() or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            out.append({"path": rel, "bytes": int(st.st_size)})
+    out.sort(key=lambda x: x["path"])
+    return out
+
+
+def export_seat_work_bundle(*, root: Path | None = None) -> dict[str, Any]:
+    """Snapshot SEAT_WORK_DIR as base64 file entries (for gateway workspace export)."""
+    root = (root or seat_work_dir()).resolve()
+    files: list[dict[str, Any]] = []
+    for entry in list_seat_work_files(root=root):
+        rel = entry["path"]
+        data = (root / rel).read_bytes()
+        ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
+        files.append(
+            {
+                "path": rel,
+                "bytes": len(data),
+                "content_type": ctype,
+                "content_b64": base64.b64encode(data).decode("ascii"),
+            }
+        )
+    return {
+        "files": files,
+        "file_count": len(files),
+        "seat_work": seat_work_quota_snapshot(root=root),
+    }
+
+
+def import_seat_work_bundle(
+    files: list[dict[str, Any]],
+    *,
+    replace: bool = True,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Write files into SEAT_WORK_DIR. replace=True wipes first (no seed)."""
+    root = (root or seat_work_dir()).resolve()
+    decoded: list[tuple[str, bytes, str]] = []
+    total = 0
+    for item in files:
+        if not isinstance(item, dict):
+            raise ValueError("each file entry must be an object")
+        rel = _validate_rel_path(str(item.get("path") or ""))
+        b64 = item.get("content_b64")
+        if not isinstance(b64, str):
+            raise ValueError(f"missing content_b64 for {rel}")
+        try:
+            data = base64.b64decode(b64, validate=True)
+        except Exception as e:
+            raise ValueError(f"invalid content_b64 for {rel}") from e
+        ctype = str(item.get("content_type") or "application/octet-stream")
+        decoded.append((rel, data, ctype))
+        total += len(data)
+
+    if replace:
+        wipe_seat_work(reseed=False)
+        ensure_seat_work_quota(extra=total, root=root, label="workspace import")
+    else:
+        ensure_seat_work_quota(extra=total, root=root, label="workspace import")
+
+    written = 0
+    for rel, data, _ctype in decoded:
+        dest = resolve_seat_work_path(rel, root=root)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        written += 1
+
+    snap = ensure_seat_work_quota(root=root, label="workspace import")
+    return {
+        "ok": True,
+        "written": written,
+        "bytes": total,
+        "seat_work": snap,
+    }
 
 
 def args_to_argv(args: dict[str, Any]) -> list[str]:

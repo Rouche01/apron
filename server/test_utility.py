@@ -213,6 +213,51 @@ def test_seed_refuses_when_seed_exceeds_max(
     assert list(work.iterdir()) == []
 
 
+def test_export_import_bundle_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.txt").write_bytes(b"hello")
+    nested = work / "dir"
+    nested.mkdir()
+    (nested / "b.bin").write_bytes(b"xyz")
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "10000")
+
+    bundle = utility_mod.export_seat_work_bundle()
+    assert bundle["file_count"] == 2
+    paths = {f["path"] for f in bundle["files"]}
+    assert paths == {"a.txt", "dir/b.bin"}
+
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work2))
+    out = utility_mod.import_seat_work_bundle(bundle["files"], replace=True)
+    assert out["written"] == 2
+    assert (work2 / "a.txt").read_bytes() == b"hello"
+    assert (work2 / "dir" / "b.bin").read_bytes() == b"xyz"
+
+
+def test_import_refuses_over_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("SEAT_WORK_DIR", str(work))
+    monkeypatch.setenv("SEAT_WORK_MAX_BYTES", "10")
+    import base64
+
+    files = [
+        {
+            "path": "big.bin",
+            "content_b64": base64.b64encode(b"x" * 50).decode("ascii"),
+        }
+    ]
+    with pytest.raises(utility_mod.SeatWorkQuotaExceeded):
+        utility_mod.import_seat_work_bundle(files, replace=True)
+
+
 def test_utility_http_413_on_quota(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

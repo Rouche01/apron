@@ -230,6 +230,48 @@ class UtilityBody(BaseModel):
     args: dict[str, Any] | None = Field(default=None)
 
 
+class WorkImportBody(BaseModel):
+    files: list[dict[str, Any]] = Field(default_factory=list)
+    replace: bool = True
+
+
+@app.get("/work")
+def work_status():
+    """Seat work dir listing + quota (always available; not gated on UTILITY_TOOLS)."""
+    return {
+        "ok": True,
+        "files": utility_mod.list_seat_work_files(),
+        "seat_work": utility_mod.seat_work_quota_snapshot(),
+    }
+
+
+@app.get("/work/export")
+def work_export():
+    """Bundle SEAT_WORK_DIR files as base64 for gateway workspace export."""
+    return utility_mod.export_seat_work_bundle()
+
+
+@app.post("/work/import")
+def work_import(body: WorkImportBody):
+    """Write a file bundle into SEAT_WORK_DIR (replace wipes first, no seed)."""
+    try:
+        return utility_mod.import_seat_work_bundle(
+            body.files, replace=body.replace
+        )
+    except utility_mod.SeatWorkQuotaExceeded as e:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "seat_work_quota_exceeded",
+                "message": str(e),
+                "used_bytes": e.used,
+                "max_bytes": e.limit,
+            },
+        ) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
 @app.post("/utility")
 def utility(body: UtilityBody):
     """Kimoyo-shaped seat utilities (search / describe / run). Opt-in via UTILITY_TOOLS=1."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -1204,6 +1205,130 @@ def delete_workspace(workspace_id: str, ctx: TenantDep):
     if not workspaces.delete(workspace_id):
         raise HTTPException(status_code=404, detail="workspace not found")
     return {"ok": True, "id": workspace_id}
+
+
+class SessionWorkspaceExportBody(BaseModel):
+    """Export leased seat work dir into a durable workspace."""
+
+    workspace_id: str | None = None  # omit → create new
+    label: str | None = None
+
+
+class SessionWorkspaceImportBody(BaseModel):
+    workspace_id: str
+    replace: bool = True  # wipe SEAT_WORK_DIR before write (no seed)
+
+
+_WORK_IO_TIMEOUT = 120.0
+
+
+@app.post("/v1/sessions/{session_id}/workspace/export", tags=["workspaces"])
+def session_workspace_export(
+    session_id: str,
+    ctx: TenantDep,
+    body: SessionWorkspaceExportBody = SessionWorkspaceExportBody(),
+):
+    """Copy SEAT_WORK_DIR from the leased worker into a workspace (create or existing)."""
+    _require_session_access(ctx, session_id)
+    status, data = pool.proxy_get(
+        session_id, "/work/export", timeout=_WORK_IO_TIMEOUT
+    )
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=data)
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="worker export failed")
+    files = data.get("files")
+    if not isinstance(files, list):
+        raise HTTPException(status_code=502, detail="worker export missing files")
+
+    tenant_id = None if ctx.is_ops else (ctx.id or "anon")
+    try:
+        if body.workspace_id:
+            _require_workspace_access(ctx, body.workspace_id)
+            wid = body.workspace_id
+            meta = workspaces.get(wid)
+            if not meta:
+                raise HTTPException(status_code=404, detail="workspace not found")
+        else:
+            meta = workspaces.create(tenant_id=tenant_id, label=body.label)
+            wid = str(meta["id"])
+
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            path = item.get("path")
+            b64 = item.get("content_b64")
+            if not isinstance(path, str) or not isinstance(b64, str):
+                continue
+            raw = base64.b64decode(b64)
+            ctype = str(item.get("content_type") or "application/octet-stream")
+            meta = workspaces.put_artifact(wid, path, raw, content_type=ctype)
+    except WorkspaceQuotaExceeded as e:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "workspace_quota_exceeded",
+                "message": str(e),
+                "used_bytes": e.used,
+                "max_bytes": e.limit,
+            },
+        ) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    return {
+        "ok": True,
+        "workspace": meta,
+        "exported_files": len(files),
+        "seat_work": data.get("seat_work"),
+    }
+
+
+@app.post("/v1/sessions/{session_id}/workspace/import", tags=["workspaces"])
+def session_workspace_import(
+    session_id: str,
+    ctx: TenantDep,
+    body: SessionWorkspaceImportBody,
+):
+    """Load a workspace into the leased seat work dir (respects SEAT_WORK_MAX_BYTES)."""
+    _require_session_access(ctx, session_id)
+    _require_workspace_access(ctx, body.workspace_id)
+    meta = workspaces.get(body.workspace_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="workspace not found")
+
+    files_out: list[dict[str, Any]] = []
+    for art in meta.get("artifacts") or []:
+        if not isinstance(art, dict):
+            continue
+        path = art.get("path")
+        if not isinstance(path, str):
+            continue
+        got = workspaces.get_artifact(body.workspace_id, path)
+        if got is None:
+            continue
+        raw, ctype = got
+        files_out.append(
+            {
+                "path": path,
+                "content_b64": base64.b64encode(raw).decode("ascii"),
+                "content_type": ctype,
+            }
+        )
+
+    status, data = pool.proxy_post(
+        session_id,
+        "/work/import",
+        {"files": files_out, "replace": body.replace},
+        timeout=_WORK_IO_TIMEOUT,
+    )
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=data)
+    return {
+        "ok": True,
+        "workspace_id": body.workspace_id,
+        "import": data,
+    }
 
 
 # --- Hosted billing (Stripe) -------------------------------------------------

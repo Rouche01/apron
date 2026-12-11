@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Desktop worker: `SEAT_WORK_MAX_BYTES` (default 256 MiB) — fail-closed hot seat disk ceiling on utility `run` / seed; `/health` exposes `seat_work` usage
-- Gateway: durable `/v1/workspaces` CRUD + eager fork (`WorkspaceStore`, `WORKSPACE_DIR` / `WORKSPACE_MAX_BYTES`); session import/export still TODO
+- Gateway: durable `/v1/workspaces` CRUD + eager fork (`WorkspaceStore`) + session `…/workspace/export` / `…/import` ↔ seat work; worker `/work` bundle APIs
 - `@useapron/seat` **0.1.5**: pluggable `UtilityToolRanker` / `UtilityArgsFiller` (`createJev*` + `createHeuristic*` degraded); `rankUtilityTools` / `fillUtilityArgs`; `SeatStepRecord.utilityData`; utility-agent search → rank → describe → fill → run
 - `@useapron/seat` **0.1.4**: `runSeatSession` facade (engine + lease + optional navigate + loop); re-exports `ComputerEngine` / `navigateToUrl`; loop `record` on lease
 

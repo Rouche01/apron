@@ -884,11 +884,17 @@ class SessionPool:
     def unbind_phone_seat(self, seat_id: str) -> tuple[int, dict[str, Any]]:
         return physical_phone_seats.unbind_phone_seat(self, seat_id)
 
-    def proxy_get(self, session_id: str, path: str) -> tuple[int, Any]:
+    def proxy_get(
+        self,
+        session_id: str,
+        path: str,
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, Any]:
         slot = self.worker_for(session_id)
         if not slot:
             return 404, {"detail": "session not found or expired"}
-        with httpx.Client(timeout=self._timeout) as client:
+        with httpx.Client(timeout=timeout if timeout is not None else self._timeout) as client:
             r = client.get(f"{slot.base_url}{path}")
             try:
                 data = r.json()
@@ -896,11 +902,18 @@ class SessionPool:
                 data = {"detail": r.text}
             return r.status_code, data
 
-    def proxy_post(self, session_id: str, path: str, body: dict | None = None) -> tuple[int, Any]:
+    def proxy_post(
+        self,
+        session_id: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, Any]:
         slot = self.worker_for(session_id)
         if not slot:
             return 404, {"detail": "session not found or expired"}
-        with httpx.Client(timeout=self._timeout) as client:
+        with httpx.Client(timeout=timeout if timeout is not None else self._timeout) as client:
             r = client.post(f"{slot.base_url}{path}", json=body or {})
             try:
                 data = r.json()

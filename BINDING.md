@@ -74,7 +74,7 @@ curl -s -H "$AUTH" -X DELETE "$GW/v1/sessions/$SID"
 
 ### Seat utilities (desktop only)
 
-Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `SEAT_WORK_DIR` (default `/home/agent/work`) — the **seat work dir** (hot, wiped on recycle). Hard ceiling: `SEAT_WORK_MAX_BYTES` (default 256 MiB); `utility run` and seed refuse with **413** when over. That is not a durable API **workspace** (planned: portable/forkable artifact identity). Phone seats return **404**. Worker `/health` includes `seat_work: { used_bytes, max_bytes, ok }`.
+Kimoyo toolbox on the leased desktop (`UTILITY_TOOLS=1` on the worker). Files stay under `SEAT_WORK_DIR` (default `/home/agent/work`) — the **seat work dir** (hot, wiped on recycle). Hard ceiling: `SEAT_WORK_MAX_BYTES` (default 256 MiB); `utility run` and seed refuse with **413** when over. Durable **workspaces** live on the gateway (`/v1/workspaces`); move materials with `POST /v1/sessions/{id}/workspace/export` and `…/import`. Phone seats return **404** for utilities. Worker `/health` includes `seat_work: { used_bytes, max_bytes, ok }`; worker also exposes `/work`, `/work/export`, `/work/import`.
 
 Also via [`@useapron/client`](packages/client) `execute({ type: "utility", … })` and [`@useapron/seat`](packages/seat) `decide` → `{ kind: "utility", utility: {…} }` (§6–7). Scripted HTTP demo: [`demos/utility_loop.py`](demos/utility_loop.py).
 
