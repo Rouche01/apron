@@ -190,6 +190,9 @@ services:
       PHONE_HARNESS_PROFILE_ID: ${PHONE_HARNESS_PROFILE_ID:-}
       RECORDING_DIR: ${RECORDING_DIR:-/data/recordings}
       RECORDING_TTL_SEC: ${RECORDING_TTL_SEC:-604800}
+      WORKSPACE_DIR: ${WORKSPACE_DIR:-/data/workspaces}
+      WORKSPACE_TTL_SEC: ${WORKSPACE_TTL_SEC:-604800}
+      WORKSPACE_MAX_BYTES: ${WORKSPACE_MAX_BYTES:-268435456}
       RECORD_SESSIONS_DEFAULT: ${RECORD_SESSIONS_DEFAULT:-0}
       RECORDING_MAX_FRAME_BYTES: ${RECORDING_MAX_FRAME_BYTES:-2000000}
       RECORDING_BACKEND: ${RECORDING_BACKEND:-local}
@@ -213,6 +216,7 @@ services:
       # Host file must exist (missing path → Docker mounts an empty dir → gateway exits).
       - ${WORKER_INVENTORY_FILE:-./gateway/workers.json}:/etc/computer/workers.json:ro
       - gateway_recordings:/data/recordings
+      - gateway_workspaces:/data/workspaces
       # Uncomment with TENANTS_PATH for multi-customer keys (see docs/hosted.md):
       # Invite-only hand edits: :ro. Stripe Checkout provision needs rw (omit :ro).
       # - ${TENANTS_FILE:-./gateway/tenants.json}:/etc/computer/tenants.json:ro
@@ -238,6 +242,7 @@ services:
 
 volumes:
   gateway_recordings:
+  gateway_workspaces:
 
 networks:
   computer_internal:

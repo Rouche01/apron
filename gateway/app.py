@@ -48,6 +48,11 @@ from pool import SeatPinError, SessionPool
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
+from workspace import (
+    WorkspaceNotFound,
+    WorkspaceQuotaExceeded,
+    WorkspaceStore,
+)
 from tenancy import (
     TenantContext,
     filter_seats,
@@ -82,6 +87,7 @@ pool = SessionPool(
     worker_factory=_FACTORY,
 )
 recordings = RecordingStore()
+workspaces = WorkspaceStore()
 try:
     tenants = load_registry_from_env()
 except (OSError, ValueError, json.JSONDecodeError) as e:
@@ -90,6 +96,9 @@ if tenants is not None:
     for _t in tenants.iter_tenants():
         if _t.max_recording_bytes:
             recordings.set_quota_bytes(_t.id, _t.max_recording_bytes)
+        # Reuse recording byte quota for durable workspaces when set (hosted).
+        if _t.max_recording_bytes:
+            workspaces.set_quota_bytes(_t.id, _t.max_recording_bytes)
 
 # Hosted abuse rate limits (active when TENANTS_PATH is set; see require_tenant / billing).
 rate_limiter = SlidingWindowLimiter(RateLimitConfig.from_env())
@@ -1080,6 +1089,121 @@ def get_recording_frame(session_id: str, name: str, ctx: TenantDep):
     if data is None:
         raise HTTPException(status_code=404, detail="frame not found")
     return Response(content=data, media_type="image/png")
+
+
+# --- Workspaces (durable artifacts) -----------------------------------------
+
+
+class WorkspaceCreateBody(BaseModel):
+    label: str | None = None
+
+
+class WorkspaceForkBody(BaseModel):
+    label: str | None = None
+
+
+def _require_workspace_access(ctx: TenantContext, workspace_id: str) -> None:
+    if ctx.is_ops:
+        return
+    if not workspaces.belongs_to_tenant(workspace_id, ctx.id or "anon"):
+        raise HTTPException(status_code=404, detail="workspace not found")
+
+
+@app.post("/v1/workspaces", tags=["workspaces"])
+def create_workspace(ctx: TenantDep, body: WorkspaceCreateBody = WorkspaceCreateBody()):
+    """Create an empty durable workspace (forkable artifact backpack)."""
+    tenant_id = None if ctx.is_ops else (ctx.id or "anon")
+    try:
+        return workspaces.create(tenant_id=tenant_id, label=body.label)
+    except WorkspaceQuotaExceeded as e:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "workspace_quota_exceeded",
+                "message": str(e),
+                "used_bytes": e.used,
+                "max_bytes": e.limit,
+            },
+        ) from e
+
+
+@app.get("/v1/workspaces", tags=["workspaces"])
+def list_workspaces(
+    ctx: TenantDep,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+):
+    tenant_filter = None if ctx.is_ops else (ctx.id or "anon")
+    return {"workspaces": workspaces.list(tenant_id=tenant_filter, limit=limit)}
+
+
+@app.get("/v1/workspaces/{workspace_id}", tags=["workspaces"])
+def get_workspace(workspace_id: str, ctx: TenantDep):
+    _require_workspace_access(ctx, workspace_id)
+    meta = workspaces.get(workspace_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="workspace not found")
+    return meta
+
+
+@app.get("/v1/workspaces/{workspace_id}/artifacts", tags=["workspaces"])
+def list_workspace_artifacts(workspace_id: str, ctx: TenantDep):
+    _require_workspace_access(ctx, workspace_id)
+    meta = workspaces.get(workspace_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="workspace not found")
+    return {
+        "id": meta["id"],
+        "artifacts": meta.get("artifacts") or [],
+        "bytes": meta.get("bytes") or 0,
+        "max_bytes": meta.get("max_bytes"),
+    }
+
+
+@app.get("/v1/workspaces/{workspace_id}/artifacts/{path:path}", tags=["workspaces"])
+def get_workspace_artifact(workspace_id: str, path: str, ctx: TenantDep):
+    _require_workspace_access(ctx, workspace_id)
+    try:
+        got = workspaces.get_artifact(workspace_id, path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if got is None:
+        raise HTTPException(status_code=404, detail="artifact not found")
+    data, ctype = got
+    return Response(content=data, media_type=ctype)
+
+
+@app.post("/v1/workspaces/{workspace_id}/fork", tags=["workspaces"])
+def fork_workspace(
+    workspace_id: str,
+    ctx: TenantDep,
+    body: WorkspaceForkBody = WorkspaceForkBody(),
+):
+    """Eager-copy workspace into a new id (does not mutate the parent)."""
+    _require_workspace_access(ctx, workspace_id)
+    try:
+        return workspaces.fork(workspace_id, label=body.label)
+    except WorkspaceNotFound:
+        raise HTTPException(status_code=404, detail="workspace not found")
+    except WorkspaceQuotaExceeded as e:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "workspace_quota_exceeded",
+                "message": str(e),
+                "used_bytes": e.used,
+                "max_bytes": e.limit,
+            },
+        ) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.delete("/v1/workspaces/{workspace_id}", tags=["workspaces"])
+def delete_workspace(workspace_id: str, ctx: TenantDep):
+    _require_workspace_access(ctx, workspace_id)
+    if not workspaces.delete(workspace_id):
+        raise HTTPException(status_code=404, detail="workspace not found")
+    return {"ok": True, "id": workspace_id}
 
 
 # --- Hosted billing (Stripe) -------------------------------------------------

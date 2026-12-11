@@ -91,6 +91,13 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/recordings` | List journals (`job_id` / `kind` / `limit`); survives park/recycle |
 | `GET` | `/v1/recordings/{id}` | Manifest (meta + events; frame paths, not base64) |
 | `GET` | `/v1/recordings/{id}/frames/{name}` | Raw PNG frame |
+| `POST` | `/v1/workspaces` | Create durable workspace (`label` optional) |
+| `GET` | `/v1/workspaces` | List workspaces (tenant-scoped) |
+| `GET` | `/v1/workspaces/{id}` | Manifest + artifact list |
+| `GET` | `/v1/workspaces/{id}/artifacts` | Artifact listing |
+| `GET` | `/v1/workspaces/{id}/artifacts/{path}` | Raw artifact bytes |
+| `POST` | `/v1/workspaces/{id}/fork` | Eager copy → new workspace id |
+| `DELETE` | `/v1/workspaces/{id}` | Delete workspace + blobs |
 | `GET` | `/v1/seats` | Per-worker inventory (`kind` + state + `session_id`/`vnc_url`/`job_id`); phone seats add live `device_ready` / `device_state` / `device_serial` by default (`?device_status=0` to skip) + `physical_phones` summary |
 | `GET` | `/v1/seats/{id}/devices` | Phone: adb devices visible to the seat |
 | `GET` | `/v1/seats/{id}/device` | Phone: current bind + selected device — **preflight** before pinning a physical lease (`selected.state` should be `device`) |
@@ -158,6 +165,9 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `SEAT_WORK_DIR` | Hot seat files for utilities (default `/home/agent/work`; wiped on recycle) |
 | `SEAT_WORK_MAX_BYTES` | Hard ceiling for `SEAT_WORK_DIR` (default `268435456` = 256 MiB); utility `run` / seed fail closed (413) when exceeded |
 | `SEAT_SEED_DIR` / `SEAT_SEED_HOST_DIR` | Read-only fixtures → work dir on boot + after hard recycle (default Compose mount `demos/fixtures/seat-work-seed`) |
+| `WORKSPACE_DIR` | Gateway durable workspace blob root (Compose `/data/workspaces`) |
+| `WORKSPACE_MAX_BYTES` | Per-workspace durable cap (default 256 MiB; keep ≤ hot seat max for full attach) |
+| `WORKSPACE_TTL_SEC` | Delete expired workspaces (default 7d) |
 | `SESSION_TTL_SEC` / `PARKED_TTL_SEC` | Lease and parked idle TTLs |
 | `RECORDING_DIR` | Journal root (Compose volume `/data/recordings`) |
 | `RECORDING_TTL_SEC` | Delete journals after this (default 7d); **not** the same as park TTL |

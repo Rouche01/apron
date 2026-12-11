@@ -37,6 +37,8 @@ jobs:
             test_pool_register.py \
             test_recording.py \
             test_recording_api.py \
+            test_workspace.py \
+            test_workspace_api.py \
             test_tenancy.py \
             test_billing.py \
             test_abuse.py \
