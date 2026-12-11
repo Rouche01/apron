@@ -156,6 +156,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `REQUIRE_WORKER_INVENTORY` | Compose/`Dockerfile.gateway` set to `1` — refuse legacy URL lists |
 | `UTILITY_TOOLS` | `1` → desktop worker Kimoyo toolbox (`POST …/utility`); default off |
 | `SEAT_WORK_DIR` | Hot seat files for utilities (default `/home/agent/work`; wiped on recycle) |
+| `SEAT_WORK_MAX_BYTES` | Hard ceiling for `SEAT_WORK_DIR` (default `268435456` = 256 MiB); utility `run` / seed fail closed (413) when exceeded |
 | `SEAT_SEED_DIR` / `SEAT_SEED_HOST_DIR` | Read-only fixtures → work dir on boot + after hard recycle (default Compose mount `demos/fixtures/seat-work-seed`) |
 | `SESSION_TTL_SEC` / `PARKED_TTL_SEC` | Lease and parked idle TTLs |
 | `RECORDING_DIR` | Journal root (Compose volume `/data/recordings`) |

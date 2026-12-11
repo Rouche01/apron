@@ -2,6 +2,8 @@
 
 Seat work dir = hot files on the leased machine (ephemeral with recycle).
 Not the same as a future durable API **workspace** (forkable artifact identity).
+
+Hot disk ceiling: SEAT_WORK_MAX_BYTES (default 256 MiB) — fail closed on run/seed.
 """
 
 from __future__ import annotations
@@ -17,6 +19,25 @@ from typing import Any
 
 _TOOL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _DEFAULT_SEAT_WORK = "/home/agent/work"
+# Positive default so production is never "unlimited by accident."
+_DEFAULT_SEAT_WORK_MAX_BYTES = 256 * 1024 * 1024  # 256 MiB
+
+
+class SeatWorkQuotaExceeded(Exception):
+    """SEAT_WORK_DIR usage would exceed SEAT_WORK_MAX_BYTES."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        used: int,
+        limit: int,
+        extra: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.used = used
+        self.limit = limit
+        self.extra = extra
 
 
 def utilities_enabled() -> bool:
@@ -38,6 +59,86 @@ def seat_work_dir() -> Path:
     path = Path(raw).expanduser()
     path.mkdir(parents=True, exist_ok=True)
     return path.resolve()
+
+
+def seat_work_max_bytes() -> int:
+    """Hard ceiling for SEAT_WORK_DIR. Env SEAT_WORK_MAX_BYTES; default 256 MiB."""
+    raw = (os.environ.get("SEAT_WORK_MAX_BYTES") or "").strip()
+    if not raw:
+        return _DEFAULT_SEAT_WORK_MAX_BYTES
+    try:
+        n = int(raw)
+    except ValueError as e:
+        raise ValueError(
+            f"SEAT_WORK_MAX_BYTES must be a positive integer (got {raw!r})"
+        ) from e
+    if n <= 0:
+        raise ValueError("SEAT_WORK_MAX_BYTES must be > 0")
+    return n
+
+
+def tree_usage_bytes(root: Path) -> int:
+    """Sum regular-file sizes under root. Does not follow symlinks."""
+    root = root.resolve()
+    if not root.is_dir():
+        return 0
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # Prune symlink directories so we never walk outside the sandbox via links.
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not Path(dirpath, d).is_symlink()
+        ]
+        for name in filenames:
+            path = Path(dirpath, name)
+            try:
+                st = path.lstat()
+            except OSError:
+                continue
+            if path.is_symlink():
+                continue
+            if not path.is_file():
+                continue
+            total += int(st.st_size)
+    return total
+
+
+def seat_work_usage_bytes(*, root: Path | None = None) -> int:
+    """Bytes currently used under SEAT_WORK_DIR."""
+    return tree_usage_bytes(root or seat_work_dir())
+
+
+def seat_work_quota_snapshot(*, root: Path | None = None) -> dict[str, Any]:
+    """Observability for health / import preflight."""
+    used = seat_work_usage_bytes(root=root)
+    limit = seat_work_max_bytes()
+    return {
+        "used_bytes": used,
+        "max_bytes": limit,
+        "ok": used <= limit,
+    }
+
+
+def ensure_seat_work_quota(
+    *,
+    extra: int = 0,
+    root: Path | None = None,
+    label: str = "seat work",
+) -> dict[str, Any]:
+    """Fail closed if used + extra > SEAT_WORK_MAX_BYTES."""
+    snap = seat_work_quota_snapshot(root=root)
+    used = int(snap["used_bytes"])
+    limit = int(snap["max_bytes"])
+    need = used + max(0, int(extra))
+    if need > limit:
+        raise SeatWorkQuotaExceeded(
+            f"{label} would use {need} bytes > SEAT_WORK_MAX_BYTES={limit}",
+            used=used,
+            limit=limit,
+            extra=max(0, int(extra)),
+        )
+    return snap
 
 
 def kimoyo_bin() -> str:
@@ -67,11 +168,24 @@ def seed_seat_work() -> int:
 
     Temporary stand-in for durable workspace import (see workspace_artifacts plan).
     Safe no-op when the seed mount is missing or empty.
+    Refuses when seed alone (or seed + existing usage) would exceed SEAT_WORK_MAX_BYTES.
     """
     src = seat_seed_dir()
     if src is None:
         return 0
     dest = seat_work_dir()
+    seed_bytes = tree_usage_bytes(src)
+    # Approximate: seed overwrites same-named children; use seed size vs empty dest
+    # plus current usage of names we will not replace is hard — fail closed on
+    # seed_bytes + current if seed alone already over, else after copy.
+    if seed_bytes > seat_work_max_bytes():
+        raise SeatWorkQuotaExceeded(
+            f"seed tree is {seed_bytes} bytes > SEAT_WORK_MAX_BYTES={seat_work_max_bytes()}",
+            used=seat_work_usage_bytes(root=dest),
+            limit=seat_work_max_bytes(),
+            extra=seed_bytes,
+        )
+
     n = 0
     for child in sorted(src.iterdir(), key=lambda p: p.name):
         if child.name.startswith("."):
@@ -86,6 +200,8 @@ def seed_seat_work() -> int:
         else:
             continue
         n += 1
+
+    ensure_seat_work_quota(label="seed seat work")
     return n
 
 
@@ -269,13 +385,17 @@ def handle_utility(
         name = (tool or "").strip()
         if not name or not _TOOL_NAME.match(name):
             raise ValueError("run requires a valid tool name")
+        pre = ensure_seat_work_quota(label="utility run")
         tokens = list(argv or [])
         if args:
             tokens = [*args_to_argv(args), *tokens]
         safe = sandbox_argv(tokens)
         cmd = _ensure_json_flag([binary, name, *safe])
         body = _run_kimoyo(cmd, timeout=timeout)
-        body.update({"op": "run", "tool": name})
+        body.update({"op": "run", "tool": name, "seat_work_before": pre})
+        # Post-check: tool may have overshot mid-write; leave tree, fail closed.
+        post = ensure_seat_work_quota(label="utility run")
+        body["seat_work"] = post
         return body
 
     raise ValueError(f"unknown op: {op!r} (want search|describe|run)")

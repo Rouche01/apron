@@ -26,6 +26,8 @@ x-desktop-worker: &desktop-worker
     UTILITY_TOOLS: ${UTILITY_TOOLS:-0}
     # On-seat hot files for utilities (not the durable API "workspace" entity).
     SEAT_WORK_DIR: ${SEAT_WORK_DIR:-/home/agent/work}
+    # Hard ceiling for SEAT_WORK_DIR (bytes). Default 256 MiB; fail closed on utility run / seed.
+    SEAT_WORK_MAX_BYTES: ${SEAT_WORK_MAX_BYTES:-268435456}
     # Read-only fixtures copied into SEAT_WORK_DIR on boot and after hard recycle.
     SEAT_SEED_DIR: ${SEAT_SEED_DIR:-/opt/apron-seed}
   volumes:

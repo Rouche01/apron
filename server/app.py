@@ -21,6 +21,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         n = utility_mod.seed_seat_work()
         if n:
             print(f"seat work seeded {n} item(s) from {utility_mod.seat_seed_dir()}")
+    except utility_mod.SeatWorkQuotaExceeded as e:
+        print(f"seat work seed refused (quota): {e}")
     except OSError as e:
         print(f"seat work seed skipped: {e}")
     yield
@@ -93,6 +95,7 @@ def health():
         "display": DISPLAY,
         "checks": checks,
         "utility_tools": utility_mod.utilities_enabled(),
+        "seat_work": utility_mod.seat_work_quota_snapshot(),
     }
     if geometry:
         body["geometry"] = geometry
@@ -159,6 +162,16 @@ def session_reset(_body: ResetBody = ResetBody()):
     if _body.hard:
         try:
             utility_mod.clear_seat_work()
+        except utility_mod.SeatWorkQuotaExceeded as e:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "error": "seat_work_quota_exceeded",
+                    "message": str(e),
+                    "used_bytes": e.used,
+                    "max_bytes": e.limit,
+                },
+            ) from e
         except OSError:
             pass
     # Brief settle so the first screenshot/action is not mid-startup.
@@ -232,6 +245,16 @@ def utility(body: UtilityBody):
         )
     except PermissionError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    except utility_mod.SeatWorkQuotaExceeded as e:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "seat_work_quota_exceeded",
+                "message": str(e),
+                "used_bytes": e.used,
+                "max_bytes": e.limit,
+            },
+        ) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except TimeoutError as e:
