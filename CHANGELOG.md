@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `@useapron/seat` **0.1.5**: `rankUtilityTools` / `utilitySearchTools` (heuristic pick after search); `SeatStepRecord.utilityData`; utility-agent demo uses search → rank → describe → run
 - `@useapron/seat` **0.1.4**: `runSeatSession` facade (engine + lease + optional navigate + loop); re-exports `ComputerEngine` / `navigateToUrl`; loop `record` on lease
 
 ## [v0.2.0] — Utilities, packages 0.1.3, release tracks

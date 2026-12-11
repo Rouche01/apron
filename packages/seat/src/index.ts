@@ -47,6 +47,15 @@ export {
   type SeatSessionConfig,
 } from "./session.js";
 
+export {
+  rankUtilityTools,
+  utilitySearchTools,
+  type RankUtilityToolsInput,
+  type UtilityRankBackend,
+  type UtilityToolCandidate,
+  type UtilityToolRankResult,
+} from "./rank-utility.js";
+
 /** Happy-path hosts can import engine + navigate from seat only. */
 export {
   ComputerEngine,

@@ -1,6 +1,6 @@
 /**
- * Cheap structured planner: NL goal → Kimoyo search/describe/run plan.
- * Stand-in for an LLM tool-picker (no vision).
+ * Cheap structured planner: NL goal → search query + run args / expect.
+ * Tool pick after search is rankUtilityTools in the decider (not keywords).
  */
 
 export type UtilityExpect =
@@ -10,7 +10,8 @@ export type UtilityExpect =
 export interface UtilityPlan {
   label: string;
   searchQuery: string;
-  tool: string;
+  /** Golden expected tool name (evidence assert); runtime pick uses rank. */
+  expectedTool: string;
   argv?: string[];
   args?: Record<string, unknown>;
   expect: UtilityExpect;
@@ -37,7 +38,7 @@ export function planFromGoal(goal: string): UtilityPlan {
     return {
       label: "image-resize",
       searchQuery: "resize image",
-      tool: "image-resize",
+      expectedTool: "image-resize",
       args: {
         input: "seeded.png",
         width,
@@ -66,7 +67,7 @@ export function planFromGoal(goal: string): UtilityPlan {
   return {
     label: "kebab-case",
     searchQuery: "case convert kebab",
-    tool: "kebab-case",
+    expectedTool: "kebab-case",
     argv: [input],
     expect: {
       kind: "kebab",

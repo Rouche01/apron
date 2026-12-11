@@ -127,7 +127,23 @@ const result = await runSeatPolicyLoop(engine, {
 
 ### Seat utilities
 
-`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", … })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state.
+`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", … })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state. Successful utility responses are stored on `SeatStepRecord.utilityData`.
+
+### Rank after search (0.1.5+)
+
+Host-side pick among Kimoyo search hits (inference stays outside the gateway):
+
+```ts
+import { rankUtilityTools, utilitySearchTools } from "@useapron/seat";
+
+const tools = utilitySearchTools(searchStep.utilityData);
+const ranked = await rankUtilityTools({
+  goal: "Make this string kebab-case: Hello",
+  tools,
+  backend: "heuristic", // default; "jev" comes later
+});
+// ranked.tool, ranked.confidence
+```
 
 ## Develop
 
@@ -156,13 +172,13 @@ Allow direct `npm publish` if the UI offers staged-only vs publish.
 
 ### Each release
 
-1. Bump `"version"` in `package.json` (currently `0.1.4`)
+1. Bump `"version"` in `package.json` (currently `0.1.5`)
 2. Merge to the default branch
 3. Tag and push (must match the version):
 
 ```bash
-git tag seat-v0.1.4
-git push origin seat-v0.1.4
+git tag seat-v0.1.5
+git push origin seat-v0.1.5
 ```
 
 Push the tag **once**. Re-running the workflow or re-pushing the same tag will no-op if that version is already on npm (workflow skips). Do not force-recreate `seat-v*` tags after a successful publish.

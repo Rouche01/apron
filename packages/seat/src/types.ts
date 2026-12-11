@@ -50,6 +50,11 @@ export interface SeatStepRecord {
   decision: SeatDecision;
   actionOk?: boolean;
   actionError?: string;
+  /**
+   * Successful utility response body from the gateway (search hits, describe
+   * schema, run result). Hosts use this after search for {@link rankUtilityTools}.
+   */
+  utilityData?: Record<string, unknown>;
 }
 
 export interface SeatLoopResult {

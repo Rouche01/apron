@@ -87,7 +87,7 @@ async function main(): Promise<void> {
   console.log(`demo utility-agent  gw=${baseUrl}  plan=${plan.label}`);
   console.log("goal:", goalText);
   console.log(
-    "flow: search → describe → run (no vision); needs UTILITY_TOOLS=1" +
+    "flow: search → rank → describe → run (no vision); needs UTILITY_TOOLS=1" +
       (plan.expect.kind === "files" ? " + seed" : ""),
   );
 
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
       token,
       sessionId,
       jobId: JOB_ID,
-      tool: plan.tool,
+      tool: plan.expectedTool,
     });
 
     const detail = assertExpectation(plan.expect, {
@@ -186,7 +186,7 @@ async function main(): Promise<void> {
           ok: true,
           sessionId,
           plan: plan.label,
-          tool: plan.tool,
+          tool: plan.expectedTool,
           detail,
           recording: recordingUrl,
           journal,
@@ -196,7 +196,7 @@ async function main(): Promise<void> {
       ),
     );
     console.log(
-      `OK  plan=${plan.label}  tool=${plan.tool}  detail=${detail}  recording=${recordingUrl}`,
+      `OK  plan=${plan.label}  tool=${plan.expectedTool}  detail=${detail}  recording=${recordingUrl}`,
     );
   } catch (err) {
     exitCode = 1;

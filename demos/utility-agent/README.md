@@ -1,6 +1,6 @@
 # Demo: utility agent (NL → search → describe → run)
 
-Stronger than [`../utility_loop.py`](../utility_loop.py): a **structured planner** maps a natural-language goal to a Kimoyo tool, then a scripted `SeatDecider` runs **search → describe → run**. No vision; inference stays outside (planner is deterministic — swap for an LLM later).
+Stronger than [`../utility_loop.py`](../utility_loop.py): a structured planner builds the **search query + run args**, then a scripted `SeatDecider` runs **search → `rankUtilityTools` → describe → run**. No vision; tool pick is host-side heuristic rank (swap for Jev later).
 
 ## Prerequisites
 
@@ -36,7 +36,7 @@ SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
 ## Evidence (fails closed)
 
 - Recording for `job_id=utility-agent-demo`
-- Loop `done` with utility `search` / `describe` / `run`
+- Loop `done` with utility `search` / `describe` / `run` (tool name from rank, not hardcoded)
 - Run tool matches the plan
 - **kebab:** live run body contains expected kebab text  
 - **resize:** journal `files` includes the output name

@@ -14,7 +14,7 @@
     "demo": "tsx src/index.ts"
   },
   "dependencies": {
-    "@useapron/seat": "^0.1.4"
+    "@useapron/seat": "file:../../packages/seat"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
