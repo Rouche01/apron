@@ -129,24 +129,35 @@ function scoreTool(
   const name = tool.name.toLowerCase();
   const aliases = (tool.aliases ?? []).map((a) => a.toLowerCase());
   const summary = (tool.summary ?? "").toLowerCase();
-  const nameParts = name.split(/[-_./\s]+/).filter((p) => p.length >= MIN_TOKEN_LEN);
+  const nameParts = name
+    .split(/[-_./\s]+/)
+    .filter((p) => p.length >= MIN_TOKEN_LEN);
 
   let score = 0;
 
-  if (goalLower.includes(name)) {
-    score += 8;
+  // Full tool name as its own phrase — not a fragment inside "kebab-case"
+  if (hasStandalonePhrase(goalLower, name)) {
+    score += 12;
   }
 
   for (const alias of aliases) {
-    if (alias && (goalLower.includes(alias) || alias.includes(goalLower.trim()))) {
-      score += 5;
+    if (alias && hasStandalonePhrase(goalLower, alias)) {
+      score += 6;
     }
   }
 
-  for (const part of nameParts) {
-    if (goalTokens.includes(part) || goalLower.includes(part)) {
-      score += 3;
-    }
+  // Prefer tools whose *whole* name is explained by the goal (kebab-case > case)
+  const matchedParts = nameParts.filter((p) => goalTokens.includes(p));
+  score += matchedParts.length * 3;
+  if (nameParts.length > 0) {
+    score += (matchedParts.length / nameParts.length) * 6;
+  }
+  // Specificity: longer multi-segment names that fully match beat short generics
+  if (
+    nameParts.length > 1 &&
+    matchedParts.length === nameParts.length
+  ) {
+    score += nameParts.length * 2;
   }
 
   const haystack = `${name} ${aliases.join(" ")} ${summary}`;
@@ -156,12 +167,14 @@ function scoreTool(
     }
   }
 
-  // Soft domain priors (same spirit as demos/utility-agent plan.ts)
-  if (
-    /\b(kebab|case.?convert|snake|camel)\b/i.test(goalLower) &&
-    /kebab|case|convert|slug/i.test(haystack)
+  // Soft domain priors — require the distinctive token on the tool side
+  if (/\bkebab\b/i.test(goalLower) && /kebab|slug/i.test(haystack)) {
+    score += 5;
+  } else if (
+    /\b(snake|camel|case.?convert)\b/i.test(goalLower) &&
+    /snake|camel|case|convert|slug/i.test(haystack)
   ) {
-    score += 4;
+    score += 3;
   }
   if (
     /\b(resize|image|png|width)\b/i.test(goalLower) &&
@@ -170,7 +183,53 @@ function scoreTool(
     score += 4;
   }
 
+  // Penalize generic fragments when the goal names a longer compound
+  // (e.g. bare tool "case" vs goal "...kebab-case...") — skip when an
+  // alias is that compound (Kimoyo: name=case, aliases=["kebab-case"]).
+  const compounds = goalLower.match(/\b[a-z0-9]+(?:-[a-z0-9]+)+\b/g) ?? [];
+  for (const compound of compounds) {
+    if (aliases.includes(compound)) {
+      score += 8;
+      continue;
+    }
+    if (
+      compound !== name &&
+      (compound.includes(name) || nameParts.every((p) => compound.includes(p))) &&
+      nameParts.length < compound.split("-").length
+    ) {
+      score -= 10;
+    }
+  }
+
   return score;
+}
+
+/**
+ * True when `needle` appears in `hay` as its own phrase, not glued into a
+ * longer hyphenated/compound token (e.g. "case" inside "kebab-case").
+ */
+function hasStandalonePhrase(hay: string, needle: string): boolean {
+  if (!needle) return false;
+  let from = 0;
+  while (from <= hay.length) {
+    const i = hay.indexOf(needle, from);
+    if (i < 0) return false;
+    const before = i === 0 ? "" : hay[i - 1]!;
+    const afterIdx = i + needle.length;
+    const after = afterIdx >= hay.length ? "" : hay[afterIdx]!;
+    const beforeOk = !before || /[^a-z0-9-]/i.test(before);
+    const afterOk = !after || /[^a-z0-9-]/i.test(after);
+    // Reject mid-compound: letter-hyphen-needle or needle-hyphen-letter
+    const gluedBefore =
+      before === "-" && i >= 2 && /[a-z0-9]/i.test(hay[i - 2]!);
+    const gluedAfter =
+      after === "-" && /[a-z0-9]/i.test(hay[afterIdx + 1] ?? "");
+    if (beforeOk && afterOk && !gluedBefore && !gluedAfter) {
+      return true;
+    }
+    from = i + 1;
+  }
+  return false;
 }
 
 function confidenceFromScores(best: number, second?: number): number {

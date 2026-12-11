@@ -57,6 +57,47 @@ describe("rankUtilityTools heuristic", () => {
     assert.ok(ranked.confidence >= 0.5);
   });
 
+  it("picks Kimoyo `case` when kebab-case is only an alias", async () => {
+    // Live search for "kebab-case": name=case, aliases include kebab-case
+    const ranked = await rankUtilityTools({
+      goal: "Make this string kebab-case: Hello Apron Utility",
+      tools: [
+        {
+          name: "case",
+          summary:
+            "Convert text between camelCase, snake_case, kebab-case, Title Case",
+          aliases: ["kebab-case", "camel-case", "case-converter"],
+        },
+        { name: "batch-rename", summary: "Rename files with case changes" },
+        { name: "sql-format", summary: "Pretty-print SQL keyword case" },
+      ],
+    });
+    assert.equal(ranked.tool, "case");
+    assert.ok(ranked.confidence >= 0.5);
+  });
+
+  it("prefers a real kebab-case tool over bare case without alias", async () => {
+    const ranked = await rankUtilityTools({
+      goal: "Make this string kebab-case: Hello Apron Utility",
+      tools: [
+        { name: "case", summary: "Case conversion helpers" },
+        { name: "kebab-case", summary: "Convert string to kebab-case" },
+        { name: "pdf-merge" },
+      ],
+    });
+    assert.equal(ranked.tool, "kebab-case");
+    assert.ok(ranked.confidence >= 0.5);
+  });
+
+  it("low confidence when only a compound fragment matches (no alias)", async () => {
+    const ranked = await rankUtilityTools({
+      goal: "Make this string kebab-case: Hello Apron Utility",
+      tools: [{ name: "case", summary: "Case conversion helpers" }],
+    });
+    assert.equal(ranked.tool, "case");
+    assert.ok(ranked.confidence < 0.45);
+  });
+
   it("picks image-resize for a resize goal", async () => {
     const ranked = await rankUtilityTools({
       goal: "Resize seeded.png to width 32 as resized.png",

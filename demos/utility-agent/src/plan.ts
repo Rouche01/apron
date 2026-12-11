@@ -64,11 +64,15 @@ export function planFromGoal(goal: string): UtilityPlan {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
+  // Kimoyo ships canonical tool `case` (alias kebab-case); needs `to`.
   return {
     label: "kebab-case",
-    searchQuery: "case convert kebab",
-    expectedTool: "kebab-case",
-    argv: [input],
+    searchQuery: "kebab-case",
+    expectedTool: "case",
+    args: {
+      text: input,
+      to: "kebab",
+    },
     expect: {
       kind: "kebab",
       text: expectText || DEFAULT_KEBAB_OUT,
