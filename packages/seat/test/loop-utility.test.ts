@@ -79,9 +79,17 @@ describe("runSeatPolicyLoop utility", () => {
         "POST /v1/sessions": () => ({ status: 200, json: leaseJson() }),
         "POST /v1/sessions/sess-1/utility": ({ body }) => {
           utilityBodies.push(body);
+          const op = (body as { op: string }).op;
           return {
             status: 200,
-            json: { ok: true, op: (body as { op: string }).op },
+            json:
+              op === "search"
+                ? {
+                    ok: true,
+                    op: "search",
+                    result: { tools: [{ name: "hash-file" }] },
+                  }
+                : { ok: true, op },
           };
         },
         "POST /v1/sessions/sess-1/heartbeat": () => ({
@@ -132,6 +140,12 @@ describe("runSeatPolicyLoop utility", () => {
     });
     assert.equal(settleCalls, 0);
     assert.equal(result.steps.filter((s) => s.decision.kind === "utility").length, 2);
+    const searchStep = result.steps.find(
+      (s) => s.decision.utility?.op === "search"
+    );
+    assert.deepEqual(searchStep?.utilityData?.result, {
+      tools: [{ name: "hash-file" }],
+    });
   });
 
   it("errors when utility payload is missing", async () => {

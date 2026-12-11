@@ -47,6 +47,46 @@ export {
   type SeatSessionConfig,
 } from "./session.js";
 
+export {
+  createHeuristicUtilityRanker,
+  createJevUtilityRanker,
+  rankUtilityTools,
+  rankUtilityToolsHeuristic,
+  utilitySearchTools,
+  type RankUtilityToolsInput,
+  type UtilityRankBackend,
+  type UtilityToolCandidate,
+  type UtilityToolHeuristicRankResult,
+  type UtilityToolRanker,
+  type UtilityToolRankRequest,
+  type UtilityToolRankResult,
+} from "./rank-utility.js";
+
+export {
+  createHeuristicUtilityArgsFiller,
+  createJevUtilityArgsFiller,
+  fillUtilityArgs,
+  fillUtilityArgsHeuristic,
+  utilityDescribeSchema,
+  type FillUtilityArgsInput,
+  type UtilityArgsFillRequest,
+  type UtilityArgsFillResult,
+  type UtilityArgsFiller,
+  type UtilityFillBackend,
+  type UtilityInputSchema,
+  type UtilitySchemaProperty,
+} from "./fill-utility.js";
+
+export {
+  jevDecide,
+  DEFAULT_JEV_BASE_URL,
+  type JevClientOptions,
+  type JevChoiceQuestion,
+  type JevChoiceResult,
+  type JevDecideInput,
+  type JevDecideResult,
+} from "./jev.js";
+
 /** Happy-path hosts can import engine + navigate from seat only. */
 export {
   ComputerEngine,

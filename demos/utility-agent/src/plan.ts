@@ -1,76 +1,118 @@
 /**
- * Cheap structured planner: NL goal → Kimoyo search/describe/run plan.
- * Stand-in for an LLM tool-picker (no vision).
+ * Cheap structured planner: NL goal → search query + expect.
+ * Tool pick = rankUtilityTools; run args = fillUtilityArgs after describe.
  */
 
 export type UtilityExpect =
-  | { kind: "kebab"; text: string }
+  | { kind: "text"; text: string }
   | { kind: "files"; name: string };
 
 export interface UtilityPlan {
   label: string;
   searchQuery: string;
-  tool: string;
-  argv?: string[];
-  args?: Record<string, unknown>;
+  /** Golden expected canonical tool name (evidence assert). */
+  expectedTool: string;
   expect: UtilityExpect;
 }
 
-const DEFAULT_KEBAB_INPUT = "Hello Apron Utility";
-const DEFAULT_KEBAB_OUT = "hello-apron-utility";
+const DEFAULT_CASE_INPUT = "Hello Apron Utility";
 
-/** Map a free-form goal to a deterministic utility plan. */
+function extractCaseInput(goal: string): string {
+  const quoted =
+    /:\s*(.+)$/.exec(goal.trim()) ||
+    /["']([^"']+)["']/.exec(goal) ||
+    /(?:kebab|snake|camel)(?:-?case)?[:\s]+(.+)$/i.exec(goal.trim());
+  if (quoted?.[1]?.trim()) return quoted[1].trim();
+  return DEFAULT_CASE_INPUT;
+}
+
+function toKebab(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function toSnake(input: string): string {
+  return input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function toCamel(input: string): string {
+  const parts = input
+    .trim()
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (!parts.length) return "";
+  return (
+    parts[0]! +
+    parts
+      .slice(1)
+      .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+      .join("")
+  );
+}
+
+/** Map a free-form goal to search query + evidence expect (no run args). */
 export function planFromGoal(goal: string): UtilityPlan {
   const g = goal.toLowerCase();
 
   if (
     g.includes("resize") ||
     g.includes("seeded.png") ||
-    g.includes("image-resize")
+    g.includes("image-resize") ||
+    g.includes("video-resize") ||
+    /\.(mp4|mov|webm|mkv)\b/i.test(goal)
   ) {
-    const widthMatch = /width\s*[:=]?\s*(\d+)/i.exec(goal);
-    const width = Math.max(1, Number(widthMatch?.[1] ?? "32") || 32);
     const outMatch =
-      /(?:as|to|output)\s+([a-z0-9_.-]+\.png)/i.exec(goal) ||
-      /\b(resized\.png)\b/i.exec(goal);
-    const output = outMatch?.[1] ?? "resized.png";
+      /(?:as|to|output)\s+([a-z0-9_.-]+\.(?:png|mp4|mov))/i.exec(goal) ||
+      /\b(resized\.(?:png|mp4))\b/i.exec(goal);
+    const wantsVideo =
+      /\b(mp4|mov|webm|mkv|video)\b/i.test(g) &&
+      !/\b(png|jpe?g|gif|webp|image|photo|seeded)\b/i.test(g);
+    const output =
+      outMatch?.[1] ?? (wantsVideo ? "resized.mp4" : "resized.png");
     return {
-      label: "image-resize",
-      searchQuery: "resize image",
-      tool: "image-resize",
-      args: {
-        input: "seeded.png",
-        width,
-        output,
-        overwrite: true,
-      },
+      label: wantsVideo ? "video-resize" : "image-resize",
+      searchQuery: wantsVideo ? "video-resize" : "image-resize",
+      expectedTool: wantsVideo ? "video-resize" : "image-resize",
       expect: { kind: "files", name: output },
     };
   }
 
-  // kebab / case-convert (default — no seed required)
-  let input = DEFAULT_KEBAB_INPUT;
-  const quoted =
-    /:\s*(.+)$/.exec(goal.trim()) ||
-    /["']([^"']+)["']/.exec(goal) ||
-    /kebab-case[:\s]+(.+)$/i.exec(goal.trim());
-  if (quoted?.[1]?.trim()) {
-    input = quoted[1].trim();
+  const input = extractCaseInput(goal);
+
+  // Note: snake_case is one \w-token in JS — allow [-_]? before "case"
+  if (/\bsnake(?:[-_]?case)?\b/i.test(goal)) {
+    return {
+      label: "snake-case",
+      searchQuery: "snake-case",
+      expectedTool: "case",
+      expect: { kind: "text", text: toSnake(input) || "hello_apron_utility" },
+    };
   }
-  const expectText = input
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+
+  if (/\bcamel(?:[-_]?case)?\b/i.test(goal)) {
+    return {
+      label: "camel-case",
+      searchQuery: "camel-case",
+      expectedTool: "case",
+      expect: { kind: "text", text: toCamel(input) || "helloApronUtility" },
+    };
+  }
 
   return {
     label: "kebab-case",
-    searchQuery: "case convert kebab",
-    tool: "kebab-case",
-    argv: [input],
+    searchQuery: "kebab-case",
+    expectedTool: "case",
     expect: {
-      kind: "kebab",
-      text: expectText || DEFAULT_KEBAB_OUT,
+      kind: "text",
+      text: toKebab(input) || "hello-apron-utility",
     },
   };
 }

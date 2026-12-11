@@ -321,6 +321,13 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
             vncUrl: engine.getVncUrl() ?? undefined,
           };
         }
+        if (
+          utilResult.data &&
+          typeof utilResult.data === "object" &&
+          !Array.isArray(utilResult.data)
+        ) {
+          record.utilityData = utilResult.data as Record<string, unknown>;
+        }
         steps.push(record);
         // Utility is not a UI act: no settleAfterAction, no hasActed.
 

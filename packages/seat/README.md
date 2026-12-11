@@ -127,7 +127,81 @@ const result = await runSeatPolicyLoop(engine, {
 
 ### Seat utilities
 
-`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", … })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state.
+`decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", … })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state. Successful utility responses are stored on `SeatStepRecord.utilityData`.
+
+### Rank + fill after search/describe (0.1.5+)
+
+Host-side tool pick and schema-aware args via pluggable ports (inference stays outside the gateway):
+
+```ts
+import {
+  createJevUtilityArgsFiller,
+  createJevUtilityRanker,
+  fillUtilityArgs,
+  rankUtilityTools,
+  utilityDescribeSchema,
+  utilitySearchTools,
+} from "@useapron/seat";
+
+const tools = utilitySearchTools(searchStep.utilityData);
+const ranked = await rankUtilityTools({
+  goal: "Make this string kebab-case: Hello",
+  tools,
+  ranker: createJevUtilityRanker(), // or BYO UtilityToolRanker / createHeuristicUtilityRanker()
+});
+// … utility.describe(ranked.tool) …
+const schema = utilityDescribeSchema(describeStep.utilityData)!;
+const filled = await fillUtilityArgs({
+  goal: "Make this string kebab-case: Hello",
+  tool: ranked.tool,
+  schema,
+  filler: createJevUtilityArgsFiller(), // or BYO / createHeuristicUtilityArgsFiller()
+});
+if (filled.missing.length || filled.confidence < 0.45) {
+  // need_human — do not run
+}
+// … utility.run({ tool: ranked.tool, args: filled.args })
+```
+
+**Tool pick needs a ranker** (Jev convenience or BYO). Apron does not embed a model.
+
+| Factory | Use |
+|---------|-----|
+| `createJevUtilityRanker` / `createJevUtilityArgsFiller` | Default product path (`JEV_API_KEY`) |
+| `createHeuristicUtilityRanker` / `createHeuristicUtilityArgsFiller` | Degraded / unit tests only |
+| BYO `UtilityToolRanker` / `UtilityArgsFiller` | Any host LLM — implement the port (no second vendor SDK in seat) |
+
+BYO stub (replace the body with your LLM call):
+
+```ts
+import type { UtilityArgsFiller, UtilityToolRanker } from "@useapron/seat";
+
+const ranker: UtilityToolRanker = {
+  name: "my-llm",
+  async rank({ goal, tools }) {
+    // e.g. ask your model to pick tools[i].name
+    return { tool: tools[0]!.name, confidence: 0.5, rationale: `stub for: ${goal}` };
+  },
+};
+
+const filler: UtilityArgsFiller = {
+  name: "my-llm",
+  async fill({ goal, tool, schema }) {
+    // e.g. ask your model for JSON args matching schema.properties
+    return {
+      args: {},
+      confidence: 0.4,
+      missing: schema.required ?? [],
+      rationale: `stub fill ${tool} for: ${goal}`,
+    };
+  },
+};
+
+await rankUtilityTools({ goal, tools, ranker });
+await fillUtilityArgs({ goal, tool, schema, filler });
+```
+
+Live matrix: [`demos/utility-agent`](../../demos/utility-agent/) (`npm run stress` — Jev factories). Binding: [`BINDING.md`](../../BINDING.md) §7a.
 
 ## Develop
 
@@ -156,13 +230,13 @@ Allow direct `npm publish` if the UI offers staged-only vs publish.
 
 ### Each release
 
-1. Bump `"version"` in `package.json` (currently `0.1.4`)
+1. Bump `"version"` in `package.json` (currently `0.1.5`)
 2. Merge to the default branch
 3. Tag and push (must match the version):
 
 ```bash
-git tag seat-v0.1.4
-git push origin seat-v0.1.4
+git tag seat-v0.1.5
+git push origin seat-v0.1.5
 ```
 
 Push the tag **once**. Re-running the workflow or re-pushing the same tag will no-op if that version is already on npm (workflow skips). Do not force-recreate `seat-v*` tags after a successful publish.
