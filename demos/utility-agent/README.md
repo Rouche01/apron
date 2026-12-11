@@ -1,4 +1,4 @@
-# Demo: utility agent (NL → search → describe → run)
+# Demo: utility agent (NL → search → rank → describe → fill → run)
 
 Stronger than [`../utility_loop.py`](../utility_loop.py): a structured planner builds the **search query + expect**, then a scripted `SeatDecider` runs **search → rank → describe → fill → run**. No vision; tool name and args default to **TypeSafe Jev** (`JEV_API_KEY`). Use `SEAT_DECIDE_BACKEND=heuristic` for offline CI.
 
@@ -18,7 +18,7 @@ Resize goals also need the seed (`demos/fixtures/seat-work-seed`); kebab goals d
 
 ```bash
 cd demos/utility-agent
-cp -n .env.example .env
+cp -n .env.example .env   # set JEV_API_KEY for default jev backend
 npm install
 npm run typecheck
 ```
@@ -33,12 +33,32 @@ npm start
 SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
 ```
 
+## Stress matrix
+
+Live goldens + fail-closed ambiguous case (Jev by default):
+
+```bash
+npm run stress
+STRESS_ROUNDS=3 npm run stress
+STRESS_CASES=kebab,resize npm run stress
+```
+
+| Case | Goal | Expect |
+|------|------|--------|
+| `kebab` | kebab-case Hello Apron Utility | `ok` → tool `case` |
+| `snake` | snake_case same input | `ok` → tool `case` |
+| `camel` | camelCase same input | `ok` → tool `case` |
+| `resize` | seeded.png width 32 | `ok` → `image-resize` (not video) |
+| `ambiguous` | “make it nicer somehow” | `need_human` or fail-closed |
+
+Exit non-zero on first unexpected outcome. See plan [utility_tool_rank](../../.cursor/plans/utility_tool_rank.plan.md).
+
 ## Evidence (fails closed)
 
-- Recording for `job_id=utility-agent-demo`
+- Recording per `job_id`
 - Loop `done` with utility `search` / `describe` / `run` (tool from rank; args from fill after describe)
 - Run tool matches the plan
-- **kebab:** live run body contains expected kebab text  
+- **text goals:** live run body contains expected string  
 - **resize:** journal `files` includes the output name
 
 ## Env

@@ -177,11 +177,10 @@ export function assertExpectation(
     return expect.name;
   }
 
-  const text = kebabTextFromRun(args.runData);
-  const normalized = text.trim().toLowerCase().replace(/_/g, "-");
-  if (!normalized.includes(expect.text)) {
+  const text = kebabTextFromRun(args.runData).trim();
+  if (!text.includes(expect.text) && text.toLowerCase() !== expect.text.toLowerCase()) {
     fail(
-      `expected kebab ${JSON.stringify(expect.text)}, got ${JSON.stringify(text)}`,
+      `expected text ${JSON.stringify(expect.text)}, got ${JSON.stringify(text)}`,
     );
   }
   return text;

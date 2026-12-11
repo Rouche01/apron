@@ -11,7 +11,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "tsx src/index.ts",
-    "demo": "tsx src/index.ts"
+    "demo": "tsx src/index.ts",
+    "stress": "tsx src/stress.ts"
   },
   "dependencies": {
     "@useapron/seat": "file:../../packages/seat"
