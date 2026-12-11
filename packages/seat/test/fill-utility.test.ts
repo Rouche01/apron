@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  fillUtilityArgs,
+  utilityDescribeSchema,
+} from "../src/fill-utility.js";
+
+const CASE_SCHEMA = {
+  type: "object",
+  properties: {
+    text: { type: "string" },
+    to: {
+      type: "string",
+      enum: ["camel", "snake", "kebab", "title", "lower", "upper"],
+    },
+    output: { type: "string" },
+    overwrite: { type: "boolean", default: false },
+  },
+  required: ["to"],
+} as const;
+
+const RESIZE_SCHEMA = {
+  type: "object",
+  properties: {
+    input: { type: "string" },
+    width: { type: "number" },
+    height: { type: "number" },
+    output: { type: "string" },
+    overwrite: { type: "boolean" },
+  },
+  required: ["input"],
+} as const;
+
+describe("utilityDescribeSchema", () => {
+  it("reads result.input_schema", () => {
+    const schema = utilityDescribeSchema({
+      ok: true,
+      op: "describe",
+      result: { name: "case", input_schema: CASE_SCHEMA },
+    });
+    assert.deepEqual(schema?.required, ["to"]);
+    assert.ok(schema?.properties?.to);
+  });
+});
+
+describe("fillUtilityArgs heuristic", () => {
+  it("fills case tool text + to=kebab from goal", async () => {
+    const filled = await fillUtilityArgs({
+      goal: "Make this string kebab-case: Hello Apron Utility",
+      tool: "case",
+      schema: CASE_SCHEMA,
+    });
+    assert.equal(filled.args.to, "kebab");
+    assert.equal(filled.args.text, "Hello Apron Utility");
+    assert.deepEqual(filled.missing, []);
+    assert.ok(filled.confidence >= 0.5);
+  });
+
+  it("reports missing when to cannot be inferred", async () => {
+    const filled = await fillUtilityArgs({
+      goal: "Convert this somehow: Hello",
+      tool: "case",
+      schema: CASE_SCHEMA,
+    });
+    assert.equal(filled.args.text, "Hello");
+    assert.deepEqual(filled.missing, ["to"]);
+    assert.ok(filled.confidence < 0.5);
+  });
+
+  it("fills image-resize input/width/output", async () => {
+    const filled = await fillUtilityArgs({
+      goal: "Resize seeded.png to width 32 as resized.png",
+      tool: "image-resize",
+      schema: RESIZE_SCHEMA,
+    });
+    assert.equal(filled.args.input, "seeded.png");
+    assert.equal(filled.args.width, 32);
+    assert.equal(filled.args.output, "resized.png");
+    assert.equal(filled.args.overwrite, true);
+    assert.deepEqual(filled.missing, []);
+  });
+
+  it("rejects jev until implemented", async () => {
+    await assert.rejects(
+      () =>
+        fillUtilityArgs({
+          goal: "x",
+          tool: "case",
+          schema: CASE_SCHEMA,
+          backend: "jev",
+        }),
+      /jev/
+    );
+  });
+});

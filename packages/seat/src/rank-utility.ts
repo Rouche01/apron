@@ -28,6 +28,31 @@ export interface UtilityToolRankResult {
 
 const MIN_TOKEN_LEN = 2;
 
+/** Skip when scoring summary overlap — too common in tool blurbs. */
+const GOAL_STOPWORDS = new Set([
+  "to",
+  "as",
+  "the",
+  "a",
+  "an",
+  "for",
+  "of",
+  "and",
+  "or",
+  "with",
+  "by",
+  "from",
+  "into",
+  "on",
+  "in",
+  "at",
+  "is",
+  "this",
+  "that",
+  "make",
+  "string",
+]);
+
 /**
  * Rank search hits for an NL goal. Does not call the gateway or Kimoyo.
  */
@@ -162,6 +187,7 @@ function scoreTool(
 
   const haystack = `${name} ${aliases.join(" ")} ${summary}`;
   for (const tok of goalTokens) {
+    if (GOAL_STOPWORDS.has(tok)) continue;
     if (haystack.includes(tok)) {
       score += 1;
     }
@@ -176,11 +202,29 @@ function scoreTool(
   ) {
     score += 3;
   }
-  if (
-    /\b(resize|image|png|width)\b/i.test(goalLower) &&
-    /resize|image|scale|png/i.test(haystack)
+
+  // Media modality: .png/.jpg → image tools; mp4/video → video tools
+  const wantsImage =
+    /\b(png|jpe?g|gif|webp|image|photo|seeded)\b/i.test(goalLower);
+  const wantsVideo =
+    /\b(mp4|mov|webm|mkv|video|h\.?264)\b/i.test(goalLower);
+  const toolIsVideo = /\bvideo\b/i.test(haystack) || name.startsWith("video-");
+  const toolIsImage =
+    /\b(image|png|jpe?g|photo)\b/i.test(haystack) ||
+    name.startsWith("image-") ||
+    name.includes("image");
+
+  if (wantsImage && !wantsVideo) {
+    if (toolIsImage) score += 6;
+    if (toolIsVideo) score -= 8;
+  } else if (wantsVideo && !wantsImage) {
+    if (toolIsVideo) score += 6;
+    if (toolIsImage) score -= 8;
+  } else if (
+    /\b(resize|width|height|scale)\b/i.test(goalLower) &&
+    /resize|scale|width|height/i.test(haystack)
   ) {
-    score += 4;
+    score += 3;
   }
 
   // Penalize generic fragments when the goal names a longer compound

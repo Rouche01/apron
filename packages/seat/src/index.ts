@@ -56,6 +56,16 @@ export {
   type UtilityToolRankResult,
 } from "./rank-utility.js";
 
+export {
+  fillUtilityArgs,
+  utilityDescribeSchema,
+  type FillUtilityArgsInput,
+  type UtilityArgsFillResult,
+  type UtilityFillBackend,
+  type UtilityInputSchema,
+  type UtilitySchemaProperty,
+} from "./fill-utility.js";
+
 /** Happy-path hosts can import engine + navigate from seat only. */
 export {
   ComputerEngine,

@@ -129,12 +129,17 @@ const result = await runSeatPolicyLoop(engine, {
 
 `decide` may return `{ kind: "utility", utility: { op, query?, tool?, argv?, args? } }`. The loop calls `engine.execute({ type: "utility", … })` (desktop Kimoyo; phone → 404). Optional `goal.allowedUtilityOps` or include `"utility"` in `allowedActions`. Utility steps do not run `settleAfterAction` and do not advance UI screen-streak state. Successful utility responses are stored on `SeatStepRecord.utilityData`.
 
-### Rank after search (0.1.5+)
+### Rank + fill after search/describe (0.1.5+)
 
-Host-side pick among Kimoyo search hits (inference stays outside the gateway):
+Host-side tool pick and schema-aware args (inference stays outside the gateway):
 
 ```ts
-import { rankUtilityTools, utilitySearchTools } from "@useapron/seat";
+import {
+  fillUtilityArgs,
+  rankUtilityTools,
+  utilityDescribeSchema,
+  utilitySearchTools,
+} from "@useapron/seat";
 
 const tools = utilitySearchTools(searchStep.utilityData);
 const ranked = await rankUtilityTools({
@@ -142,7 +147,17 @@ const ranked = await rankUtilityTools({
   tools,
   backend: "heuristic", // default; "jev" comes later
 });
-// ranked.tool, ranked.confidence
+// … utility.describe(ranked.tool) …
+const schema = utilityDescribeSchema(describeStep.utilityData)!;
+const filled = await fillUtilityArgs({
+  goal: "Make this string kebab-case: Hello",
+  tool: ranked.tool,
+  schema,
+});
+if (filled.missing.length) {
+  // need_human — do not run
+}
+// … utility.run({ tool: ranked.tool, args: filled.args })
 ```
 
 ## Develop

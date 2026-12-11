@@ -1,17 +1,22 @@
 import {
+  fillUtilityArgs,
   rankUtilityTools,
+  utilityDescribeSchema,
   utilitySearchTools,
   type SeatDecider,
   type SeatDecision,
+  type UtilityArgsFillResult,
   type UtilityToolRankResult,
 } from "@useapron/seat";
 import type { UtilityPlan } from "./plan.js";
 
 const RANK_CONFIDENCE_FLOOR = 0.45;
+const FILL_CONFIDENCE_FLOOR = 0.45;
 
-/** Scripted agent: search → rank → describe → run → done. */
+/** Scripted agent: search → rank → describe → fill → run → done. */
 export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
   let ranked: UtilityToolRankResult | undefined;
+  let filled: UtilityArgsFillResult | undefined;
 
   return {
     async decide({ goal, history }): Promise<SeatDecision> {
@@ -33,8 +38,7 @@ export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
       }
 
       if (utils.length === 1) {
-        const searchData = utils[0]?.utilityData;
-        const tools = utilitySearchTools(searchData);
+        const tools = utilitySearchTools(utils[0]?.utilityData);
         if (!tools.length) {
           return {
             kind: "need_human",
@@ -77,24 +81,61 @@ export function createUtilityAgentDecider(plan: UtilityPlan): SeatDecider {
         if (!tool) {
           return {
             kind: "need_human",
-            reason: "missing ranked tool before run",
+            reason: "missing ranked tool before fill/run",
           };
         }
+
+        const schema = utilityDescribeSchema(utils[1]?.utilityData);
+        if (!schema?.properties) {
+          return {
+            kind: "need_human",
+            reason: `describe for ${tool} missing input_schema`,
+          };
+        }
+
+        try {
+          filled = await fillUtilityArgs({
+            goal: goal.text,
+            tool,
+            schema,
+            backend: "heuristic",
+          });
+        } catch (err) {
+          return {
+            kind: "need_human",
+            reason:
+              err instanceof Error ? err.message : "fillUtilityArgs failed",
+          };
+        }
+
+        if (filled.missing.length > 0) {
+          return {
+            kind: "need_human",
+            reason: `fill missing required: ${filled.missing.join(", ")} (${filled.rationale ?? ""})`,
+          };
+        }
+        if (filled.confidence < FILL_CONFIDENCE_FLOOR) {
+          return {
+            kind: "need_human",
+            reason: `low fill confidence ${filled.confidence.toFixed(2)} (floor ${FILL_CONFIDENCE_FLOOR})`,
+          };
+        }
+
         return {
           kind: "utility",
-          reason: `run ${tool}`,
+          reason: `run ${tool} (${filled.rationale ?? "filled"})`,
           utility: {
             op: "run",
             tool,
-            ...(plan.argv ? { argv: plan.argv } : {}),
-            ...(plan.args ? { args: plan.args } : {}),
+            args: filled.args,
           },
         };
       }
 
       return {
         kind: "done",
-        reason: `completed ${plan.label} via search→rank→describe→run` +
+        reason:
+          `completed ${plan.label} via search→rank→describe→fill→run` +
           (ranked ? ` (${ranked.tool})` : ""),
       };
     },

@@ -87,7 +87,7 @@ async function main(): Promise<void> {
   console.log(`demo utility-agent  gw=${baseUrl}  plan=${plan.label}`);
   console.log("goal:", goalText);
   console.log(
-    "flow: search → rank → describe → run (no vision); needs UTILITY_TOOLS=1" +
+    "flow: search → rank → describe → fill → run (no vision); needs UTILITY_TOOLS=1" +
       (plan.expect.kind === "files" ? " + seed" : ""),
   );
 

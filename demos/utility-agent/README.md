@@ -1,6 +1,6 @@
 # Demo: utility agent (NL → search → describe → run)
 
-Stronger than [`../utility_loop.py`](../utility_loop.py): a structured planner builds the **search query + run args**, then a scripted `SeatDecider` runs **search → `rankUtilityTools` → describe → run**. No vision; tool pick is host-side heuristic rank (swap for Jev later).
+Stronger than [`../utility_loop.py`](../utility_loop.py): a structured planner builds the **search query + expect**, then a scripted `SeatDecider` runs **search → rank → describe → fill → run**. No vision; tool name and args come from host-side heuristics (swap for Jev later).
 
 ## Prerequisites
 
@@ -36,7 +36,7 @@ SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
 ## Evidence (fails closed)
 
 - Recording for `job_id=utility-agent-demo`
-- Loop `done` with utility `search` / `describe` / `run` (tool name from rank, not hardcoded)
+- Loop `done` with utility `search` / `describe` / `run` (tool from rank; args from fill after describe)
 - Run tool matches the plan
 - **kebab:** live run body contains expected kebab text  
 - **resize:** journal `files` includes the output name

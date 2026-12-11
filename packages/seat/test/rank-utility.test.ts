@@ -107,6 +107,30 @@ describe("rankUtilityTools heuristic", () => {
     assert.ok(ranked.confidence >= 0.5);
   });
 
+  it("prefers image-resize over video-resize for a .png goal", async () => {
+    const ranked = await rankUtilityTools({
+      goal: "Resize seeded.png to width 32 as resized.png",
+      tools: [
+        {
+          name: "video-resize",
+          summary:
+            "Scale a video to a new width, height or percentage and re-encode it",
+        },
+        {
+          name: "image-resize",
+          summary:
+            "Resize images by width, height or percentage with high-quality resampling",
+        },
+        {
+          name: "pdf-resize",
+          summary: "Change the paper size scaling content to fit",
+        },
+      ],
+    });
+    assert.equal(ranked.tool, "image-resize");
+    assert.ok(ranked.confidence >= 0.5);
+  });
+
   it("preserves search order on ties / weak signal", async () => {
     const ranked = await rankUtilityTools({
       goal: "do the thing",
