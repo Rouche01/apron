@@ -16,6 +16,8 @@ export type {
   ComputerResult,
   ComputerSeatKind,
   ComputerUtilityPayload,
+  ComputerWorkspaceInfo,
+  ComputerWorkspaceStatus,
   GatewaySeat,
 } from "./types.js";
 

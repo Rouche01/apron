@@ -1,6 +1,6 @@
 # `@useapron/client`
 
-Typed HTTP client for the [Apron](../..) gateway: lease / screenshot / observe / action / utility / park / recycle.
+Typed HTTP client for the [Apron](../..) gateway: lease / screenshot / observe / action / utility / workspace / park / recycle.
 
 | | |
 |--|--|
@@ -13,7 +13,9 @@ Typed HTTP client for the [Apron](../..) gateway: lease / screenshot / observe /
 
 | Client | Gateway `/v1` |
 |--------|----------------|
-| `0.1.x` | OpenAPI **0.3.x** (paths/semantics in `docs/v1.md`) |
+| `0.1.4+` | OpenAPI **0.5.x** (workspaces + async attach; see `docs/v1.md`) |
+| `0.1.3` | OpenAPI **0.4.x** / utility |
+| `0.1.x` | Additive within `/v1` — bump client **major** only on breaking path/semantics |
 
 Bump the client **major** when guaranteed `/v1` behavior breaks (new API prefix or documented deprecation). Additive gateway fields are fine without a client major.
 
@@ -81,6 +83,39 @@ Helpers: `ComputerTaskRunner` + builtins `open_url` / `capture_frame` / `circ_ur
 ### Seat utilities
 
 `execute({ type: "utility", params: { utility: { op, query?, tool?, argv?, args? } } })` → `POST /v1/sessions/{id}/utility`. Ops: `search` | `describe` | `run`. Requires a leased **desktop** with `UTILITY_TOOLS=1` on the worker.
+
+### Workspaces (gateway ≥ 0.5.0)
+
+Lease with `workspace_id` starts an **async** import (`workspace_status: importing`). Wait before utility / heavy seat I/O:
+
+```ts
+await engine.execute({
+  type: "lease",
+  params: {
+    job_id: "ws-job",
+    workspace_id: "ws-…",
+    workspace_auto_export: true, // mirror on park/recycle
+    seat_work_max_bytes: 64 * 1024 * 1024, // optional capacity filter
+  },
+});
+const ready = await engine.execute({
+  type: "wait_workspace",
+  params: { timeout_ms: 120_000 },
+});
+if (!ready.success) throw new Error(ready.error);
+// engine.getWorkspaceStatus() === "ready"
+
+await engine.execute({
+  type: "workspace_export",
+  params: { label: "checkpoint" }, // omit workspace_id → create
+});
+await engine.execute({
+  type: "workspace_import",
+  params: { workspace_id: "ws-…", replace: true },
+});
+```
+
+CRUD helpers (no active lease required): `createWorkspace`, `listWorkspaces`, `getWorkspace`, `forkWorkspace`, `deleteWorkspace`.
 
 ## Phone
 

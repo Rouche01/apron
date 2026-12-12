@@ -63,6 +63,13 @@ export interface ComputerObserveResult {
 /** Gateway seat kind — omit / desktop preserves existing desktop-only callers. */
 export type ComputerSeatKind = "desktop" | "phone";
 
+/** Async workspace import progress on a leased desktop (gateway ≥ 0.5.0). */
+export type ComputerWorkspaceStatus =
+  | "none"
+  | "importing"
+  | "ready"
+  | "failed";
+
 export interface ComputerLeaseParams {
   agent_id?: string;
   job_id?: string;
@@ -71,6 +78,17 @@ export interface ComputerLeaseParams {
   kind?: ComputerSeatKind;
   /** Opt-in session recording journal on lease. */
   record?: boolean;
+  /**
+   * Desktop: durable workspace to attach on a fresh free claim (async import).
+   * Phone + workspace_id → gateway 400.
+   */
+  workspace_id?: string;
+  /** With workspace_id: mirror-export that id on park/recycle (default false). */
+  workspace_auto_export?: boolean;
+  /**
+   * Desktop: require seat_work capacity ≥ this many bytes (filters warm / burst-injects).
+   */
+  seat_work_max_bytes?: number;
 }
 
 export interface ComputerActionParams {
@@ -82,8 +100,15 @@ export interface ComputerActionParams {
   kind?: ComputerSeatKind;
   /** lease — start recording journal when true */
   record?: boolean;
+  /** lease — attach durable workspace (desktop; async import) */
+  workspace_id?: string;
+  /** lease — auto mirror-export attached id on park/recycle */
+  workspace_auto_export?: boolean;
+  /** lease — min seat work capacity (desktop) */
+  seat_work_max_bytes?: number;
   /**
    * acquire — session to reattach (default: last soft-parked session on this engine).
+   * recycle / workspace_* — optional session pin when not actively leased.
    */
   session_id?: string;
   /** action — forwarded to gateway */
@@ -92,6 +117,14 @@ export interface ComputerActionParams {
   utility?: ComputerUtilityPayload;
   /** observe — cap on UIAutomator elements (gateway default 200, max 500) */
   max_elements?: number;
+  /** wait_workspace — max wait ms (default 120_000) */
+  timeout_ms?: number;
+  /** wait_workspace — poll interval ms (default 500) */
+  poll_ms?: number;
+  /** workspace_export — omit to create a new workspace */
+  label?: string;
+  /** workspace_import — wipe SEAT_WORK_DIR before write (default true) */
+  replace?: boolean;
 }
 
 /**
@@ -103,6 +136,8 @@ export interface ComputerActionParams {
  * - `lease` with the same `job_id` also reattaches a parked slot (gateway-side)
  * - `observe` — phone: screenshot + UIAutomator elements (desktop workers return 404)
  * - `utility` — desktop Kimoyo search/describe/run (phone → 404; needs UTILITY_TOOLS=1)
+ * - `wait_workspace` — poll heartbeat until workspace_status is ready (or failed)
+ * - `workspace_export` / `workspace_import` — session ↔ durable workspace
  */
 export type ComputerActionType =
   | "lease"
@@ -114,7 +149,10 @@ export type ComputerActionType =
   | "heartbeat"
   | "reset"
   | "release"
-  | "recycle";
+  | "recycle"
+  | "wait_workspace"
+  | "workspace_export"
+  | "workspace_import";
 
 export interface ComputerEngineAction {
   type: ComputerActionType;
@@ -134,6 +172,22 @@ export interface ComputerLeaseInfo {
   seat_id?: string | null;
   /** True when the lease journal is on. */
   recording?: boolean | null;
+  /** Attached durable workspace id when set. */
+  workspace_id?: string | null;
+  /** Async import status (`importing` → `ready`). */
+  workspace_status?: ComputerWorkspaceStatus | string | null;
+  /** Effective hot-disk ceiling for this lease (desktop). */
+  seat_work_max_bytes?: number | null;
+}
+
+/** Manifest row from /v1/workspaces (shape may include extra gateway fields). */
+export interface ComputerWorkspaceInfo {
+  id: string;
+  label?: string | null;
+  tenant_id?: string | null;
+  artifact_count?: number;
+  used_bytes?: number;
+  [key: string]: unknown;
 }
 
 /** One row from GET /v1/seats. */

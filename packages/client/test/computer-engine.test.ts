@@ -606,4 +606,236 @@ describe("ComputerEngine", () => {
     assert.equal(result.success, false);
     assert.match(result.error ?? "", /params\.utility/);
   });
+
+  it("passes workspace lease fields and surfaces status getters", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        assert.deepEqual(body, {
+          agent_id: "ce",
+          job_id: "ws-job",
+          ttl_sec: 600,
+          workspace_id: "ws-1",
+          workspace_auto_export: true,
+          seat_work_max_bytes: 1048576,
+        });
+        return {
+          status: 200,
+          json: {
+            ...leaseJson(),
+            kind: "desktop",
+            seat_id: "desk1",
+            workspace_id: "ws-1",
+            workspace_status: "importing",
+            seat_work_max_bytes: 268435456,
+          },
+        };
+      },
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      agentId: "ce",
+      fetch: fetchImpl,
+    });
+    const lease = await engine.execute({
+      type: "lease",
+      params: {
+        job_id: "ws-job",
+        workspace_id: "ws-1",
+        workspace_auto_export: true,
+        seat_work_max_bytes: 1048576,
+      },
+    });
+    assert.equal(lease.success, true);
+    assert.equal(lease.data?.workspace_id, "ws-1");
+    assert.equal(lease.data?.workspace_status, "importing");
+    assert.equal(engine.getWorkspaceId(), "ws-1");
+    assert.equal(engine.getWorkspaceStatus(), "importing");
+    assert.equal(engine.getSeatWorkMaxBytes(), 268435456);
+  });
+
+  it("wait_workspace polls until ready", async () => {
+    let beats = 0;
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: {
+          ...leaseJson(),
+          workspace_id: "ws-1",
+          workspace_status: "importing",
+        },
+      }),
+      "POST /v1/sessions/sess-1/heartbeat": () => {
+        beats += 1;
+        return {
+          status: 200,
+          json: {
+            ...leaseJson(),
+            workspace_id: "ws-1",
+            workspace_status: beats >= 2 ? "ready" : "importing",
+          },
+        };
+      },
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      fetch: fetchImpl,
+    });
+    await engine.execute({
+      type: "lease",
+      params: { workspace_id: "ws-1" },
+    });
+    const waited = await engine.execute({
+      type: "wait_workspace",
+      params: { timeout_ms: 5_000, poll_ms: 10 },
+    });
+    assert.equal(waited.success, true);
+    assert.equal(waited.data?.workspace_status, "ready");
+    assert.equal(engine.getWorkspaceStatus(), "ready");
+    assert.ok(beats >= 2);
+  });
+
+  it("wait_workspace fails when import failed", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: {
+          ...leaseJson(),
+          workspace_id: "ws-1",
+          workspace_status: "importing",
+        },
+      }),
+      "POST /v1/sessions/sess-1/heartbeat": () => ({
+        status: 200,
+        json: {
+          ...leaseJson(),
+          workspace_id: "ws-1",
+          workspace_status: "failed",
+        },
+      }),
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      fetch: fetchImpl,
+    });
+    await engine.execute({
+      type: "lease",
+      params: { workspace_id: "ws-1" },
+    });
+    const waited = await engine.execute({
+      type: "wait_workspace",
+      params: { timeout_ms: 1_000, poll_ms: 10 },
+    });
+    assert.equal(waited.success, false);
+    assert.match(waited.error ?? "", /import failed/);
+  });
+
+  it("exports and imports session workspaces", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({ status: 200, json: leaseJson() }),
+      "POST /v1/sessions/sess-1/workspace/export": ({ body }) => {
+        assert.deepEqual(body, { label: "snap" });
+        return {
+          status: 200,
+          json: {
+            ok: true,
+            workspace: { id: "ws-new", label: "snap" },
+            exported_files: 2,
+          },
+        };
+      },
+      "POST /v1/sessions/sess-1/workspace/import": ({ body }) => {
+        assert.deepEqual(body, { workspace_id: "ws-new", replace: false });
+        return {
+          status: 200,
+          json: { ok: true, workspace_id: "ws-new", import: { files: 2 } },
+        };
+      },
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      fetch: fetchImpl,
+    });
+    await engine.execute({ type: "lease", params: {} });
+
+    const exported = await engine.execute({
+      type: "workspace_export",
+      params: { label: "snap" },
+    });
+    assert.equal(exported.success, true);
+    assert.equal(
+      (exported.data?.workspace as { id?: string })?.id,
+      "ws-new"
+    );
+
+    const imported = await engine.execute({
+      type: "workspace_import",
+      params: { workspace_id: "ws-new", replace: false },
+    });
+    assert.equal(imported.success, true);
+    assert.equal(imported.data?.workspace_id, "ws-new");
+  });
+
+  it("creates lists and deletes workspaces via helpers", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/workspaces": ({ body }) => {
+        assert.deepEqual(body, { label: "demo" });
+        return {
+          status: 200,
+          json: { id: "ws-a", label: "demo", artifact_count: 0 },
+        };
+      },
+      "GET /v1/workspaces": () => ({
+        status: 200,
+        json: {
+          workspaces: [{ id: "ws-a", label: "demo" }],
+        },
+      }),
+      "GET /v1/workspaces/ws-a": () => ({
+        status: 200,
+        json: { id: "ws-a", label: "demo", used_bytes: 0 },
+      }),
+      "POST /v1/workspaces/ws-a/fork": ({ body }) => {
+        assert.deepEqual(body, { label: "forked" });
+        return {
+          status: 200,
+          json: { id: "ws-b", label: "forked" },
+        };
+      },
+      "DELETE /v1/workspaces/ws-b": () => ({
+        status: 200,
+        json: { ok: true, id: "ws-b" },
+      }),
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      token: "secret",
+      fetch: fetchImpl,
+    });
+
+    const created = await engine.createWorkspace({ label: "demo" });
+    assert.equal(created.success, true);
+    assert.equal(created.data?.id, "ws-a");
+
+    const listed = await engine.listWorkspaces();
+    assert.equal(listed.success, true);
+    const rows = listed.data?.workspaces as Array<{ id: string }>;
+    assert.equal(rows?.[0]?.id, "ws-a");
+
+    const got = await engine.getWorkspace("ws-a");
+    assert.equal(got.success, true);
+    assert.equal(got.data?.id, "ws-a");
+
+    const forked = await engine.forkWorkspace("ws-a", { label: "forked" });
+    assert.equal(forked.success, true);
+    assert.equal(forked.data?.id, "ws-b");
+
+    const deleted = await engine.deleteWorkspace("ws-b");
+    assert.equal(deleted.success, true);
+    assert.equal(deleted.data?.ok, true);
+  });
 });
