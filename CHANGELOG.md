@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [v0.5.0] — Workspace follow-ons (mirror, async attach, desk size)
+
+- Mirror export-with-`workspace_id`: upsert seat paths + prune durable-only artifacts (`WorkspaceStore.mirror_artifacts`)
+- Lease `workspace_id` / `workspace_auto_export` (desktop): async background import; `workspace_status` importing→ready; **409** while importing; fail-closed recycle; auto-export mirrors on park/recycle
+- Lease `seat_work_max_bytes`: filter warm capacity from `/health`; burst injects `SEAT_WORK_MAX_BYTES` when warm desks are too small
+- Docs: [docs/v1.md](docs/v1.md), BINDING, k3s README; CI: workspace + desk-size unit tests
+- npm unchanged (`@useapron/client` **0.1.3** / `@useapron/seat` **0.1.5**) — typed workspace lease surface is a client follow-up
+
 ## [v0.4.0] — k3s burst + LeaseState restart survival
 
 - Compose gateway burst overlay (`SEAT_BURST_BACKEND=k3s`, kubeconfig + Job templates); fill warm desks → `desk-burst-*`; recycle tears down Job/Svc ([deploy/k3s/README.md](deploy/k3s/README.md))

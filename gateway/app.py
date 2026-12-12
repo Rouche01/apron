@@ -254,7 +254,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Apron Gateway",
-    version="0.3.0",
+    version="0.5.0",
     description=(
         "Model-agnostic computer sessions (desktop or phone): lease a worker by kind, "
         "screenshot/act, soft-release (park warm), acquire or job_id-reattach, recycle to wipe. "
