@@ -44,6 +44,7 @@ jobs:
             test_billing.py \
             test_abuse.py \
             test_parseutil.py \
+            test_workers_k3s_url.py \
             providers/test_phone_harness.py \
             -q
 

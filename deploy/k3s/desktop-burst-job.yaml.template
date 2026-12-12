@@ -1,4 +1,7 @@
-# Rendered by gateway WorkerFactory (k3s). Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}}
+# Rendered by gateway WorkerFactory (k3s).
+# Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}} {{VNC_HOST}}
+# Service stays ClusterIP. Ingress publishes noVNC :6080 only (B1 host-per-seat).
+# Control :8000 is never Ingress-backed.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -66,6 +69,7 @@ metadata:
     computer.burst/seat: "{{SEAT_ID}}"
     computer.burst/kind: desktop
 spec:
+  # ClusterIP — control stays private; Watch via Ingress host below
   selector:
     computer.burst/job: "{{JOB_NAME}}"
   ports:
@@ -75,3 +79,28 @@ spec:
     - name: novnc
       port: 6080
       targetPort: novnc
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{JOB_NAME}}
+  namespace: {{NAMESPACE}}
+  labels:
+    computer.burst/seat: "{{SEAT_ID}}"
+    computer.burst/kind: desktop
+  annotations:
+    # Long-lived noVNC / websockify (nginx ingress); harmless if unused
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  rules:
+    - host: {{VNC_HOST}}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{JOB_NAME}}
+                port:
+                  name: novnc

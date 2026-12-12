@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urlparse
 
 from inventory import SeatKind
 from workers.base import SpawnedWorker, WorkerFactoryError
@@ -22,6 +23,16 @@ from workers.base import SpawnedWorker, WorkerFactoryError
 logger = logging.getLogger("computer.gateway.workers.k3s")
 
 DEFAULT_NAMESPACE = "computer-burst"
+# B1 host-per-seat: {job}/{seat}/{service} expanded before minting Ingress host + vnc_url.
+DEFAULT_VNC_BASE = "http://{job}.localhost"
+
+
+def _rstrip_origin(value: str) -> str:
+    """Strip trailing slashes without turning 'http://' into 'http:'."""
+    s = value
+    while s.endswith("/") and not s.endswith("://"):
+        s = s[:-1]
+    return s
 
 
 class K3sWorkerFactory:
@@ -55,10 +66,10 @@ class K3sWorkerFactory:
                 str(Path(__file__).resolve().parents[2] / "deploy" / "k3s"),
             )
         )
-        self._vnc_base = (
+        self._vnc_base = _rstrip_origin(
             vnc_base
-            or os.environ.get("GATEWAY_BURST_VNC_BASE", "http://localhost:30080")
-        ).rstrip("/")
+            or os.environ.get("GATEWAY_BURST_VNC_BASE", DEFAULT_VNC_BASE)
+        )
         self._image_desktop = (
             image_desktop
             or os.environ.get(
@@ -89,6 +100,30 @@ class K3sWorkerFactory:
             .replace("{job}", job_name)
             .replace("{namespace}", self._namespace)
         )
+
+    def _expand_vnc_base(self, *, seat_id: str, job_name: str) -> str:
+        """Public Watch origin after {seat}/{job}/{service} substitution."""
+        return _rstrip_origin(
+            self._vnc_base.replace("{seat}", seat_id)
+            .replace("{job}", job_name)
+            .replace("{service}", job_name)
+        )
+
+    def _vnc_host(self, *, seat_id: str, job_name: str) -> str:
+        """Hostname for Ingress rule (must match browser Host for lease vnc_url)."""
+        origin = self._expand_vnc_base(seat_id=seat_id, job_name=job_name)
+        to_parse = origin if "://" in origin else f"http://{origin}"
+        host = (urlparse(to_parse).hostname or "").strip()
+        if not host:
+            raise WorkerFactoryError(
+                f"GATEWAY_BURST_VNC_BASE has no hostname after expand: {origin!r}",
+                code="vnc_host_invalid",
+            )
+        return host
+
+    def _desktop_vnc_url(self, *, seat_id: str, job_name: str) -> str:
+        origin = self._expand_vnc_base(seat_id=seat_id, job_name=job_name)
+        return f"{origin}/vnc.html?autoconnect=1&resize=scale"
 
     def _run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
         cmd = [self._kubectl, *args]
@@ -150,12 +185,16 @@ class K3sWorkerFactory:
             )
 
         job_name = self._sanitize_job_name(seat_id, kind=kind)
+        vnc_host = ""
+        if kind == "desktop":
+            vnc_host = self._vnc_host(seat_id=seat_id, job_name=job_name)
         raw = template.read_text(encoding="utf-8")
         rendered = (
             raw.replace("{{JOB_NAME}}", job_name)
             .replace("{{NAMESPACE}}", self._namespace)
             .replace("{{IMAGE}}", image)
             .replace("{{SEAT_ID}}", seat_id)
+            .replace("{{VNC_HOST}}", vnc_host)
         )
 
         env = os.environ.copy()
@@ -227,17 +266,15 @@ class K3sWorkerFactory:
             # Replaced by CloudPhoneProvider watch_url after pool provision.
             vnc_url = "https://placeholder.invalid/watch"
         else:
-            vnc_url = (
-                f"{self._vnc_base}/vnc.html"
-                f"?autoconnect=1&resize=scale&path=&seat={seat_id}"
-            )
+            vnc_url = self._desktop_vnc_url(seat_id=seat_id, job_name=job_name)
 
         logger.info(
-            "k3s spawned %s seat=%s job=%s control=%s",
+            "k3s spawned %s seat=%s job=%s control=%s vnc_host=%s",
             kind,
             seat_id,
             job_name,
             control_url,
+            vnc_host or "-",
         )
         return SpawnedWorker(
             seat_id=seat_id,
@@ -257,6 +294,18 @@ class K3sWorkerFactory:
         )
         self._run(
             ["delete", "svc", name, "-n", self._namespace, "--ignore-not-found=true"],
+            check=False,
+        )
+        # Desktop burst Ingress (B1); ignore-not-found for phone / older seats.
+        self._run(
+            [
+                "delete",
+                "ingress",
+                name,
+                "-n",
+                self._namespace,
+                "--ignore-not-found=true",
+            ],
             check=False,
         )
         if r.returncode != 0:
