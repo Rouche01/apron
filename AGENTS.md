@@ -24,7 +24,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
 | `gateway/providers/` | **Cloud phone providers** — `CloudPhoneProvider` registry; `phone-harness` first impl |
 | `gateway/workers/` | **Burst WorkerFactory** — disabled by default; k3s backend for on-demand seats |
-| `deploy/k3s/` | **k3s manifests** — namespace + desktop burst Job template |
+| `deploy/k3s/` | **k3s manifests** — namespace + desktop burst Job template ([README](deploy/k3s/README.md); self-host prod: [docs/self-host-burst-prod.md](docs/self-host-burst-prod.md)) |
 | `docker-compose.yml` | `gateway` + `worker-1` + `worker-2`; optional `phone` / `phone-cloud` profiles |
 | `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps (incl. `computer_utility`) for any agent host |
 | `packages/client` · `packages/seat` | `@useapron/client` / `@useapron/seat` — typed HTTP + policy loop (utility from 0.1.3) |
@@ -182,8 +182,12 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |
 | `STRIPE_SECRET_KEY` (+ webhook/prices/URLs) | Optional hosted billing; Checkout → webhook provisions tenant key + desktop seats — [docs/hosted.md](docs/hosted.md) Billing |
 | `ABUSE_RATE_LIMIT_*` / `ABUSE_DISABLED_TENANT_IDS` | Hosted rate limits + kill switch when tenancy on — [docs/hosted.md](docs/hosted.md) Abuse limits |
+| `COMPOSE_FILE` | Burst toggle: `docker-compose.yml:docker-compose.burst.yml` then `docker compose up` (overlay mounts kubeconfig + manifests) |
 | `SEAT_BURST_BACKEND` | `disabled` (default) or `k3s` — on-demand worker factory |
-| `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` | Max ephemeral seats beyond reserved (default `0`) |
+| `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` | Max ephemeral seats beyond reserved (default `0`; burst overlay defaults desktop to `1`) |
+| `KUBECONFIG_FILE` | Host kubeconfig path for burst overlay (default `~/.kube/config` → `/kube/config` in gateway) |
+| `SEAT_BURST_KUBE_SERVER_HOST` | Rewrite kubeconfig `127.0.0.1`/`localhost` → this host inside gateway (OrbStack default `k8s.orb.local`) |
+| `SEAT_BURST_CONTROL_URL_TEMPLATE` | Burst worker control URL (`{service}` `{namespace}` `{job}`); default `*.svc.cluster.local:8000` |
 | `PHONE_BURST_PROVIDER` | Cloud provider id for phone burst seats (default `phone-harness`) |
 | `SEAT_BURST_DESKTOP_IMAGE` | k3s desktop worker image (default `apron-worker:local`) |
 | `SEAT_BURST_PHONE_IMAGE` | k3s phone worker image (default `apron-phone:local`) |

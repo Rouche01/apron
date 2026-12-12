@@ -202,6 +202,13 @@ services:
       RECORDING_S3_REGION: ${RECORDING_S3_REGION:-}
       RECORDING_S3_ACCESS_KEY: ${RECORDING_S3_ACCESS_KEY:-}
       RECORDING_S3_SECRET_KEY: ${RECORDING_S3_SECRET_KEY:-}
+      # Lease-burst defaults (off). Enable: COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml
+      # in .env (then `docker compose up`) — see deploy/k3s/README.md · docs/profiles.md.
+      SEAT_BURST_BACKEND: ${SEAT_BURST_BACKEND:-disabled}
+      DESKTOP_BURST_MAX: ${DESKTOP_BURST_MAX:-0}
+      PHONE_BURST_MAX: ${PHONE_BURST_MAX:-0}
+      PHONE_BURST_PROVIDER: ${PHONE_BURST_PROVIDER:-phone-harness}
+      PHONE_WARM_SPAWN_MAX: ${PHONE_WARM_SPAWN_MAX:-0}
       # Hosted soft tenancy (optional). Leave unset for OSS single-token mode.
       # TENANTS_PATH: /etc/computer/tenants.json
       # Stripe billing (optional) — see docs/hosted.md Billing / .env.example

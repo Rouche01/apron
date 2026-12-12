@@ -14,7 +14,6 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 from inventory import SeatKind
@@ -76,6 +75,20 @@ class K3sWorkerFactory:
         )
         self._kubectl = kubectl or os.environ.get("KUBECTL", "kubectl")
         self._ready_timeout = ready_timeout_sec
+        # Control URL after spawn. Placeholders: {service} {namespace} {job}
+        # Default cluster DNS. OrbStack Compose: often works as-is once kube API
+        # is reachable; override e.g. http://{service}.{namespace}.svc:8000 if needed.
+        self._control_url_template = (
+            os.environ.get("SEAT_BURST_CONTROL_URL_TEMPLATE", "").strip()
+            or "http://{service}.{namespace}.svc.cluster.local:8000"
+        )
+
+    def _control_url(self, job_name: str) -> str:
+        return (
+            self._control_url_template.replace("{service}", job_name)
+            .replace("{job}", job_name)
+            .replace("{namespace}", self._namespace)
+        )
 
     def _run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
         cmd = [self._kubectl, *args]
@@ -167,9 +180,23 @@ class K3sWorkerFactory:
                 code="apply_failed",
             )
 
-        deadline = time.monotonic() + self._ready_timeout
-        while time.monotonic() < deadline:
-            get = self._run(
+        # Wait until readinessProbe passes so control :8000 accepts traffic.
+        timeout_s = max(1, int(self._ready_timeout))
+        wait = self._run(
+            [
+                "wait",
+                "--for=condition=Ready",
+                "pod",
+                "-n",
+                self._namespace,
+                "-l",
+                f"computer.burst/seat={seat_id}",
+                f"--timeout={timeout_s}s",
+            ],
+            check=False,
+        )
+        if wait.returncode != 0:
+            failed = self._run(
                 [
                     "get",
                     "pods",
@@ -182,23 +209,20 @@ class K3sWorkerFactory:
                 ],
                 check=False,
             )
-            phase = (get.stdout or "").strip()
-            if phase == "Running":
-                break
+            phase = (failed.stdout or "").strip() or "unknown"
+            self.destroy(job_name)
             if phase in ("Failed", "Succeeded"):
                 raise WorkerFactoryError(
                     f"burst pod ended in phase={phase}",
                     code="pod_failed",
                 )
-            time.sleep(2)
-        else:
-            self.destroy(job_name)
             raise WorkerFactoryError(
-                f"burst pod not Running within {self._ready_timeout}s",
+                f"burst pod not Ready within {timeout_s}s: "
+                f"{(wait.stderr or wait.stdout).strip()}",
                 code="ready_timeout",
             )
 
-        control_url = f"http://{job_name}.{self._namespace}.svc.cluster.local:8000"
+        control_url = self._control_url(job_name)
         if kind == "phone":
             # Replaced by CloudPhoneProvider watch_url after pool provision.
             vnc_url = "https://placeholder.invalid/watch"

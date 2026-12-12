@@ -10,7 +10,7 @@ Set inventory with `WORKER_INVENTORY_FILE` in `.env` (Compose mounts that host f
 | + physical Android | `COMPOSE_PROFILES=phone` | `./gateway/workers.with-phone.json` |
 | + cloud Android | `COMPOSE_PROFILES=phone-cloud` + `PHONE_HARNESS_API_KEY` | `./gateway/workers.with-phone-cloud.json` |
 | Physical + cloud | `COMPOSE_PROFILES=phone,phone-cloud` | usually `./gateway/workers.with-phone-cloud.json` (includes both seats) |
-| k3s burst | `SEAT_BURST_BACKEND=k3s`, `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` | reserved inventory unchanged; see [`deploy/k3s/README.md`](../deploy/k3s/README.md) |
+| k3s / OrbStack burst | Enable OrbStack K8s → `kubectl apply -f deploy/k3s/namespace.yaml` → `.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml` → `docker compose up --build -d` → fill 2 desks → third lease `desk-burst-*` | reserved inventory unchanged; pass bar in [`deploy/k3s/README.md`](../deploy/k3s/README.md); prod checklist [`self-host-burst-prod.md`](self-host-burst-prod.md) |
 
 ## Physical phone
 
@@ -30,9 +30,21 @@ Set inventory with `WORKER_INVENTORY_FILE` in `.env` (Compose mounts that host f
 4. `POST /v1/sessions` with `{"kind":"phone"}` provisions + binds; `vnc_url` is the vendor watch URL.
 5. **Recycle** (or parked idle) tears down the vendor session — soft park keeps billing running.
 
-## Burst (k3s)
+## Burst (k3s / OrbStack)
 
-Reserved Compose seats stay warm. When claimable seats of a `kind` are full and `*_BURST_MAX > 0`, the gateway spawns ephemeral workers via `WorkerFactory`. Default is off (`SEAT_BURST_BACKEND=disabled`, burst max `0`). Full steps: [`deploy/k3s/README.md`](../deploy/k3s/README.md).
+Reserved Compose seats stay warm. When claimable seats of a `kind` are full and `*_BURST_MAX > 0`, the **Compose gateway** spawns ephemeral workers via `WorkerFactory` (`kubectl` is in the gateway image). Default is off.
+
+Gateway is always on, so burst is a **compose file overlay** (not `COMPOSE_PROFILES=`). Toggle it like a profile via `.env`:
+
+```bash
+# .env
+COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml
+
+kubectl apply -f deploy/k3s/namespace.yaml
+docker compose up --build -d
+```
+
+Unset `COMPOSE_FILE` (or set it to `docker-compose.yml` only) to turn burst off. Set `KUBECONFIG_FILE` if your kubeconfig is not `~/.kube/config`. On OrbStack, enable **Use domain in kubeconfig** (or keep overlay default `SEAT_BURST_KUBE_SERVER_HOST=k8s.orb.local` so entrypoint rewrites `127.0.0.1`). Worker control `:8000` stays unpublished; burst seats use `SEAT_BURST_CONTROL_URL_TEMPLATE` (`*.svc.cluster.local` by default). Full steps: [`deploy/k3s/README.md`](../deploy/k3s/README.md). Self-host prod checklist: [`self-host-burst-prod.md`](self-host-burst-prod.md).
 
 ## Custom Watch hostnames
 
