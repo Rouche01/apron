@@ -4,6 +4,8 @@ import type {
   ComputerObserveResult,
   ComputerResult,
   ComputerSeatKind,
+  ComputerWorkspaceInfo,
+  ComputerWorkspaceStatus,
   GatewaySeat,
 } from "./types.js";
 
@@ -45,6 +47,10 @@ export interface ComputerEngineOptions {
  * After lease, `getKind()` / `getSeatId()` / `getVncUrl()` surface gateway seat metadata
  * (HITL: noVNC or scrcpy-web via the same `vnc_url` field).
  *
+ * Workspaces (gateway ≥ 0.5.0): pass `workspace_id` on lease (async import), then
+ * `wait_workspace` before utility/act; `workspace_export` / `workspace_import` move
+ * materials. CRUD helpers: `createWorkspace` / `listWorkspaces` / …
+ *
  * Inference stays outside — this engine only talks HTTP.
  */
 export class ComputerEngine {
@@ -63,6 +69,9 @@ export class ComputerEngine {
   private expiresAt: string | null = null;
   private kind: ComputerSeatKind | null = null;
   private seatId: string | null = null;
+  private workspaceId: string | null = null;
+  private workspaceStatus: ComputerWorkspaceStatus | null = null;
+  private seatWorkMaxBytes: number | null = null;
 
   /** Last soft-parked session (for acquire without re-passing id). */
   private parkedSessionId: string | null = null;
@@ -101,6 +110,21 @@ export class ComputerEngine {
 
   getApiBase(): string | null {
     return this.apiBase;
+  }
+
+  /** Attached workspace id while leased (from last lease/heartbeat). */
+  getWorkspaceId(): string | null {
+    return this.workspaceId;
+  }
+
+  /** Async import status while leased (`importing` | `ready` | …). */
+  getWorkspaceStatus(): ComputerWorkspaceStatus | null {
+    return this.workspaceStatus;
+  }
+
+  /** Effective seat work ceiling advertised on the lease (desktop). */
+  getSeatWorkMaxBytes(): number | null {
+    return this.seatWorkMaxBytes;
   }
 
   /** Session id after soft park (null while exclusively leased or after recycle). */
@@ -160,6 +184,137 @@ export class ComputerEngine {
     }
   }
 
+  /** Create an empty durable workspace (`POST /v1/workspaces`). */
+  async createWorkspace(opts?: {
+    label?: string;
+  }): Promise<ComputerResult> {
+    try {
+      const body: Record<string, unknown> = {};
+      if (opts?.label != null) body.label = opts.label;
+      const res = await this.request("POST", "/v1/workspaces", body);
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `create workspace failed (${res.status}): ${await this.readBody(res)}`,
+        };
+      }
+      const data = (await res.json()) as ComputerWorkspaceInfo;
+      return { success: true, data: data as Record<string, unknown> };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    }
+  }
+
+  /** List durable workspaces (`GET /v1/workspaces`). */
+  async listWorkspaces(): Promise<ComputerResult> {
+    try {
+      const res = await this.request("GET", "/v1/workspaces");
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `list workspaces failed (${res.status}): ${await this.readBody(res)}`,
+        };
+      }
+      const body = (await res.json()) as {
+        workspaces?: ComputerWorkspaceInfo[];
+      };
+      const workspaces = Array.isArray(body.workspaces)
+        ? body.workspaces
+        : Array.isArray(body)
+          ? (body as ComputerWorkspaceInfo[])
+          : [];
+      return { success: true, data: { workspaces } };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    }
+  }
+
+  /** Fetch one workspace manifest (`GET /v1/workspaces/{id}`). */
+  async getWorkspace(workspaceId: string): Promise<ComputerResult> {
+    try {
+      const wid = workspaceId?.trim();
+      if (!wid) {
+        return { success: false, error: "getWorkspace requires workspaceId" };
+      }
+      const res = await this.request(
+        "GET",
+        `/v1/workspaces/${encodeURIComponent(wid)}`
+      );
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `get workspace failed (${res.status}): ${await this.readBody(res)}`,
+        };
+      }
+      const data = (await res.json()) as ComputerWorkspaceInfo;
+      return { success: true, data: data as Record<string, unknown> };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    }
+  }
+
+  /** Eager-copy workspace into a new id (`POST /v1/workspaces/{id}/fork`). */
+  async forkWorkspace(
+    workspaceId: string,
+    opts?: { label?: string }
+  ): Promise<ComputerResult> {
+    try {
+      const wid = workspaceId?.trim();
+      if (!wid) {
+        return { success: false, error: "forkWorkspace requires workspaceId" };
+      }
+      const body: Record<string, unknown> = {};
+      if (opts?.label != null) body.label = opts.label;
+      const res = await this.request(
+        "POST",
+        `/v1/workspaces/${encodeURIComponent(wid)}/fork`,
+        body
+      );
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `fork workspace failed (${res.status}): ${await this.readBody(res)}`,
+        };
+      }
+      const data = (await res.json()) as ComputerWorkspaceInfo;
+      return { success: true, data: data as Record<string, unknown> };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    }
+  }
+
+  /** Delete a durable workspace (`DELETE /v1/workspaces/{id}`). */
+  async deleteWorkspace(workspaceId: string): Promise<ComputerResult> {
+    try {
+      const wid = workspaceId?.trim();
+      if (!wid) {
+        return { success: false, error: "deleteWorkspace requires workspaceId" };
+      }
+      const res = await this.request(
+        "DELETE",
+        `/v1/workspaces/${encodeURIComponent(wid)}`
+      );
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `delete workspace failed (${res.status}): ${await this.readBody(res)}`,
+        };
+      }
+      const data = (await res.json().catch(() => ({
+        ok: true,
+        id: wid,
+      }))) as Record<string, unknown>;
+      return { success: true, data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    }
+  }
+
   async execute(action: ComputerEngineAction): Promise<ComputerResult> {
     try {
       switch (action.type) {
@@ -183,6 +338,12 @@ export class ComputerEngine {
           return await this.release();
         case "recycle":
           return await this.recycle(action);
+        case "wait_workspace":
+          return await this.waitWorkspace(action);
+        case "workspace_export":
+          return await this.workspaceExport(action);
+        case "workspace_import":
+          return await this.workspaceImport(action);
         default:
           return {
             success: false,
@@ -208,6 +369,9 @@ export class ComputerEngine {
       ttl_sec: number;
       kind?: ComputerSeatKind;
       record?: boolean;
+      workspace_id?: string;
+      workspace_auto_export?: boolean;
+      seat_work_max_bytes?: number;
     } = {
       agent_id: action.params.agent_id ?? this.agentId,
       job_id: action.params.job_id,
@@ -218,6 +382,20 @@ export class ComputerEngine {
     }
     if (typeof action.params.record === "boolean") {
       body.record = action.params.record;
+    }
+    const wid = action.params.workspace_id?.trim();
+    if (wid) {
+      body.workspace_id = wid;
+    }
+    if (typeof action.params.workspace_auto_export === "boolean") {
+      body.workspace_auto_export = action.params.workspace_auto_export;
+    }
+    if (
+      action.params.seat_work_max_bytes != null &&
+      Number.isFinite(action.params.seat_work_max_bytes) &&
+      action.params.seat_work_max_bytes >= 1
+    ) {
+      body.seat_work_max_bytes = Math.trunc(action.params.seat_work_max_bytes);
     }
     const res = await this.request("POST", "/v1/sessions", body, {
       jobId: action.params.job_id,
@@ -529,6 +707,25 @@ export class ComputerEngine {
     this.expiresAt = lease.expires_at;
     this.kind = lease.kind ?? fallbackKind ?? null;
     this.seatId = lease.seat_id ?? null;
+    this.workspaceId =
+      lease.workspace_id != null && String(lease.workspace_id).trim()
+        ? String(lease.workspace_id).trim()
+        : null;
+    const ws = lease.workspace_status;
+    this.workspaceStatus =
+      ws === "none" ||
+      ws === "importing" ||
+      ws === "ready" ||
+      ws === "failed"
+        ? ws
+        : ws != null
+          ? (String(ws) as ComputerWorkspaceStatus)
+          : null;
+    this.seatWorkMaxBytes =
+      lease.seat_work_max_bytes != null &&
+      Number.isFinite(lease.seat_work_max_bytes)
+        ? Number(lease.seat_work_max_bytes)
+        : null;
   }
 
   private clearLease(): void {
@@ -538,6 +735,9 @@ export class ComputerEngine {
     this.expiresAt = null;
     this.kind = null;
     this.seatId = null;
+    this.workspaceId = null;
+    this.workspaceStatus = null;
+    this.seatWorkMaxBytes = null;
   }
 
   private clearParked(): void {
@@ -556,7 +756,185 @@ export class ComputerEngine {
       ...(lease.kind != null ? { kind: lease.kind } : {}),
       ...(lease.seat_id != null ? { seat_id: lease.seat_id } : {}),
       ...(lease.recording != null ? { recording: lease.recording } : {}),
+      ...(lease.workspace_id != null
+        ? { workspace_id: lease.workspace_id }
+        : {}),
+      ...(lease.workspace_status != null
+        ? { workspace_status: lease.workspace_status }
+        : {}),
+      ...(lease.seat_work_max_bytes != null
+        ? { seat_work_max_bytes: lease.seat_work_max_bytes }
+        : {}),
     };
+  }
+
+  /**
+   * Poll heartbeat until workspace_status is ready (or failed / timeout).
+   * No-op success when status is already ready / none / unset.
+   */
+  private async waitWorkspace(
+    action: ComputerEngineAction
+  ): Promise<ComputerResult> {
+    const sid = this.requireSession();
+    const timeoutMs = Math.max(
+      0,
+      action.params.timeout_ms ?? 120_000
+    );
+    const pollMs = Math.max(50, action.params.poll_ms ?? 500);
+    const deadline = Date.now() + timeoutMs;
+
+    const pollOnce = async (): Promise<{
+      status: ComputerWorkspaceStatus | string | null;
+      lease?: ComputerLeaseInfo;
+      error?: string;
+    }> => {
+      const res = await this.request(
+        "POST",
+        `/v1/sessions/${sid}/heartbeat`,
+        { ttl_sec: action.params.ttl_sec ?? this.defaultTtlSec }
+      );
+      if (!res.ok) {
+        return {
+          status: null,
+          error: `wait_workspace heartbeat failed (${res.status}): ${await this.readBody(res)}`,
+        };
+      }
+      const lease = (await res.json()) as ComputerLeaseInfo;
+      if (lease?.session_id) {
+        this.applyLease(lease);
+      }
+      const status =
+        (lease?.workspace_status as ComputerWorkspaceStatus | string | null) ??
+        this.workspaceStatus;
+      return { status, lease };
+    };
+
+    let last = await pollOnce();
+    if (last.error) {
+      return { success: false, error: last.error };
+    }
+    let status = last.status;
+
+    while (
+      status === "importing" &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, pollMs));
+      last = await pollOnce();
+      if (last.error) {
+        return { success: false, error: last.error };
+      }
+      status = last.status;
+    }
+
+    if (status === "failed") {
+      return {
+        success: false,
+        error: "workspace import failed",
+        data: {
+          session_id: sid,
+          workspace_id: this.workspaceId,
+          workspace_status: status,
+        },
+      };
+    }
+    if (status === "importing") {
+      return {
+        success: false,
+        error: `wait_workspace timed out after ${timeoutMs}ms (still importing)`,
+        data: {
+          session_id: sid,
+          workspace_id: this.workspaceId,
+          workspace_status: status,
+        },
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        session_id: sid,
+        workspace_id: this.workspaceId,
+        workspace_status: status ?? this.workspaceStatus ?? "none",
+        ...(last.lease ? this.leaseResultData(last.lease) : {}),
+      },
+    };
+  }
+
+  private resolveSessionId(action: ComputerEngineAction): string | undefined {
+    return (
+      this.sessionId ??
+      action.params.session_id?.trim() ??
+      this.parkedSessionId ??
+      undefined
+    );
+  }
+
+  private async workspaceExport(
+    action: ComputerEngineAction
+  ): Promise<ComputerResult> {
+    const sid = this.resolveSessionId(action);
+    if (!sid) {
+      return {
+        success: false,
+        error:
+          "workspace_export requires an active, parked, or params.session_id session",
+      };
+    }
+    const body: Record<string, unknown> = {};
+    const wid = action.params.workspace_id?.trim();
+    if (wid) body.workspace_id = wid;
+    if (action.params.label != null) body.label = action.params.label;
+    const res = await this.request(
+      "POST",
+      `/v1/sessions/${encodeURIComponent(sid)}/workspace/export`,
+      body
+    );
+    if (!res.ok) {
+      return {
+        success: false,
+        error: `workspace_export failed (${res.status}): ${await this.readBody(res)}`,
+      };
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    return { success: true, data };
+  }
+
+  private async workspaceImport(
+    action: ComputerEngineAction
+  ): Promise<ComputerResult> {
+    const sid = this.resolveSessionId(action);
+    if (!sid) {
+      return {
+        success: false,
+        error:
+          "workspace_import requires an active, parked, or params.session_id session",
+      };
+    }
+    const wid = action.params.workspace_id?.trim();
+    if (!wid) {
+      return {
+        success: false,
+        error: "workspace_import requires params.workspace_id",
+      };
+    }
+    const body: Record<string, unknown> = { workspace_id: wid };
+    if (typeof action.params.replace === "boolean") {
+      body.replace = action.params.replace;
+    }
+    const res = await this.request(
+      "POST",
+      `/v1/sessions/${encodeURIComponent(sid)}/workspace/import`,
+      body
+    );
+    if (!res.ok) {
+      return {
+        success: false,
+        error: `workspace_import failed (${res.status}): ${await this.readBody(res)}`,
+      };
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    return { success: true, data };
   }
 
   private requireSession(): string {
