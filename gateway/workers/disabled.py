@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from inventory import SeatKind
-from workers.base import SpawnedWorker, WorkerFactoryError
+from workers.base import LiveBurstWorker, SpawnedWorker, WorkerFactoryError
 
 
 class DisabledWorkerFactory:
@@ -17,3 +17,6 @@ class DisabledWorkerFactory:
 
     def destroy(self, handle: str) -> None:
         return
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []

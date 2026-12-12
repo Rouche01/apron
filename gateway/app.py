@@ -165,6 +165,13 @@ async def lifespan(_app: FastAPI):
     stop = threading.Event()
     t = threading.Thread(target=_reaper_loop, args=(stop,), daemon=True, name="lease-reaper")
     t.start()
+    # Burst Jobs ∩ deferred LeaseState (reserved already applied at import).
+    if getattr(_FACTORY, "name", "") == "k3s" or pool.deferred_burst_rows():
+        try:
+            stats = pool.reconcile_pool()
+            logger.info("pool reconcile on startup: %s", stats)
+        except Exception as e:
+            logger.warning("pool reconcile on startup failed: %s", e)
     if tenants:
         logger.info(
             "tenancy enabled: %d tenants (ops key %s)",

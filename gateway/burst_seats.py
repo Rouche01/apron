@@ -38,6 +38,8 @@ class BurstSeatHost(Protocol):
     _factory: Any
     _desktop_burst_max: int
     _phone_burst_max: int
+    _deferred_burst_rows: dict
+    _parked_ttl: int
 
     def burst_max_for(self, kind: SeatKind) -> int: ...
 
@@ -50,6 +52,18 @@ class BurstSeatHost(Protocol):
     def _provision_and_bind_cloud(self, seat_id: str, *, lease_ttl_sec: int) -> None: ...
 
     def _abort_claimed_lease(self, seat_id: str) -> None: ...
+
+    def _park_expired_leases_locked(self, now: datetime) -> bool: ...
+
+    def _sweep_parked_idle_locked(
+        self, now: datetime
+    ) -> tuple[list[str], list[dict[str, str]], list[str]]: ...
+
+    def _teardown_cloud(self, payload: dict[str, str]) -> None: ...
+
+    def _destroy_factory_handle(self, handle: str | None) -> None: ...
+
+    def persist_lease_state(self) -> None: ...
 
 
 def burst_in_use(slots: list, inflight: set[str], kind: SeatKind) -> int:
@@ -152,3 +166,172 @@ def lease_burst(
             return host._lease_info(slot)
 
     return info
+
+
+def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
+    """Intersect deferred LeaseState burst rows with factory.list_live().
+
+    Adopt Ready desktop ∩ state; destroy orphans / not-Ready / phone / over-cap.
+    On list_live failure: log and skip (no adopts, keep deferred).
+    """
+    from pool import WorkerSlot
+
+    factory = host._factory
+    list_fn = getattr(factory, "list_live", None)
+    if not callable(list_fn):
+        logger.info("burst reconcile skipped: factory has no list_live")
+        return _empty_reconcile_stats()
+
+    try:
+        live = list(list_fn())
+    except Exception as e:
+        logger.warning(
+            "burst reconcile list_live failed (%s); skipping adopt/destroy",
+            e,
+        )
+        return _empty_reconcile_stats() | {"list_failed": 1}
+
+    live_by_seat = {w.seat_id: w for w in live}
+    stats = {
+        "listed": len(live),
+        "adopted": 0,
+        "destroyed": 0,
+        "dropped_deferred": 0,
+        "list_failed": 0,
+    }
+    destroy_handles: list[str] = []
+    teardowns: list[dict[str, str]] = []
+    urls: list[str] = []
+
+    with host._lock:
+        deferred = dict(host._deferred_burst_rows)
+
+        # Phone burst: destroy all listed Jobs; drop deferred (bind restore later).
+        for w in live:
+            if w.kind == "phone":
+                destroy_handles.append(w.handle)
+                if w.seat_id in host._deferred_burst_rows:
+                    host._deferred_burst_rows.pop(w.seat_id, None)
+                    stats["dropped_deferred"] += 1
+
+        # Desktop: not-Ready / Ready-without-state → destroy.
+        for w in live:
+            if w.kind != "desktop":
+                continue
+            row = deferred.get(w.seat_id)
+            if not w.ready or row is None:
+                destroy_handles.append(w.handle)
+                if row is not None:
+                    host._deferred_burst_rows.pop(w.seat_id, None)
+                    stats["dropped_deferred"] += 1
+                continue
+            # Ready ∩ state → adopt
+            host._deferred_burst_rows.pop(w.seat_id, None)
+            slot = WorkerSlot(
+                base_url=(row.base_url or w.control_url).rstrip("/"),
+                vnc_url=row.vnc_url or w.vnc_url,
+                inventory_vnc_url=row.inventory_vnc_url or row.vnc_url or w.vnc_url,
+                kind="desktop",
+                seat_id=w.seat_id,
+                state=row.state,
+                session_id=row.session_id,
+                agent_id=row.agent_id,
+                job_id=row.job_id,
+                expires_at=row.expires_at,
+                parked_at=row.parked_at,
+                tenant_id=row.tenant_id,
+                ephemeral=True,
+                factory_handle=w.handle or row.factory_handle,
+                provider=row.provider,
+                provider_session_id=row.provider_session_id,
+                cloud_watch_url=row.cloud_watch_url,
+                cloud_unlock=row.cloud_unlock,
+                bound_serial=row.bound_serial,
+                warm_spawned=False,
+            )
+            if slot.state == "leased" and slot.expires_at is None:
+                # Invalid leased row — park so TTL sweep can reclaim.
+                slot.state = "parked"
+                slot.parked_at = slot.parked_at or _utcnow()
+            if slot.state == "parked" and slot.parked_at is None:
+                slot.parked_at = _utcnow()
+            host._slots.append(slot)
+            stats["adopted"] += 1
+            logger.info(
+                "burst adopted seat=%s session=%s state=%s handle=%s",
+                slot.seat_id,
+                slot.session_id,
+                slot.state,
+                slot.factory_handle,
+            )
+
+        # Deferred desktop with no Job → drop (do not invent a seat).
+        for seat_id, row in list(host._deferred_burst_rows.items()):
+            if row.kind == "phone" or row.ephemeral:
+                if seat_id not in live_by_seat:
+                    host._deferred_burst_rows.pop(seat_id, None)
+                    stats["dropped_deferred"] += 1
+
+        # Over DESKTOP_BURST_MAX: destroy oldest ephemeral desktops first.
+        max_n = host.burst_max_for("desktop")
+        ephemeral = [
+            s
+            for s in host._slots
+            if s.ephemeral and s.kind == "desktop"
+        ]
+        if max_n >= 0 and len(ephemeral) > max_n:
+            def _age_key(s: Any) -> datetime:
+                live_w = live_by_seat.get(s.seat_id)
+                if live_w and live_w.created_at is not None:
+                    return live_w.created_at
+                if s.parked_at is not None:
+                    return s.parked_at
+                if s.expires_at is not None:
+                    return s.expires_at
+                return datetime.min.replace(tzinfo=timezone.utc)
+
+            ephemeral.sort(key=_age_key)
+            for slot in ephemeral[: len(ephemeral) - max_n]:
+                if slot.factory_handle:
+                    destroy_handles.append(slot.factory_handle)
+                host._slots.remove(slot)
+                host._deferred_burst_rows.pop(slot.seat_id, None)
+
+        now = _utcnow()
+        host._park_expired_leases_locked(now)
+        urls, teardowns, sweep_handles = host._sweep_parked_idle_locked(now)
+        destroy_handles.extend(sweep_handles)
+
+    # I/O outside lock
+    for td in teardowns:
+        host._teardown_cloud(td)
+    # Dedupe handles preserve order
+    seen: set[str] = set()
+    for handle in destroy_handles:
+        if not handle or handle in seen:
+            continue
+        seen.add(handle)
+        host._destroy_factory_handle(handle)
+        stats["destroyed"] += 1
+
+    # Reserved idle wipe URLs are unused for burst-only reconcile; ignore urls.
+    _ = urls
+    host.persist_lease_state()
+    logger.info(
+        "burst reconcile listed=%s adopted=%s destroyed=%s dropped_deferred=%s",
+        stats["listed"],
+        stats["adopted"],
+        stats["destroyed"],
+        stats["dropped_deferred"],
+    )
+    return stats
+
+
+def _empty_reconcile_stats() -> dict[str, int]:
+    return {
+        "listed": 0,
+        "adopted": 0,
+        "destroyed": 0,
+        "dropped_deferred": 0,
+        "list_failed": 0,
+    }

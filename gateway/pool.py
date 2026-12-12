@@ -275,6 +275,10 @@ class SessionPool:
             "dropped": dropped,
         }
 
+    def reconcile_pool(self) -> dict[str, int]:
+        """Adopt Ready burst ∩ LeaseState; destroy orphans / over-cap (k3s list_live)."""
+        return burst_seats.reconcile_burst(self)
+
     @property
     def worker_count(self) -> int:
         return len(self._slots)
