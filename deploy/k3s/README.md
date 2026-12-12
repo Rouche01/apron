@@ -104,10 +104,11 @@ sudo k3s ctr images import /tmp/phone.tar
 
 ## HITL (noVNC) — desktop burst
 
-Each desktop Job gets a Service (`control:8000`, `novnc:6080`). Expose Watch via:
+Each desktop Job gets a Service (`control:8000`, `novnc:6080`). Lease `vnc_url` uses `GATEWAY_BURST_VNC_BASE` (default `http://localhost:30080`) — that origin is a **placeholder** until you route Pod `:6080` to the host. Control `:8000` stays private.
 
-- **NodePort / Ingress / Caddy** on the host → `GATEWAY_BURST_VNC_BASE`, or
-- Port-forward for debug: `kubectl -n computer-burst port-forward svc/<job> 6080:6080`
+**Today (debug):** `kubectl -n computer-burst port-forward svc/<job> 6080:6080` then open `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`.
+
+**Follow-up PR:** wire NodePort / Ingress / Caddy so lease `vnc_url` opens without port-forward (plan: `.cursor/plans/burst_vnc_hitl.plan.md`).
 
 ## Phone burst
 

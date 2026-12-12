@@ -30,7 +30,7 @@ How to turn burst on and run the local pass bar: [deploy/k3s/README.md](../deplo
 
 ## HITL and ops
 
-- [ ] **Burst Watch routed** — NodePort / Ingress / Caddy → Pod `:6080`; `GATEWAY_BURST_VNC_BASE` matches the public origin
+- [ ] **Burst Watch routed** — NodePort / Ingress / Caddy → Pod `:6080`; `GATEWAY_BURST_VNC_BASE` matches the public origin (until then: `kubectl port-forward`; tracked in `.cursor/plans/burst_vnc_hitl.plan.md`)
 - [ ] **Resource limits** on Job templates so burst cannot starve the node
 - [ ] **Image pull / disk** headroom for N concurrent burst desks
 - [ ] **Logs / alerts** — gateway spawn failures, kube API errors, node pressure
