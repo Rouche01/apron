@@ -26,7 +26,9 @@ services:
       SEAT_BURST_NAMESPACE: ${SEAT_BURST_NAMESPACE:-computer-burst}
       SEAT_BURST_DESKTOP_IMAGE: ${SEAT_BURST_DESKTOP_IMAGE:-apron-worker:local}
       SEAT_BURST_PHONE_IMAGE: ${SEAT_BURST_PHONE_IMAGE:-apron-phone:local}
-      GATEWAY_BURST_VNC_BASE: ${GATEWAY_BURST_VNC_BASE:-http://localhost:30080}
+      # B1 host-per-seat; must match Ingress Host ({job} / {seat} / {service})
+      GATEWAY_BURST_VNC_BASE: ${GATEWAY_BURST_VNC_BASE:-http://{job}.localhost}
+      SEAT_BURST_INGRESS_CLASS: ${SEAT_BURST_INGRESS_CLASS:-nginx}
       # OrbStack: rewrite mounted kubeconfig 127.0.0.1 → k8s.orb.local (see README).
       # Prefer also: orb config set k8s.kubeconfig_use_domain true
       SEAT_BURST_KUBE_SERVER_HOST: ${SEAT_BURST_KUBE_SERVER_HOST:-k8s.orb.local}
