@@ -47,8 +47,17 @@ class WorkerFactory(Protocol):
     def name(self) -> str:
         ...
 
-    def spawn(self, kind: SeatKind, *, seat_id: str) -> SpawnedWorker:
-        """Block until the worker control API is reachable (or raise)."""
+    def spawn(
+        self,
+        kind: SeatKind,
+        *,
+        seat_id: str,
+        seat_work_max_bytes: int | None = None,
+    ) -> SpawnedWorker:
+        """Block until the worker control API is reachable (or raise).
+
+        seat_work_max_bytes: optional SEAT_WORK_MAX_BYTES for desktop burst Jobs.
+        """
         ...
 
     def destroy(self, handle: str) -> None:

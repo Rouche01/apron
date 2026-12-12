@@ -363,6 +363,15 @@ class LeaseRequest(BaseModel):
             "same id on soft park / recycle (never creates a new workspace)."
         ),
     )
+    seat_work_max_bytes: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Desktop: require a seat whose SEAT_WORK_MAX_BYTES capacity is at least "
+            "this large. Undersized warm seats are skipped; may lease-burst with "
+            "injected SEAT_WORK_MAX_BYTES when burst is enabled."
+        ),
+    )
 
 
 class LeaseResponse(BaseModel):
@@ -377,6 +386,7 @@ class LeaseResponse(BaseModel):
     recording: bool = False
     workspace_id: str | None = None
     workspace_status: WorkspaceStatus = "none"
+    seat_work_max_bytes: int | None = None
 
 
 class HeartbeatRequest(BaseModel):
@@ -435,6 +445,7 @@ def _lease_response(info) -> LeaseResponse:
         recording=bool(getattr(info, "recording", False)),
         workspace_id=getattr(info, "workspace_id", None) or None,
         workspace_status=status,  # type: ignore[arg-type]
+        seat_work_max_bytes=getattr(info, "seat_work_max_bytes", None),
     )
 
 
@@ -1112,12 +1123,14 @@ def create_session(
             seat_id=body.seat_id,
             allowed_seat_ids=allowed,
             tenant_id=tenant_id,
+            seat_work_max_bytes=body.seat_work_max_bytes,
         )
     except SeatPinError as e:
         status = {
             "seat_not_found": 404,
             "seat_kind_mismatch": 400,
             "seat_busy": 409,
+            "seat_work_too_small": 400,
         }.get(e.code, 400)
         raise HTTPException(
             status_code=status,

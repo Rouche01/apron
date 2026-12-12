@@ -306,7 +306,13 @@ class K3sWorkerFactory:
         job_name = "".join(c if c.isalnum() or c == "-" else "-" for c in job_name)[:63]
         return job_name
 
-    def spawn(self, kind: SeatKind, *, seat_id: str) -> SpawnedWorker:
+    def spawn(
+        self,
+        kind: SeatKind,
+        *,
+        seat_id: str,
+        seat_work_max_bytes: int | None = None,
+    ) -> SpawnedWorker:
         if kind not in ("desktop", "phone"):
             raise WorkerFactoryError(
                 f"k3s burst for kind={kind!r} not supported",
@@ -335,6 +341,12 @@ class K3sWorkerFactory:
         vnc_host = ""
         if kind == "desktop":
             vnc_host = self._vnc_host(seat_id=seat_id, job_name=job_name)
+        # Default matches server/utility.py _DEFAULT_SEAT_WORK_MAX_BYTES (256 MiB).
+        work_max = (
+            str(int(seat_work_max_bytes))
+            if seat_work_max_bytes is not None and seat_work_max_bytes > 0
+            else "268435456"
+        )
         raw = template.read_text(encoding="utf-8")
         rendered = (
             raw.replace("{{JOB_NAME}}", job_name)
@@ -343,6 +355,7 @@ class K3sWorkerFactory:
             .replace("{{SEAT_ID}}", seat_id)
             .replace("{{VNC_HOST}}", vnc_host)
             .replace("{{INGRESS_CLASS}}", self._ingress_class)
+            .replace("{{SEAT_WORK_MAX_BYTES}}", work_max)
         )
 
         env = os.environ.copy()

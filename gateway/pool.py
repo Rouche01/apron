@@ -47,6 +47,9 @@ logger = logging.getLogger("computer.gateway.pool")
 SlotState = Literal["free", "leased", "parked"]
 WorkspaceStatus = Literal["none", "importing", "ready", "failed"]
 
+# Matches server/utility.py default SEAT_WORK_MAX_BYTES (256 MiB).
+DEFAULT_SEAT_WORK_MAX_BYTES = 256 * 1024 * 1024
+
 
 class SeatPinError(Exception):
     """Exact seat_id lease failed (not found / busy / kind mismatch)."""
@@ -90,6 +93,8 @@ class WorkerSlot:
     attached_workspace_id: str | None = None  # durable workspace auto-attached on lease
     workspace_auto_export: bool = False  # mirror into attached id on park/recycle
     workspace_status: WorkspaceStatus = "none"  # async import progress
+    seat_work_capacity_bytes: int | None = None  # from worker /health (desktop)
+    seat_work_max_bytes: int | None = None  # effective ceiling advertised on lease
 
 
 @dataclass
@@ -107,6 +112,7 @@ class LeaseInfo:
     workspace_id: str | None = None
     workspace_auto_export: bool = False
     workspace_status: WorkspaceStatus = "none"
+    seat_work_max_bytes: int | None = None
 
 
 @dataclass
@@ -323,7 +329,76 @@ class SessionPool:
             workspace_id=slot.attached_workspace_id,
             workspace_auto_export=bool(slot.workspace_auto_export),
             workspace_status=slot.workspace_status or "none",
+            seat_work_max_bytes=slot.seat_work_max_bytes,
         )
+
+    def _probe_seat_work_capacity(self, base_url: str) -> int:
+        """GET worker /health → seat_work.max_bytes; default 256 MiB on failure."""
+        try:
+            with httpx.Client(timeout=min(5.0, self._timeout)) as client:
+                r = client.get(f"{base_url.rstrip('/')}/health")
+                data = r.json()
+            if isinstance(data, dict):
+                sw = data.get("seat_work")
+                if isinstance(sw, dict) and sw.get("max_bytes") is not None:
+                    n = int(sw["max_bytes"])
+                    if n > 0:
+                        return n
+        except Exception as e:
+            logger.debug("seat_work capacity probe failed url=%s: %s", base_url, e)
+        return DEFAULT_SEAT_WORK_MAX_BYTES
+
+    def refresh_seat_work_capacities(
+        self,
+        *,
+        kind: SeatKind | None = None,
+        seat_id: str | None = None,
+        force: bool = False,
+    ) -> None:
+        """Probe desktop worker health for seat_work.max_bytes (cached on slot)."""
+        targets: list[tuple[str, str]] = []
+        with self._lock:
+            for slot in self._slots:
+                if slot.kind != "desktop":
+                    continue
+                if kind is not None and slot.kind != kind:
+                    continue
+                if seat_id is not None and slot.seat_id != seat_id:
+                    continue
+                if not force and slot.seat_work_capacity_bytes is not None:
+                    continue
+                targets.append((slot.seat_id, slot.base_url))
+        for sid, url in targets:
+            cap = self._probe_seat_work_capacity(url)
+            with self._lock:
+                slot = self._find_seat_locked(sid)
+                if slot is not None:
+                    slot.seat_work_capacity_bytes = cap
+
+    def _capacity_of(self, slot: WorkerSlot) -> int:
+        if slot.seat_work_capacity_bytes is not None and slot.seat_work_capacity_bytes > 0:
+            return int(slot.seat_work_capacity_bytes)
+        return DEFAULT_SEAT_WORK_MAX_BYTES
+
+    def _apply_seat_work_ceiling(
+        self, slot: WorkerSlot, requested: int | None
+    ) -> None:
+        """Set advertised seat_work_max_bytes = min(request or capacity, capacity)."""
+        if slot.kind != "desktop":
+            slot.seat_work_max_bytes = None
+            return
+        cap = self._capacity_of(slot)
+        if requested is not None and requested > 0:
+            slot.seat_work_max_bytes = min(int(requested), cap)
+        else:
+            slot.seat_work_max_bytes = cap
+
+    def _seat_fits_work_request(
+        self, slot: WorkerSlot, requested: int | None
+    ) -> bool:
+        if requested is None or requested <= 0 or slot.kind != "desktop":
+            return True
+        return self._capacity_of(slot) >= int(requested)
 
     def set_workspace_attach(
         self,
@@ -485,6 +560,7 @@ class SessionPool:
         slot.attached_workspace_id = None
         slot.workspace_auto_export = False
         slot.workspace_status = "none"
+        slot.seat_work_max_bytes = None
         # Drop live cloud session fields; inventory provider name stays.
         slot.provider_session_id = None
         slot.cloud_watch_url = None
@@ -662,6 +738,9 @@ class SessionPool:
                     "ephemeral": slot.ephemeral,
                     "warm_spawned": slot.warm_spawned,
                 }
+                if slot.kind == "desktop":
+                    seat["seat_work_capacity_bytes"] = slot.seat_work_capacity_bytes
+                    seat["seat_work_max_bytes"] = slot.seat_work_max_bytes
                 if slot.kind == "phone":
                     seat["bound_serial"] = slot.bound_serial
                     if slot.provider:
@@ -722,6 +801,7 @@ class SessionPool:
         seat_id: str | None = None,
         allowed_seat_ids: set[str] | None = None,
         tenant_id: str | None = None,
+        seat_work_max_bytes: int | None = None,
     ) -> LeaseInfo | None:
         """Reattach a parked seat for job_id if present; else claim a free worker of kind.
 
@@ -736,6 +816,9 @@ class SessionPool:
 
         allowed_seat_ids: when set, only those seats may be claimed (soft tenancy).
         Burst is skipped when an allowlist is set (customers cannot spawn outside pool).
+
+        seat_work_max_bytes (desktop): only claim seats whose capacity ≥ request;
+        otherwise burst with injected SEAT_WORK_MAX_BYTES (when enabled).
         """
         ttl = _clamp_ttl(ttl_sec if ttl_sec is not None else self._default_ttl)
         now = _utcnow()
@@ -743,6 +826,20 @@ class SessionPool:
         cloud_provision_seat: str | None = None
         info: LeaseInfo | None = None
         pin = (seat_id or "").strip() or None
+        work_req = (
+            int(seat_work_max_bytes)
+            if kind == "desktop"
+            and seat_work_max_bytes is not None
+            and seat_work_max_bytes > 0
+            else None
+        )
+
+        # Probe desktop capacities before claim (cached unless missing).
+        if kind == "desktop":
+            if pin:
+                self.refresh_seat_work_capacities(seat_id=pin)
+            else:
+                self.refresh_seat_work_capacities(kind="desktop")
 
         with self._lock:
             self._park_expired_leases_locked(now)
@@ -766,6 +863,9 @@ class SessionPool:
                         slot.expires_at = now + timedelta(seconds=ttl)
                         if tenant_id is not None:
                             slot.tenant_id = tenant_id
+                        # Reattach keeps prior ceiling; refresh advertise from capacity.
+                        if slot.seat_work_max_bytes is None:
+                            self._apply_seat_work_ceiling(slot, None)
                         info = self._lease_info(slot, reattached=True)
                         if slot.provider:
                             cloud_reattach_seat = slot.seat_id
@@ -787,6 +887,16 @@ class SessionPool:
                 if slot.state not in ("free", "parked"):
                     raise SeatPinError(f"seat {pin!r} is unavailable", code="seat_busy")
                 was_parked = slot.state == "parked"
+                if (
+                    not was_parked
+                    and work_req is not None
+                    and not self._seat_fits_work_request(slot, work_req)
+                ):
+                    raise SeatPinError(
+                        f"seat {pin!r} seat_work capacity "
+                        f"{self._capacity_of(slot)} < requested {work_req}",
+                        code="seat_work_too_small",
+                    )
                 if slot.state == "free":
                     slot.session_id = str(uuid.uuid4())
                     slot.agent_id = agent_id
@@ -801,6 +911,10 @@ class SessionPool:
                 slot.expires_at = now + timedelta(seconds=ttl)
                 if tenant_id is not None:
                     slot.tenant_id = tenant_id
+                if not was_parked:
+                    self._apply_seat_work_ceiling(slot, work_req)
+                elif slot.seat_work_max_bytes is None:
+                    self._apply_seat_work_ceiling(slot, None)
                 info = self._lease_info(slot, reattached=was_parked)
                 if slot.provider:
                     if slot.provider_session_id:
@@ -817,6 +931,8 @@ class SessionPool:
                     # Phone default: cloud only; physical requires seat_id pin above.
                     if kind == "phone" and not slot.provider:
                         continue
+                    if not self._seat_fits_work_request(slot, work_req):
+                        continue
                     sid = str(uuid.uuid4())
                     slot.state = "leased"
                     slot.session_id = sid
@@ -826,6 +942,7 @@ class SessionPool:
                     slot.parked_at = None
                     if tenant_id is not None:
                         slot.tenant_id = tenant_id
+                    self._apply_seat_work_ceiling(slot, work_req)
                     info = self._lease_info(slot)
                     if slot.provider:
                         cloud_provision_seat = slot.seat_id
@@ -845,6 +962,7 @@ class SessionPool:
                 agent_id=agent_id,
                 job_id=job_id,
                 ttl=ttl,
+                seat_work_max_bytes=work_req,
             )
 
         if cloud_reattach_seat:
@@ -884,6 +1002,7 @@ class SessionPool:
         agent_id: str | None,
         job_id: str | None,
         ttl: int,
+        seat_work_max_bytes: int | None = None,
     ) -> LeaseInfo | None:
         """Spawn an ephemeral seat when reserved inventory is exhausted.
 
@@ -891,7 +1010,12 @@ class SessionPool:
         (same as reserved cloud seats). Watch URL comes from the provider.
         """
         info = burst_seats.lease_burst(
-            self, kind=kind, agent_id=agent_id, job_id=job_id, ttl=ttl
+            self,
+            kind=kind,
+            agent_id=agent_id,
+            job_id=job_id,
+            ttl=ttl,
+            seat_work_max_bytes=seat_work_max_bytes,
         )
         self.persist_lease_state()
         return info
@@ -982,6 +1106,7 @@ class SessionPool:
                     workspace_id=slot.attached_workspace_id,
                     workspace_auto_export=bool(slot.workspace_auto_export),
                     workspace_status=slot.workspace_status or "none",
+                    seat_work_max_bytes=slot.seat_work_max_bytes,
                 )
         if info is not None:
             self.persist_lease_state()

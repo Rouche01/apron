@@ -14,12 +14,14 @@ class FakeWorkerFactory:
     def __init__(self) -> None:
         self.spawned: list[str] = []
         self.destroyed: list[str] = []
+        self.spawn_work_max: list[int | None] = []
         self.fail_spawn = False
 
-    def spawn(self, kind, *, seat_id: str) -> SpawnedWorker:
+    def spawn(self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None) -> SpawnedWorker:
         if self.fail_spawn:
             raise WorkerFactoryError("spawn boom", code="spawn_failed")
         self.spawned.append(seat_id)
+        self.spawn_work_max.append(seat_work_max_bytes)
         return SpawnedWorker(
             seat_id=seat_id,
             kind=kind,
