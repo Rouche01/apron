@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import json
 import logging
 import os
@@ -46,7 +47,7 @@ from billing import (
 )
 from inventory import SeatKind, load_workers
 from lease_state import LeaseStateStore
-from pool import SeatPinError, SessionPool
+from pool import SeatPinError, SessionPool, WorkspaceStatus
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
@@ -96,6 +97,13 @@ if _LEASE_STATE is not None:
     pool.apply_lease_state()
 recordings = RecordingStore()
 workspaces = WorkspaceStore()
+
+# Background workspace import (Phase 1b) — lease returns before copy finishes.
+_workspace_import_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="ws-import"
+)
+_workspace_import_gens: dict[str, int] = {}
+_workspace_import_gens_lock = threading.Lock()
 try:
     tenants = load_registry_from_env()
 except (OSError, ValueError, json.JSONDecodeError) as e:
@@ -161,11 +169,22 @@ def _reaper_loop(stop: threading.Event) -> None:
             logger.info("recording TTL swept session=%s", sid)
 
 
+def _resume_pending_workspace_imports() -> None:
+    """Re-queue imports left as importing after gateway restart."""
+    pending = pool.sessions_needing_workspace_import()
+    for sid, wid in pending:
+        logger.info(
+            "resume workspace import session=%s workspace=%s", sid, wid
+        )
+        _schedule_workspace_import(sid, wid)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     stop = threading.Event()
     t = threading.Thread(target=_reaper_loop, args=(stop,), daemon=True, name="lease-reaper")
     t.start()
+    _resume_pending_workspace_imports()
     # Burst Jobs ∩ deferred LeaseState (reserved already applied at import).
     if getattr(_FACTORY, "name", "") == "k3s" or pool.deferred_burst_rows():
         try:
@@ -331,8 +350,10 @@ class LeaseRequest(BaseModel):
     workspace_id: str | None = Field(
         default=None,
         description=(
-            "Desktop only: after a fresh free claim, import this durable workspace "
-            "into SEAT_WORK_DIR (replace=true). Reattach (job_id / parked pin) skips import."
+            "Desktop only: after a fresh free claim, stash this durable workspace and "
+            "import into SEAT_WORK_DIR in the background (replace=true). "
+            "Lease returns immediately with workspace_status=importing. "
+            "Reattach (job_id / parked pin) skips import."
         ),
     )
     workspace_auto_export: bool = Field(
@@ -355,6 +376,7 @@ class LeaseResponse(BaseModel):
     job_id: str | None = None
     recording: bool = False
     workspace_id: str | None = None
+    workspace_status: WorkspaceStatus = "none"
 
 
 class HeartbeatRequest(BaseModel):
@@ -398,6 +420,9 @@ def _api_base(session_id: str) -> str:
 
 
 def _lease_response(info) -> LeaseResponse:
+    status = getattr(info, "workspace_status", None) or "none"
+    if status not in ("none", "importing", "ready", "failed"):
+        status = "none"
     return LeaseResponse(
         session_id=info.session_id,
         api_base=_api_base(info.session_id),
@@ -409,11 +434,74 @@ def _lease_response(info) -> LeaseResponse:
         job_id=info.job_id,
         recording=bool(getattr(info, "recording", False)),
         workspace_id=getattr(info, "workspace_id", None) or None,
+        workspace_status=status,  # type: ignore[arg-type]
     )
+
+
+def _cancel_workspace_import(session_id: str) -> None:
+    """Invalidate in-flight background import for this session."""
+    with _workspace_import_gens_lock:
+        _workspace_import_gens[session_id] = (
+            _workspace_import_gens.get(session_id, 0) + 1
+        )
+
+
+def _schedule_workspace_import(session_id: str, workspace_id: str) -> None:
+    """Start background import; ignore completion if session was recycled/cancelled."""
+    with _workspace_import_gens_lock:
+        gen = _workspace_import_gens.get(session_id, 0) + 1
+        _workspace_import_gens[session_id] = gen
+
+    def _run() -> None:
+        try:
+            # allow_parked: soft-park mid-import / restart resume must still finish.
+            _import_workspace_to_session(
+                session_id, workspace_id, replace=True, allow_parked=True
+            )
+        except HTTPException as e:
+            with _workspace_import_gens_lock:
+                if _workspace_import_gens.get(session_id) != gen:
+                    return
+            logger.warning(
+                "workspace import failed session=%s workspace=%s status=%s detail=%s",
+                session_id,
+                workspace_id,
+                e.status_code,
+                e.detail,
+            )
+            pool.set_workspace_status(session_id, "failed")
+            _abort_fresh_lease(session_id)
+            return
+        except Exception as e:
+            with _workspace_import_gens_lock:
+                if _workspace_import_gens.get(session_id) != gen:
+                    return
+            logger.warning(
+                "workspace import failed session=%s workspace=%s: %s",
+                session_id,
+                workspace_id,
+                e,
+            )
+            pool.set_workspace_status(session_id, "failed")
+            _abort_fresh_lease(session_id)
+            return
+
+        with _workspace_import_gens_lock:
+            if _workspace_import_gens.get(session_id) != gen:
+                return
+        if pool.set_workspace_status(session_id, "ready"):
+            logger.info(
+                "workspace import ready session=%s workspace=%s",
+                session_id,
+                workspace_id,
+            )
+
+    _workspace_import_pool.submit(_run)
 
 
 def _abort_fresh_lease(session_id: str) -> None:
     """Fail-closed: recycle a just-claimed seat after attach/import failure."""
+    _cancel_workspace_import(session_id)
     try:
         _finalize_recording(session_id)
     except Exception:
@@ -428,13 +516,29 @@ def _abort_fresh_lease(session_id: str) -> None:
             )
 
 
+def _require_workspace_ready(session_id: str) -> None:
+    """Block act/utility/workspace I/O while async import is in flight."""
+    status = pool.get_workspace_status(session_id)
+    if status == "importing":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "ok": False,
+                "error": "workspace import still in progress",
+                "code": "workspace_not_ready",
+                "workspace_status": status,
+            },
+        )
+
+
 def _import_workspace_to_session(
     session_id: str,
     workspace_id: str,
     *,
     replace: bool = True,
+    allow_parked: bool = False,
 ) -> dict[str, Any]:
-    """Push workspace artifacts into the leased seat work dir. Raises HTTPException."""
+    """Push workspace artifacts into the seat work dir. Raises HTTPException."""
     meta = workspaces.get(workspace_id)
     if not meta:
         raise HTTPException(status_code=404, detail="workspace not found")
@@ -463,6 +567,7 @@ def _import_workspace_to_session(
         "/work/import",
         {"files": files_out, "replace": replace},
         timeout=_WORK_IO_TIMEOUT,
+        allow_parked=allow_parked,
     )
     if status >= 400:
         raise HTTPException(status_code=status, detail=data)
@@ -536,6 +641,14 @@ def _maybe_auto_export_workspace(session_id: str) -> None:
     """Best-effort mirror into attached workspace before park/recycle."""
     wid, auto = pool.get_workspace_attach(session_id)
     if not auto or not wid:
+        return
+    status = pool.get_workspace_status(session_id)
+    if status == "importing":
+        logger.info(
+            "workspace auto-export skipped (still importing) session=%s workspace=%s",
+            session_id,
+            wid,
+        )
         return
     try:
         _mirror_export_session_to_workspace(
@@ -948,7 +1061,8 @@ def create_session(
     """Lease a free worker of the requested kind, or reattach a parked seat when job_id matches.
 
     Phone without seat_id uses cloud seats only; pass seat_id to pin a physical (or any) seat.
-    Optional workspace_id (desktop): import after a fresh free claim; fail-closed recycle on error.
+    Optional workspace_id (desktop): background import after a fresh free claim;
+    lease returns with workspace_status=importing (fail-closed recycle if import fails).
     """
     job_id = body.job_id or x_job_id
     kind: SeatKind = body.kind
@@ -962,6 +1076,11 @@ def create_session(
                 "code": "workspace_phone_unsupported",
             },
         )
+    # Validate workspace before claim so we do not burn a seat on 404.
+    if workspace_id:
+        _require_workspace_access(ctx, workspace_id)
+        if not workspaces.get(workspace_id):
+            raise HTTPException(status_code=404, detail="workspace not found")
     allowed = ctx.allowed_seat_ids()
     tenant_id = None if ctx.is_ops else ctx.id
     ttl_sec = ctx.clamp_ttl_sec(body.ttl_sec)
@@ -1052,32 +1171,28 @@ def create_session(
     )
     info.recording = recording
 
-    # Fresh free claim + workspace_id → import; reattach keeps prior attach, no re-import.
+    # Fresh free claim + workspace_id → stash + async import (do not block lease).
     if workspace_id and not info.reattached:
-        try:
-            _require_workspace_access(ctx, workspace_id)
-            _import_workspace_to_session(
-                info.session_id, workspace_id, replace=True
-            )
-        except HTTPException:
-            _abort_fresh_lease(info.session_id)
-            raise
         pool.set_workspace_attach(
             info.session_id,
             workspace_id,
             auto_export=bool(body.workspace_auto_export),
+            status="importing",
         )
         info.workspace_id = workspace_id
         info.workspace_auto_export = bool(body.workspace_auto_export)
+        info.workspace_status = "importing"
+        _schedule_workspace_import(info.session_id, workspace_id)
     elif info.reattached:
         # Echo whatever survived park (LeaseState); ignore request workspace_id.
         attached, auto = pool.get_workspace_attach(info.session_id)
         info.workspace_id = attached
         info.workspace_auto_export = auto
+        info.workspace_status = pool.get_workspace_status(info.session_id)
 
     logger.info(
         "leased session=%s kind=%s seat=%s agent=%s job=%s worker=%s recording=%s "
-        "workspace=%s auto_export=%s tenant=%s",
+        "workspace=%s status=%s auto_export=%s tenant=%s",
         info.session_id,
         info.kind,
         info.seat_id,
@@ -1086,6 +1201,7 @@ def create_session(
         info.worker_base_url,
         recording,
         info.workspace_id or "-",
+        getattr(info, "workspace_status", "none"),
         info.workspace_auto_export,
         tenant_id or "-",
     )
@@ -1156,6 +1272,7 @@ def delete_session(
 
 def _recycle_session(session_id: str) -> dict:
     _maybe_auto_export_workspace(session_id)
+    _cancel_workspace_import(session_id)
     _finalize_recording(session_id)
     worker_url = pool.recycle(session_id)
     if not worker_url:
@@ -1220,6 +1337,7 @@ def observe(
 @app.post("/v1/sessions/{session_id}/action", tags=["act"])
 def action(session_id: str, body: ActionBody, ctx: TenantDep):
     _require_session_access(ctx, session_id)
+    _require_workspace_ready(session_id)
     payload = body.model_dump(exclude_none=True)
     status, data = pool.proxy_post(session_id, "/action", payload)
     if status >= 400:
@@ -1236,6 +1354,7 @@ def utility(session_id: str, body: UtilityBody, ctx: TenantDep):
     Opt-in on the worker via UTILITY_TOOLS=1. Paths are sandboxed to SEAT_WORK_DIR.
     """
     _require_session_access(ctx, session_id)
+    _require_workspace_ready(session_id)
     slot = pool.worker_for(session_id)
     if not slot:
         raise HTTPException(status_code=404, detail="session not found or expired")
@@ -1446,6 +1565,7 @@ def session_workspace_export(
 ):
     """Copy SEAT_WORK_DIR from the leased worker into a workspace (create or existing)."""
     _require_session_access(ctx, session_id)
+    _require_workspace_ready(session_id)
     if body.workspace_id:
         _require_workspace_access(ctx, body.workspace_id)
         return _mirror_export_session_to_workspace(session_id, body.workspace_id)
@@ -1507,6 +1627,7 @@ def session_workspace_import(
 ):
     """Load a workspace into the leased seat work dir (respects SEAT_WORK_MAX_BYTES)."""
     _require_session_access(ctx, session_id)
+    _require_workspace_ready(session_id)
     _require_workspace_access(ctx, body.workspace_id)
     data = _import_workspace_to_session(
         session_id, body.workspace_id, replace=body.replace

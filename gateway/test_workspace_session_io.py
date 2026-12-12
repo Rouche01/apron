@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -88,6 +90,25 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield c, info.session_id, imported, store
 
 
+def _wait_workspace_status(c, sid: str, want: str, *, timeout: float = 2.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last = {}
+    while time.monotonic() < deadline:
+        r = c.post(f"/v1/sessions/{sid}/heartbeat", json={})
+        if r.status_code == 404:
+            last = {"workspace_status": "gone", "http": 404}
+            time.sleep(0.02)
+            continue
+        assert r.status_code == 200, r.text
+        last = r.json()
+        if last.get("workspace_status") == want:
+            return last
+        time.sleep(0.02)
+    raise AssertionError(
+        f"workspace_status != {want!r} within {timeout}s; last={last}"
+    )
+
+
 @pytest.fixture
 def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Pool with a free desktop (and optional phone) for lease-attach tests."""
@@ -131,6 +152,8 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
     imported: dict = {}
     import_status = {"code": 200}
+    # Optional gate: set Event cleared to block import; set() to release.
+    import_gate: dict = {"event": None}
 
     def fake_proxy_get(session_id: str, path: str, *, timeout=None, allow_parked=False):
         if path == "/work/export":
@@ -139,6 +162,9 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def fake_proxy_post(session_id: str, path: str, body=None, *, timeout=None, allow_parked=False):
         if path == "/work/import":
+            gate = import_gate.get("event")
+            if isinstance(gate, threading.Event):
+                gate.wait(timeout=5.0)
             imported["body"] = body
             if import_status["code"] >= 400:
                 return import_status["code"], {
@@ -169,7 +195,7 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pool, "_reconnect_cloud_adb", lambda *a, **k: None)
 
     with TestClient(app_mod.app) as c:
-        yield c, pool, store, imported, import_status, export_payload
+        yield c, pool, store, imported, import_status, export_payload, import_gate
 
 
 def test_session_export_creates_workspace(client):
@@ -221,8 +247,8 @@ def test_session_import_pushes_to_worker(client):
     assert base64.b64decode(imported["body"]["files"][0]["content_b64"]) == b"hello-seat"
 
 
-def test_lease_workspace_id_imports(free_pool):
-    c, pool, store, imported, _status, _export = free_pool
+def test_lease_workspace_id_imports_async(free_pool):
+    c, pool, store, imported, _status, _export, _gate = free_pool
     wid = store.create(label="attach")["id"]
     store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
 
@@ -230,40 +256,77 @@ def test_lease_workspace_id_imports(free_pool):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["workspace_id"] == wid
+    assert body["workspace_status"] == "importing"
     assert body["seat_id"] == "desk1"
+    ready = _wait_workspace_status(c, body["session_id"], "ready")
+    assert ready["workspace_id"] == wid
     assert imported["body"]["replace"] is True
     assert base64.b64decode(imported["body"]["files"][0]["content_b64"]) == b"from-workspace"
     attached, auto = pool.get_workspace_attach(body["session_id"])
     assert attached == wid
     assert auto is False
+    assert pool.get_workspace_status(body["session_id"]) == "ready"
 
 
-def test_lease_workspace_import_413_recycles(free_pool):
-    c, pool, store, imported, import_status, _export = free_pool
+def test_lease_workspace_import_413_recycles_async(free_pool):
+    c, pool, store, imported, import_status, _export, _gate = free_pool
     wid = store.create(label="huge")["id"]
     store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
     import_status["code"] = 413
 
     r = c.post("/v1/sessions", json={"workspace_id": wid})
-    assert r.status_code == 413, r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["workspace_status"] == "importing"
+    sid = r.json()["session_id"]
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if pool.free_count_for("desktop") == 1:
+            break
+        time.sleep(0.02)
     assert pool.free_count_for("desktop") == 1
-    assert pool.claimable_free_count_for("desktop") == 1
-    # Seat must be free again (fail-closed recycle).
     seats = {s.seat_id: s for s in pool._slots}
     assert seats["desk1"].state == "free"
     assert seats["desk1"].attached_workspace_id is None
+    # Session gone after fail-closed recycle.
+    hb = c.post(f"/v1/sessions/{sid}/heartbeat", json={})
+    assert hb.status_code == 404
 
 
 def test_lease_workspace_id_phone_rejected(free_pool):
-    c, _pool, store, _imported, _status, _export = free_pool
+    c, _pool, store, _imported, _status, _export, _gate = free_pool
     wid = store.create(label="phone-no")["id"]
     r = c.post("/v1/sessions", json={"kind": "phone", "workspace_id": wid})
     assert r.status_code == 400, r.text
     assert r.json()["detail"]["code"] == "workspace_phone_unsupported"
 
 
+def test_lease_action_409_while_importing(free_pool):
+    c, pool, store, imported, _status, _export, import_gate = free_pool
+    gate = threading.Event()
+    import_gate["event"] = gate
+    wid = store.create(label="slow")["id"]
+    store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
+
+    r = c.post("/v1/sessions", json={"workspace_id": wid})
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    assert r.json()["workspace_status"] == "importing"
+
+    act = c.post(
+        f"/v1/sessions/{sid}/action",
+        json={"type": "click", "x": 1, "y": 1},
+    )
+    assert act.status_code == 409, act.text
+    assert act.json()["detail"]["code"] == "workspace_not_ready"
+
+    gate.set()
+    _wait_workspace_status(c, sid, "ready")
+    assert "body" in imported
+
+
 def test_lease_auto_export_on_delete_mirrors(free_pool):
-    c, pool, store, imported, _status, export_payload = free_pool
+    c, pool, store, imported, _status, export_payload, _gate = free_pool
     wid = store.create(label="auto")["id"]
     store.put_artifact(wid, "note.txt", b"old", content_type="text/plain")
     store.put_artifact(wid, "gone.md", b"prune-me", content_type="text/markdown")
@@ -275,6 +338,7 @@ def test_lease_auto_export_on_delete_mirrors(free_pool):
     assert r.status_code == 200, r.text
     sid = r.json()["session_id"]
     assert r.json()["workspace_id"] == wid
+    _wait_workspace_status(c, sid, "ready")
     attached, auto = pool.get_workspace_attach(sid)
     assert attached == wid and auto is True
 

@@ -81,7 +81,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 
 | Method | Path | Notes |
 |--------|------|--------|
-| `POST` | `/v1/sessions` | Lease a free worker (`kind`: `desktop` default, or `phone`). Phone without `seat_id` → cloud only; pass `seat_id` to pin physical (or any) seat. Optional `record: true` starts a journal. Desktop: optional `workspace_id` auto-imports on fresh claim (`workspace_auto_export` mirrors on park/recycle); phone + `workspace_id` → 400. |
+| `POST` | `/v1/sessions` | Lease a free worker (`kind`: `desktop` default, or `phone`). Phone without `seat_id` → cloud only; pass `seat_id` to pin physical (or any) seat. Optional `record: true` starts a journal. Desktop: optional `workspace_id` auto-imports **async** on fresh claim (`workspace_status` importing→ready; `workspace_auto_export` mirrors on park/recycle); phone + `workspace_id` → 400. |
 | `POST` | `/v1/sessions/{id}/heartbeat` | Extend lease TTL |
 | `POST` | `/v1/sessions/{id}/acquire` | Re-lease a **parked** desktop |
 | `DELETE` | `/v1/sessions/{id}` | Soft release → **park** (warm); `?recycle=true` wipes + frees |

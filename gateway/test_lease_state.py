@@ -128,11 +128,14 @@ def test_pool_persists_workspace_attach(tmp_path: Path):
     )
     info = pool.lease(kind="desktop", job_id="j-ws")
     assert info is not None
-    assert pool.set_workspace_attach(info.session_id, "ws-abc", auto_export=True)
+    assert pool.set_workspace_attach(
+        info.session_id, "ws-abc", auto_export=True, status="ready"
+    )
 
     loaded = store.load()
     assert loaded["desk1"].attached_workspace_id == "ws-abc"
     assert loaded["desk1"].workspace_auto_export is True
+    assert loaded["desk1"].workspace_status == "ready"
 
     pool.release(info.session_id)
     pool2 = SessionPool(
@@ -145,6 +148,7 @@ def test_pool_persists_workspace_attach(tmp_path: Path):
     attached, auto = pool2.get_workspace_attach(info.session_id)
     assert attached == "ws-abc"
     assert auto is True
+    assert pool2.get_workspace_status(info.session_id) == "ready"
 
 
 def test_pool_recycle_clears_state(tmp_path: Path):

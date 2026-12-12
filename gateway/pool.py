@@ -45,6 +45,7 @@ from workers.disabled import DisabledWorkerFactory
 logger = logging.getLogger("computer.gateway.pool")
 
 SlotState = Literal["free", "leased", "parked"]
+WorkspaceStatus = Literal["none", "importing", "ready", "failed"]
 
 
 class SeatPinError(Exception):
@@ -88,6 +89,7 @@ class WorkerSlot:
     tenant_id: str | None = None  # soft tenancy owner while leased/parked
     attached_workspace_id: str | None = None  # durable workspace auto-attached on lease
     workspace_auto_export: bool = False  # mirror into attached id on park/recycle
+    workspace_status: WorkspaceStatus = "none"  # async import progress
 
 
 @dataclass
@@ -104,6 +106,7 @@ class LeaseInfo:
     reattached: bool = False  # job_id / parked pin — skip workspace re-import
     workspace_id: str | None = None
     workspace_auto_export: bool = False
+    workspace_status: WorkspaceStatus = "none"
 
 
 @dataclass
@@ -319,6 +322,7 @@ class SessionPool:
             reattached=reattached,
             workspace_id=slot.attached_workspace_id,
             workspace_auto_export=bool(slot.workspace_auto_export),
+            workspace_status=slot.workspace_status or "none",
         )
 
     def set_workspace_attach(
@@ -327,6 +331,7 @@ class SessionPool:
         workspace_id: str | None,
         *,
         auto_export: bool = False,
+        status: WorkspaceStatus | None = None,
     ) -> bool:
         """Stash attached workspace + auto-export flag on leased/parked slot."""
         with self._lock:
@@ -335,6 +340,22 @@ class SessionPool:
                 return False
             slot.attached_workspace_id = workspace_id
             slot.workspace_auto_export = bool(auto_export) if workspace_id else False
+            if status is not None:
+                slot.workspace_status = status
+            elif not workspace_id:
+                slot.workspace_status = "none"
+            self._lease_state_dirty = True
+        self.persist_lease_state()
+        return True
+
+    def set_workspace_status(
+        self, session_id: str, status: WorkspaceStatus
+    ) -> bool:
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return False
+            slot.workspace_status = status
             self._lease_state_dirty = True
         self.persist_lease_state()
         return True
@@ -348,6 +369,27 @@ class SessionPool:
             if not slot or slot.state == "free":
                 return None, False
             return slot.attached_workspace_id, bool(slot.workspace_auto_export)
+
+    def get_workspace_status(self, session_id: str) -> WorkspaceStatus:
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return "none"
+            return slot.workspace_status or "none"
+
+    def sessions_needing_workspace_import(self) -> list[tuple[str, str]]:
+        """(session_id, workspace_id) pairs still importing (e.g. after restart)."""
+        with self._lock:
+            out: list[tuple[str, str]] = []
+            for slot in self._slots:
+                if (
+                    slot.state in ("leased", "parked")
+                    and slot.session_id
+                    and slot.attached_workspace_id
+                    and (slot.workspace_status or "none") == "importing"
+                ):
+                    out.append((slot.session_id, slot.attached_workspace_id))
+            return out
 
     def held_worker(self, session_id: str) -> WorkerSlot | None:
         """Leased or parked slot (for workspace auto-export before wipe)."""
@@ -442,6 +484,7 @@ class SessionPool:
         slot.tenant_id = None
         slot.attached_workspace_id = None
         slot.workspace_auto_export = False
+        slot.workspace_status = "none"
         # Drop live cloud session fields; inventory provider name stays.
         slot.provider_session_id = None
         slot.cloud_watch_url = None
@@ -938,6 +981,7 @@ class SessionPool:
                     recording=False,
                     workspace_id=slot.attached_workspace_id,
                     workspace_auto_export=bool(slot.workspace_auto_export),
+                    workspace_status=slot.workspace_status or "none",
                 )
         if info is not None:
             self.persist_lease_state()
