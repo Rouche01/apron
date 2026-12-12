@@ -17,7 +17,7 @@ class FakeWorkerFactory:
     def __init__(self) -> None:
         self.destroyed: list[str] = []
 
-    def spawn(self, kind, *, seat_id: str) -> SpawnedWorker:
+    def spawn(self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None) -> SpawnedWorker:
         return SpawnedWorker(
             seat_id=seat_id,
             kind=kind,
@@ -51,6 +51,8 @@ def test_store_round_trip(tmp_path: Path):
         tenant_id="t1",
         base_url="http://w1:8000",
         vnc_url="http://vnc/1",
+        attached_workspace_id="ws-1",
+        workspace_auto_export=True,
     )
     store.write_rows([row])
     loaded = store.load()
@@ -59,6 +61,8 @@ def test_store_round_trip(tmp_path: Path):
     assert loaded["desk1"].state == "leased"
     assert loaded["desk1"].agent_id == "agent"
     assert loaded["desk1"].expires_at is not None
+    assert loaded["desk1"].attached_workspace_id == "ws-1"
+    assert loaded["desk1"].workspace_auto_export is True
 
 
 def test_store_drops_corrupt_rows(tmp_path: Path):
@@ -112,6 +116,39 @@ def test_pool_persist_and_apply_reserved(tmp_path: Path):
     acq = pool2.acquire(sid)
     assert acq.info is not None
     assert acq.info.seat_id == "desk1"
+
+
+def test_pool_persists_workspace_attach(tmp_path: Path):
+    store = LeaseStateStore(tmp_path)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    info = pool.lease(kind="desktop", job_id="j-ws")
+    assert info is not None
+    assert pool.set_workspace_attach(
+        info.session_id, "ws-abc", auto_export=True, status="ready"
+    )
+
+    loaded = store.load()
+    assert loaded["desk1"].attached_workspace_id == "ws-abc"
+    assert loaded["desk1"].workspace_auto_export is True
+    assert loaded["desk1"].workspace_status == "ready"
+
+    pool.release(info.session_id)
+    pool2 = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    pool2.apply_lease_state()
+    attached, auto = pool2.get_workspace_attach(info.session_id)
+    assert attached == "ws-abc"
+    assert auto is True
+    assert pool2.get_workspace_status(info.session_id) == "ready"
 
 
 def test_pool_recycle_clears_state(tmp_path: Path):

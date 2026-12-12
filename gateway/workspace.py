@@ -397,6 +397,116 @@ class WorkspaceStore:
                 return None
             return raw, ctype
 
+    def delete_artifact(self, workspace_id: str, path: str) -> dict[str, Any]:
+        """Remove one artifact blob + manifest entry. Raises WorkspaceNotFound."""
+        rel = _validate_artifact_path(path)
+        with self._lock:
+            prefix = self._resolve_prefix(workspace_id)
+            if not prefix:
+                raise WorkspaceNotFound(workspace_id)
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                raise WorkspaceNotFound(workspace_id)
+
+            artifacts = list(meta.get("artifacts") or [])
+            remaining: list[dict[str, Any]] = []
+            found = False
+            for art in artifacts:
+                if not isinstance(art, dict):
+                    continue
+                if art.get("path") == rel:
+                    found = True
+                    continue
+                remaining.append(art)
+            if not found:
+                raise ValueError(f"artifact not found: {rel}")
+
+            self.blob.delete_key(self._artifact_key(prefix, rel))
+            remaining.sort(key=lambda a: str(a.get("path") or ""))
+            meta["artifacts"] = remaining
+            meta["artifact_count"] = len(remaining)
+            meta["bytes"] = sum(int(a.get("bytes") or 0) for a in remaining)
+            meta["updated_at"] = _iso(_utcnow())
+            self._write_meta_at(prefix, meta)
+            return dict(meta)
+
+    def mirror_artifacts(
+        self,
+        workspace_id: str,
+        files: list[tuple[str, bytes, str]],
+    ) -> dict[str, Any]:
+        """Replace workspace contents with exactly ``files`` (seat → durable mirror).
+
+        Upserts each (path, data, content_type), then deletes durable paths not
+        present in ``files``. Empty ``files`` clears all artifacts.
+        """
+        # Validate paths up front (outside lock for clearer errors).
+        normalized: list[tuple[str, bytes, str]] = []
+        seen: set[str] = set()
+        for path, data, content_type in files:
+            rel = _validate_artifact_path(path)
+            if rel in seen:
+                raise ValueError(f"duplicate artifact path in mirror: {rel!r}")
+            seen.add(rel)
+            if not isinstance(data, (bytes, bytearray)):
+                raise TypeError("artifact data must be bytes")
+            ctype = (content_type or "application/octet-stream").strip() or (
+                "application/octet-stream"
+            )
+            normalized.append((rel, bytes(data), ctype))
+
+        with self._lock:
+            prefix = self._resolve_prefix(workspace_id)
+            if not prefix:
+                raise WorkspaceNotFound(workspace_id)
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                raise WorkspaceNotFound(workspace_id)
+
+            old_by_path: dict[str, int] = {}
+            for art in meta.get("artifacts") or []:
+                if isinstance(art, dict) and isinstance(art.get("path"), str):
+                    old_by_path[str(art["path"])] = int(art.get("bytes") or 0)
+
+            new_total = sum(len(payload) for _, payload, _ in normalized)
+            if new_total > self.max_bytes:
+                raise WorkspaceQuotaExceeded(
+                    f"mirror {new_total} bytes > WORKSPACE_MAX_BYTES={self.max_bytes}",
+                    used=new_total,
+                    limit=self.max_bytes,
+                )
+            old_total = int(meta.get("bytes") or 0)
+            delta = new_total - old_total
+            if delta > 0:
+                self._check_tenant_quota(meta.get("tenant_id"), extra=delta)
+
+            keep = {rel for rel, _, _ in normalized}
+            for old_path in list(old_by_path):
+                if old_path not in keep:
+                    self.blob.delete_key(self._artifact_key(prefix, old_path))
+
+            new_artifacts: list[dict[str, Any]] = []
+            for rel, payload, ctype in normalized:
+                self.blob.put(
+                    self._artifact_key(prefix, rel),
+                    payload,
+                    content_type=ctype,
+                )
+                new_artifacts.append(
+                    {
+                        "path": rel,
+                        "bytes": len(payload),
+                        "content_type": ctype,
+                    }
+                )
+            new_artifacts.sort(key=lambda a: str(a.get("path") or ""))
+            meta["artifacts"] = new_artifacts
+            meta["artifact_count"] = len(new_artifacts)
+            meta["bytes"] = new_total
+            meta["updated_at"] = _iso(_utcnow())
+            self._write_meta_at(prefix, meta)
+            return dict(meta)
+
     def fork(
         self,
         workspace_id: str,

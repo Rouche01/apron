@@ -6,6 +6,10 @@ The **Compose gateway** talks to the cluster through `SEAT_BURST_BACKEND=k3s` (`
 
 Self-host production checklist (caps, auth, Watch, multi-tenant caveats): [`docs/self-host-burst-prod.md`](../../docs/self-host-burst-prod.md).
 
+### Desk size (`SEAT_WORK_MAX_BYTES`)
+
+Desktop burst Jobs set `SEAT_WORK_MAX_BYTES` from the template placeholder `{{SEAT_WORK_MAX_BYTES}}` (default **268435456** = 256 MiB). When a lease requests `seat_work_max_bytes` larger than every free warm desk, the gateway bursts with that value injected so the ephemeral seat can hold the backpack. Warm reserved seats keep their Compose env ceiling — request only **filters**, it does not raise a running container’s limit.
+
 ## Compose overlay (recommended local / OrbStack)
 
 ```bash

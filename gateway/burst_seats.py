@@ -89,15 +89,18 @@ def lease_burst(
     agent_id: str | None,
     job_id: str | None,
     ttl: int,
+    seat_work_max_bytes: int | None = None,
 ) -> Any | None:
     """Spawn an ephemeral seat when reserved inventory is exhausted.
 
     Phone burst: spawn ADB worker Pod, then CloudPhoneProvider.provision + bind
     (same as reserved cloud seats). Watch URL comes from the provider.
     Returns LeaseInfo or None.
+
+    seat_work_max_bytes: injected into desktop burst Job env (SEAT_WORK_MAX_BYTES).
     """
     # Late import avoids circular import with pool at module load.
-    from pool import WorkerSlot
+    from pool import DEFAULT_SEAT_WORK_MAX_BYTES, WorkerSlot
 
     max_n = host.burst_max_for(kind)
     if max_n <= 0:
@@ -106,6 +109,11 @@ def lease_burst(
     prefix = "phone-burst" if kind == "phone" else "desk-burst"
     seat_id = f"{prefix}-{uuid.uuid4().hex[:8]}"
     provider = phone_burst_provider() if kind == "phone" else None
+    inject_max = (
+        int(seat_work_max_bytes)
+        if kind == "desktop" and seat_work_max_bytes is not None and seat_work_max_bytes > 0
+        else (DEFAULT_SEAT_WORK_MAX_BYTES if kind == "desktop" else None)
+    )
 
     with host._lock:
         if host._burst_in_use_locked(kind) >= max_n:
@@ -113,7 +121,9 @@ def lease_burst(
         host._burst_inflight.add(seat_id)
 
     try:
-        spawned = host._factory.spawn(kind, seat_id=seat_id)
+        spawned = host._factory.spawn(
+            kind, seat_id=seat_id, seat_work_max_bytes=inject_max
+        )
     except WorkerFactoryError:
         with host._lock:
             host._burst_inflight.discard(seat_id)
@@ -141,15 +151,18 @@ def lease_burst(
             ephemeral=True,
             factory_handle=spawned.handle,
             provider=provider,
+            seat_work_capacity_bytes=inject_max,
+            seat_work_max_bytes=inject_max,
         )
         host._slots.append(slot)
         logger.info(
-            "burst leased seat=%s kind=%s handle=%s factory=%s provider=%s",
+            "burst leased seat=%s kind=%s handle=%s factory=%s provider=%s seat_work_max=%s",
             slot.seat_id,
             slot.kind,
             slot.factory_handle,
             host._factory.name,
             provider or "-",
+            inject_max if inject_max is not None else "-",
         )
         info = host._lease_info(slot)
 

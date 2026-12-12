@@ -99,6 +99,9 @@ class LeaseStateRow:
     cloud_unlock: str | None = None
     bound_serial: str | None = None
     warm_spawned: bool = False
+    attached_workspace_id: str | None = None
+    workspace_auto_export: bool = False
+    workspace_status: str = "none"
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -122,6 +125,9 @@ class LeaseStateRow:
             "cloud_unlock": self.cloud_unlock,
             "bound_serial": self.bound_serial,
             "warm_spawned": bool(self.warm_spawned),
+            "attached_workspace_id": self.attached_workspace_id,
+            "workspace_auto_export": bool(self.workspace_auto_export),
+            "workspace_status": self.workspace_status or "none",
         }
 
     @classmethod
@@ -165,6 +171,15 @@ class LeaseStateRow:
                 str(raw["bound_serial"]) if raw.get("bound_serial") is not None else None
             ),
             warm_spawned=bool(raw.get("warm_spawned")),
+            attached_workspace_id=(
+                str(raw["attached_workspace_id"])
+                if raw.get("attached_workspace_id") is not None
+                else None
+            ),
+            workspace_auto_export=bool(raw.get("workspace_auto_export")),
+            workspace_status=(
+                str(raw.get("workspace_status") or "none").strip() or "none"
+            ),
         )
 
 
@@ -268,6 +283,9 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         cloud_unlock=getattr(slot, "cloud_unlock", None),
         bound_serial=getattr(slot, "bound_serial", None),
         warm_spawned=bool(getattr(slot, "warm_spawned", False)),
+        attached_workspace_id=getattr(slot, "attached_workspace_id", None),
+        workspace_auto_export=bool(getattr(slot, "workspace_auto_export", False)),
+        workspace_status=str(getattr(slot, "workspace_status", None) or "none"),
     )
 
 
@@ -280,6 +298,12 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
     slot.expires_at = row.expires_at
     slot.parked_at = row.parked_at
     slot.tenant_id = row.tenant_id
+    slot.attached_workspace_id = row.attached_workspace_id
+    slot.workspace_auto_export = bool(row.workspace_auto_export)
+    status = (row.workspace_status or "none").strip() or "none"
+    if status not in ("none", "importing", "ready", "failed"):
+        status = "none"
+    slot.workspace_status = status
     if row.provider_session_id is not None:
         slot.provider_session_id = row.provider_session_id
     if row.cloud_watch_url is not None:

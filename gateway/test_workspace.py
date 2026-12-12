@@ -65,6 +65,53 @@ def test_replace_artifact_counts_delta(tmp_path: Path):
     assert got["bytes"] == 2
 
 
+def test_delete_artifact(tmp_path: Path):
+    store = _store(tmp_path)
+    wid = store.create()["id"]
+    store.put_artifact(wid, "keep.txt", b"k")
+    store.put_artifact(wid, "gone.txt", b"g")
+    meta = store.delete_artifact(wid, "gone.txt")
+    assert meta["artifact_count"] == 1
+    assert meta["bytes"] == 1
+    assert store.get_artifact(wid, "gone.txt") is None
+    assert store.get_artifact(wid, "keep.txt") is not None
+    with pytest.raises(ValueError, match="artifact not found"):
+        store.delete_artifact(wid, "gone.txt")
+
+
+def test_mirror_artifacts_prunes_absent_paths(tmp_path: Path):
+    store = _store(tmp_path, max_bytes=1000)
+    wid = store.create()["id"]
+    store.put_artifact(wid, "notes.txt", b"old")
+    store.put_artifact(wid, "draft.md", b"draft")
+    meta = store.mirror_artifacts(
+        wid,
+        [("notes.txt", b"new", "text/plain")],
+    )
+    assert meta["artifact_count"] == 1
+    assert meta["bytes"] == 3
+    assert {a["path"] for a in meta["artifacts"]} == {"notes.txt"}
+    assert store.get_artifact(wid, "notes.txt") == (b"new", "text/plain")
+    assert store.get_artifact(wid, "draft.md") is None
+
+
+def test_mirror_artifacts_empty_clears_workspace(tmp_path: Path):
+    store = _store(tmp_path)
+    wid = store.create()["id"]
+    store.put_artifact(wid, "a.txt", b"x")
+    meta = store.mirror_artifacts(wid, [])
+    assert meta["artifact_count"] == 0
+    assert meta["bytes"] == 0
+    assert store.get_artifact(wid, "a.txt") is None
+
+
+def test_mirror_artifacts_respects_cap(tmp_path: Path):
+    store = _store(tmp_path, max_bytes=5)
+    wid = store.create()["id"]
+    with pytest.raises(WorkspaceQuotaExceeded):
+        store.mirror_artifacts(wid, [("big.bin", b"x" * 6, "application/octet-stream")])
+
+
 def test_workspace_cap_fail_closed(tmp_path: Path):
     store = _store(tmp_path, max_bytes=10)
     wid = store.create()["id"]

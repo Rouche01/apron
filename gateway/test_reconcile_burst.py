@@ -19,7 +19,7 @@ class FakeWorkerFactory:
         self.live: list[LiveBurstWorker] = []
         self.list_error: Exception | None = None
 
-    def spawn(self, kind, *, seat_id: str) -> SpawnedWorker:
+    def spawn(self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None) -> SpawnedWorker:
         return SpawnedWorker(
             seat_id=seat_id,
             kind=kind,
