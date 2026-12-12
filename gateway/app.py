@@ -1266,6 +1266,8 @@ def session_workspace_export(
             meta = workspaces.create(tenant_id=tenant_id, label=body.label)
             wid = str(meta["id"])
 
+        # Mirror seat → durable: upsert present paths, prune durable-only paths.
+        mirror_files: list[tuple[str, bytes, str]] = []
         for item in files:
             if not isinstance(item, dict):
                 continue
@@ -1275,7 +1277,8 @@ def session_workspace_export(
                 continue
             raw = base64.b64decode(b64)
             ctype = str(item.get("content_type") or "application/octet-stream")
-            meta = workspaces.put_artifact(wid, path, raw, content_type=ctype)
+            mirror_files.append((path, raw, ctype))
+        meta = workspaces.mirror_artifacts(wid, mirror_files)
     except WorkspaceQuotaExceeded as e:
         raise HTTPException(
             status_code=413,

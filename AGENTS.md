@@ -100,7 +100,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/workspaces/{id}/artifacts/{path}` | Raw artifact bytes |
 | `POST` | `/v1/workspaces/{id}/fork` | Eager copy → new workspace id |
 | `DELETE` | `/v1/workspaces/{id}` | Delete workspace + blobs |
-| `POST` | `/v1/sessions/{id}/workspace/export` | Seat `SEAT_WORK_DIR` → workspace (create or existing `workspace_id`) |
+| `POST` | `/v1/sessions/{id}/workspace/export` | Seat `SEAT_WORK_DIR` → workspace; with `workspace_id` **mirrors** (prunes durable paths absent from seat) |
 | `POST` | `/v1/sessions/{id}/workspace/import` | Workspace → seat work dir (`replace` default true; respects `SEAT_WORK_MAX_BYTES`) |
 | `GET` | `/v1/seats` | Per-worker inventory (`kind` + state + `session_id`/`vnc_url`/`job_id`); phone seats add live `device_ready` / `device_state` / `device_serial` by default (`?device_status=0` to skip) + `physical_phones` summary |
 | `GET` | `/v1/seats/{id}/devices` | Phone: adb devices visible to the seat |

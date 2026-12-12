@@ -103,6 +103,25 @@ def test_session_export_creates_workspace(client):
     assert got[0] == b"hello-seat"
 
 
+def test_session_export_with_id_mirrors_prunes(client):
+    """Export into an existing workspace mirrors the seat (drops durable-only paths)."""
+    c, sid, _imported, store = client
+    wid = store.create(label="existing")["id"]
+    store.put_artifact(wid, "note.txt", b"stale", content_type="text/plain")
+    store.put_artifact(wid, "draft.md", b"keep-me-not", content_type="text/markdown")
+
+    r = c.post(
+        f"/v1/sessions/{sid}/workspace/export",
+        json={"workspace_id": wid},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["workspace"]["id"] == wid
+    assert body["workspace"]["artifact_count"] == 1
+    assert store.get_artifact(wid, "note.txt") == (b"hello-seat", "text/plain")
+    assert store.get_artifact(wid, "draft.md") is None
+
+
 def test_session_import_pushes_to_worker(client):
     c, sid, imported, store = client
     wid = store.create(label="pack")["id"]
