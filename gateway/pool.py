@@ -86,6 +86,8 @@ class WorkerSlot:
     factory_handle: str | None = None  # WorkerFactory.destroy id
     recording: bool = False  # opt-in journal capture (gateway RecordingStore)
     tenant_id: str | None = None  # soft tenancy owner while leased/parked
+    attached_workspace_id: str | None = None  # durable workspace auto-attached on lease
+    workspace_auto_export: bool = False  # mirror into attached id on park/recycle
 
 
 @dataclass
@@ -99,6 +101,9 @@ class LeaseInfo:
     agent_id: str | None = None
     job_id: str | None = None
     recording: bool = False
+    reattached: bool = False  # job_id / parked pin — skip workspace re-import
+    workspace_id: str | None = None
+    workspace_auto_export: bool = False
 
 
 @dataclass
@@ -299,7 +304,7 @@ class SessionPool:
     def _effective_vnc(self, slot: WorkerSlot) -> str:
         return self.effective_vnc(slot)
 
-    def _lease_info(self, slot: WorkerSlot) -> LeaseInfo:
+    def _lease_info(self, slot: WorkerSlot, *, reattached: bool = False) -> LeaseInfo:
         assert slot.session_id is not None and slot.expires_at is not None
         return LeaseInfo(
             session_id=slot.session_id,
@@ -311,7 +316,48 @@ class SessionPool:
             agent_id=slot.agent_id,
             job_id=slot.job_id,
             recording=bool(slot.recording),
+            reattached=reattached,
+            workspace_id=slot.attached_workspace_id,
+            workspace_auto_export=bool(slot.workspace_auto_export),
         )
+
+    def set_workspace_attach(
+        self,
+        session_id: str,
+        workspace_id: str | None,
+        *,
+        auto_export: bool = False,
+    ) -> bool:
+        """Stash attached workspace + auto-export flag on leased/parked slot."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return False
+            slot.attached_workspace_id = workspace_id
+            slot.workspace_auto_export = bool(auto_export) if workspace_id else False
+            self._lease_state_dirty = True
+        self.persist_lease_state()
+        return True
+
+    def get_workspace_attach(
+        self, session_id: str
+    ) -> tuple[str | None, bool]:
+        """Return (attached_workspace_id, workspace_auto_export) for held session."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return None, False
+            return slot.attached_workspace_id, bool(slot.workspace_auto_export)
+
+    def held_worker(self, session_id: str) -> WorkerSlot | None:
+        """Leased or parked slot (for workspace auto-export before wipe)."""
+        with self._lock:
+            self._park_expired_leases_locked(_utcnow())
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                slot = None
+        self._flush_lease_state_if_dirty()
+        return slot
 
     def set_recording(self, session_id: str, value: bool) -> bool:
         """Toggle journal capture for a leased or parked session. Returns False if missing."""
@@ -394,6 +440,8 @@ class SessionPool:
         slot.parked_at = None
         slot.recording = False
         slot.tenant_id = None
+        slot.attached_workspace_id = None
+        slot.workspace_auto_export = False
         # Drop live cloud session fields; inventory provider name stays.
         slot.provider_session_id = None
         slot.cloud_watch_url = None
@@ -675,7 +723,7 @@ class SessionPool:
                         slot.expires_at = now + timedelta(seconds=ttl)
                         if tenant_id is not None:
                             slot.tenant_id = tenant_id
-                        info = self._lease_info(slot)
+                        info = self._lease_info(slot, reattached=True)
                         if slot.provider:
                             cloud_reattach_seat = slot.seat_id
                         break
@@ -695,6 +743,7 @@ class SessionPool:
                     raise SeatPinError(f"seat {pin!r} is already leased", code="seat_busy")
                 if slot.state not in ("free", "parked"):
                     raise SeatPinError(f"seat {pin!r} is unavailable", code="seat_busy")
+                was_parked = slot.state == "parked"
                 if slot.state == "free":
                     slot.session_id = str(uuid.uuid4())
                     slot.agent_id = agent_id
@@ -709,7 +758,7 @@ class SessionPool:
                 slot.expires_at = now + timedelta(seconds=ttl)
                 if tenant_id is not None:
                     slot.tenant_id = tenant_id
-                info = self._lease_info(slot)
+                info = self._lease_info(slot, reattached=was_parked)
                 if slot.provider:
                     if slot.provider_session_id:
                         cloud_reattach_seat = slot.seat_id
@@ -887,6 +936,8 @@ class SessionPool:
                     agent_id=slot.agent_id,
                     job_id=slot.job_id,
                     recording=False,
+                    workspace_id=slot.attached_workspace_id,
+                    workspace_auto_export=bool(slot.workspace_auto_export),
                 )
         if info is not None:
             self.persist_lease_state()
@@ -1068,8 +1119,11 @@ class SessionPool:
         path: str,
         *,
         timeout: float | None = None,
+        allow_parked: bool = False,
     ) -> tuple[int, Any]:
-        slot = self.worker_for(session_id)
+        slot = (
+            self.held_worker(session_id) if allow_parked else self.worker_for(session_id)
+        )
         if not slot:
             return 404, {"detail": "session not found or expired"}
         with httpx.Client(timeout=timeout if timeout is not None else self._timeout) as client:
@@ -1087,8 +1141,11 @@ class SessionPool:
         body: dict | None = None,
         *,
         timeout: float | None = None,
+        allow_parked: bool = False,
     ) -> tuple[int, Any]:
-        slot = self.worker_for(session_id)
+        slot = (
+            self.held_worker(session_id) if allow_parked else self.worker_for(session_id)
+        )
         if not slot:
             return 404, {"detail": "session not found or expired"}
         with httpx.Client(timeout=timeout if timeout is not None else self._timeout) as client:

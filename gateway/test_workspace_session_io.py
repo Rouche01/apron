@@ -63,14 +63,14 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "seat_work": {"used_bytes": len(png), "max_bytes": 256, "ok": True},
     }
 
-    def fake_proxy_get(session_id: str, path: str, *, timeout=None):
+    def fake_proxy_get(session_id: str, path: str, *, timeout=None, allow_parked=False):
         if path == "/work/export":
             return 200, export_payload
         return 404, {"detail": "nope"}
 
     imported: dict = {}
 
-    def fake_proxy_post(session_id: str, path: str, body=None, *, timeout=None):
+    def fake_proxy_post(session_id: str, path: str, body=None, *, timeout=None, allow_parked=False):
         if path == "/work/import":
             imported["body"] = body
             return 200, {
@@ -86,6 +86,90 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     with TestClient(app_mod.app) as c:
         yield c, info.session_id, imported, store
+
+
+@pytest.fixture
+def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Pool with a free desktop (and optional phone) for lease-attach tests."""
+    store = WorkspaceStore(tmp_path / "ws", ttl_sec=3600, max_bytes=50_000)
+    monkeypatch.setattr(app_mod, "workspaces", store)
+    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+
+    pool = SessionPool(
+        [
+            WorkerSpec(
+                id="desk1",
+                kind="desktop",
+                url="http://worker-1:8000",
+                vnc_url="http://localhost:6081/vnc.html",
+            ),
+            WorkerSpec(
+                id="phone-cloud1",
+                kind="phone",
+                url="http://phone-cloud-1:8000",
+                vnc_url="http://watch.example/view",
+                provider="phone-harness",
+            ),
+        ],
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+    )
+    monkeypatch.setattr(app_mod, "pool", pool)
+
+    seat_bytes = b"from-workspace"
+    export_payload = {
+        "files": [
+            {
+                "path": "note.txt",
+                "bytes": len(seat_bytes),
+                "content_type": "text/plain",
+                "content_b64": base64.b64encode(seat_bytes).decode("ascii"),
+            }
+        ],
+        "file_count": 1,
+        "seat_work": {"used_bytes": len(seat_bytes), "max_bytes": 256, "ok": True},
+    }
+    imported: dict = {}
+    import_status = {"code": 200}
+
+    def fake_proxy_get(session_id: str, path: str, *, timeout=None, allow_parked=False):
+        if path == "/work/export":
+            return 200, export_payload
+        return 404, {"detail": "nope"}
+
+    def fake_proxy_post(session_id: str, path: str, body=None, *, timeout=None, allow_parked=False):
+        if path == "/work/import":
+            imported["body"] = body
+            if import_status["code"] >= 400:
+                return import_status["code"], {
+                    "error": "seat_work_quota_exceeded",
+                    "message": "too big",
+                }
+            return 200, {
+                "ok": True,
+                "written": len((body or {}).get("files") or []),
+                "bytes": len(seat_bytes),
+                "seat_work": {
+                    "used_bytes": len(seat_bytes),
+                    "max_bytes": 256,
+                    "ok": True,
+                },
+            }
+        return 404, {"detail": "nope"}
+
+    monkeypatch.setattr(pool, "proxy_get", fake_proxy_get)
+    monkeypatch.setattr(pool, "proxy_post", fake_proxy_post)
+    monkeypatch.setattr(pool, "reset_worker", lambda *a, **k: None)
+
+    # Cloud provision would hit network — stub claim path for phone tests.
+    def no_cloud(*a, **k):
+        raise RuntimeError("cloud provision should not run in this test")
+
+    monkeypatch.setattr(pool, "_provision_and_bind_cloud", no_cloud)
+    monkeypatch.setattr(pool, "_reconnect_cloud_adb", lambda *a, **k: None)
+
+    with TestClient(app_mod.app) as c:
+        yield c, pool, store, imported, import_status, export_payload
 
 
 def test_session_export_creates_workspace(client):
@@ -135,3 +219,70 @@ def test_session_import_pushes_to_worker(client):
     assert imported["body"]["replace"] is True
     assert imported["body"]["files"][0]["path"] == "note.txt"
     assert base64.b64decode(imported["body"]["files"][0]["content_b64"]) == b"hello-seat"
+
+
+def test_lease_workspace_id_imports(free_pool):
+    c, pool, store, imported, _status, _export = free_pool
+    wid = store.create(label="attach")["id"]
+    store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
+
+    r = c.post("/v1/sessions", json={"workspace_id": wid})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["workspace_id"] == wid
+    assert body["seat_id"] == "desk1"
+    assert imported["body"]["replace"] is True
+    assert base64.b64decode(imported["body"]["files"][0]["content_b64"]) == b"from-workspace"
+    attached, auto = pool.get_workspace_attach(body["session_id"])
+    assert attached == wid
+    assert auto is False
+
+
+def test_lease_workspace_import_413_recycles(free_pool):
+    c, pool, store, imported, import_status, _export = free_pool
+    wid = store.create(label="huge")["id"]
+    store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
+    import_status["code"] = 413
+
+    r = c.post("/v1/sessions", json={"workspace_id": wid})
+    assert r.status_code == 413, r.text
+    assert pool.free_count_for("desktop") == 1
+    assert pool.claimable_free_count_for("desktop") == 1
+    # Seat must be free again (fail-closed recycle).
+    seats = {s.seat_id: s for s in pool._slots}
+    assert seats["desk1"].state == "free"
+    assert seats["desk1"].attached_workspace_id is None
+
+
+def test_lease_workspace_id_phone_rejected(free_pool):
+    c, _pool, store, _imported, _status, _export = free_pool
+    wid = store.create(label="phone-no")["id"]
+    r = c.post("/v1/sessions", json={"kind": "phone", "workspace_id": wid})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]["code"] == "workspace_phone_unsupported"
+
+
+def test_lease_auto_export_on_delete_mirrors(free_pool):
+    c, pool, store, imported, _status, export_payload = free_pool
+    wid = store.create(label="auto")["id"]
+    store.put_artifact(wid, "note.txt", b"old", content_type="text/plain")
+    store.put_artifact(wid, "gone.md", b"prune-me", content_type="text/markdown")
+
+    r = c.post(
+        "/v1/sessions",
+        json={"workspace_id": wid, "workspace_auto_export": True},
+    )
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    assert r.json()["workspace_id"] == wid
+    attached, auto = pool.get_workspace_attach(sid)
+    assert attached == wid and auto is True
+
+    # Soft park → auto mirror from seat export payload (note.txt only).
+    pr = c.delete(f"/v1/sessions/{sid}")
+    assert pr.status_code == 200, pr.text
+    assert store.get_artifact(wid, "note.txt") == (b"from-workspace", "text/plain")
+    assert store.get_artifact(wid, "gone.md") is None
+    # Still parked with attach flags for later recycle.
+    attached2, auto2 = pool.get_workspace_attach(sid)
+    assert attached2 == wid and auto2 is True

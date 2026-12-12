@@ -72,6 +72,7 @@ DEFAULT_TTL = int(os.environ.get("SESSION_TTL_SEC", "600"))
 PARKED_TTL = int(os.environ.get("PARKED_TTL_SEC", "1800"))
 PUBLIC_BASE = os.environ.get("GATEWAY_PUBLIC_BASE", "http://localhost:9000").rstrip("/")
 API_TOKEN = os.environ.get("COMPUTER_API_TOKEN", "").strip()
+_WORK_IO_TIMEOUT = 120.0
 
 _WORKERS = load_workers()
 _registered = registered_names()
@@ -327,6 +328,20 @@ class LeaseRequest(BaseModel):
             "When omitted, uses RECORD_SESSIONS_DEFAULT."
         ),
     )
+    workspace_id: str | None = Field(
+        default=None,
+        description=(
+            "Desktop only: after a fresh free claim, import this durable workspace "
+            "into SEAT_WORK_DIR (replace=true). Reattach (job_id / parked pin) skips import."
+        ),
+    )
+    workspace_auto_export: bool = Field(
+        default=False,
+        description=(
+            "When true with workspace_id on a fresh attach, mirror-export into that "
+            "same id on soft park / recycle (never creates a new workspace)."
+        ),
+    )
 
 
 class LeaseResponse(BaseModel):
@@ -339,6 +354,7 @@ class LeaseResponse(BaseModel):
     agent_id: str | None = None
     job_id: str | None = None
     recording: bool = False
+    workspace_id: str | None = None
 
 
 class HeartbeatRequest(BaseModel):
@@ -392,7 +408,157 @@ def _lease_response(info) -> LeaseResponse:
         agent_id=info.agent_id,
         job_id=info.job_id,
         recording=bool(getattr(info, "recording", False)),
+        workspace_id=getattr(info, "workspace_id", None) or None,
     )
+
+
+def _abort_fresh_lease(session_id: str) -> None:
+    """Fail-closed: recycle a just-claimed seat after attach/import failure."""
+    try:
+        _finalize_recording(session_id)
+    except Exception:
+        pass
+    worker_url = pool.recycle(session_id)
+    if worker_url:
+        try:
+            pool.reset_worker(worker_url, hard=True)
+        except Exception as e:
+            logger.warning(
+                "reset after failed workspace attach session=%s: %s", session_id, e
+            )
+
+
+def _import_workspace_to_session(
+    session_id: str,
+    workspace_id: str,
+    *,
+    replace: bool = True,
+) -> dict[str, Any]:
+    """Push workspace artifacts into the leased seat work dir. Raises HTTPException."""
+    meta = workspaces.get(workspace_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="workspace not found")
+
+    files_out: list[dict[str, Any]] = []
+    for art in meta.get("artifacts") or []:
+        if not isinstance(art, dict):
+            continue
+        path = art.get("path")
+        if not isinstance(path, str):
+            continue
+        got = workspaces.get_artifact(workspace_id, path)
+        if got is None:
+            continue
+        raw, ctype = got
+        files_out.append(
+            {
+                "path": path,
+                "content_b64": base64.b64encode(raw).decode("ascii"),
+                "content_type": ctype,
+            }
+        )
+
+    status, data = pool.proxy_post(
+        session_id,
+        "/work/import",
+        {"files": files_out, "replace": replace},
+        timeout=_WORK_IO_TIMEOUT,
+    )
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=data)
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="worker import failed")
+    return data
+
+
+def _mirror_export_session_to_workspace(
+    session_id: str,
+    workspace_id: str,
+    *,
+    allow_parked: bool = False,
+) -> dict[str, Any]:
+    """Mirror seat work dir into an existing workspace. Raises HTTPException."""
+    status, data = pool.proxy_get(
+        session_id,
+        "/work/export",
+        timeout=_WORK_IO_TIMEOUT,
+        allow_parked=allow_parked,
+    )
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=data)
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="worker export failed")
+    files = data.get("files")
+    if not isinstance(files, list):
+        raise HTTPException(status_code=502, detail="worker export missing files")
+
+    meta = workspaces.get(workspace_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="workspace not found")
+
+    mirror_files: list[tuple[str, bytes, str]] = []
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        path = item.get("path")
+        b64 = item.get("content_b64")
+        if not isinstance(path, str) or not isinstance(b64, str):
+            continue
+        raw = base64.b64decode(b64)
+        ctype = str(item.get("content_type") or "application/octet-stream")
+        mirror_files.append((path, raw, ctype))
+    try:
+        meta = workspaces.mirror_artifacts(workspace_id, mirror_files)
+    except WorkspaceQuotaExceeded as e:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "error": "workspace_quota_exceeded",
+                "message": str(e),
+                "used_bytes": e.used,
+                "max_bytes": e.limit,
+            },
+        ) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except WorkspaceNotFound:
+        raise HTTPException(status_code=404, detail="workspace not found") from None
+
+    return {
+        "ok": True,
+        "workspace": meta,
+        "exported_files": len(files),
+        "seat_work": data.get("seat_work"),
+    }
+
+
+def _maybe_auto_export_workspace(session_id: str) -> None:
+    """Best-effort mirror into attached workspace before park/recycle."""
+    wid, auto = pool.get_workspace_attach(session_id)
+    if not auto or not wid:
+        return
+    try:
+        _mirror_export_session_to_workspace(
+            session_id, wid, allow_parked=True
+        )
+        logger.info(
+            "workspace auto-export session=%s workspace=%s", session_id, wid
+        )
+    except HTTPException as e:
+        logger.warning(
+            "workspace auto-export failed session=%s workspace=%s status=%s detail=%s",
+            session_id,
+            wid,
+            e.status_code,
+            e.detail,
+        )
+    except Exception as e:
+        logger.warning(
+            "workspace auto-export failed session=%s workspace=%s: %s",
+            session_id,
+            wid,
+            e,
+        )
 
 
 def _start_recording_for_lease(
@@ -782,9 +948,20 @@ def create_session(
     """Lease a free worker of the requested kind, or reattach a parked seat when job_id matches.
 
     Phone without seat_id uses cloud seats only; pass seat_id to pin a physical (or any) seat.
+    Optional workspace_id (desktop): import after a fresh free claim; fail-closed recycle on error.
     """
     job_id = body.job_id or x_job_id
     kind: SeatKind = body.kind
+    workspace_id = (body.workspace_id or "").strip() or None
+    if workspace_id and kind == "phone":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "error": "workspace_id is desktop-only",
+                "code": "workspace_phone_unsupported",
+            },
+        )
     allowed = ctx.allowed_seat_ids()
     tenant_id = None if ctx.is_ops else ctx.id
     ttl_sec = ctx.clamp_ttl_sec(body.ttl_sec)
@@ -874,8 +1051,33 @@ def create_session(
         info, record=body.record, tenant_id=tenant_id
     )
     info.recording = recording
+
+    # Fresh free claim + workspace_id → import; reattach keeps prior attach, no re-import.
+    if workspace_id and not info.reattached:
+        try:
+            _require_workspace_access(ctx, workspace_id)
+            _import_workspace_to_session(
+                info.session_id, workspace_id, replace=True
+            )
+        except HTTPException:
+            _abort_fresh_lease(info.session_id)
+            raise
+        pool.set_workspace_attach(
+            info.session_id,
+            workspace_id,
+            auto_export=bool(body.workspace_auto_export),
+        )
+        info.workspace_id = workspace_id
+        info.workspace_auto_export = bool(body.workspace_auto_export)
+    elif info.reattached:
+        # Echo whatever survived park (LeaseState); ignore request workspace_id.
+        attached, auto = pool.get_workspace_attach(info.session_id)
+        info.workspace_id = attached
+        info.workspace_auto_export = auto
+
     logger.info(
-        "leased session=%s kind=%s seat=%s agent=%s job=%s worker=%s recording=%s tenant=%s",
+        "leased session=%s kind=%s seat=%s agent=%s job=%s worker=%s recording=%s "
+        "workspace=%s auto_export=%s tenant=%s",
         info.session_id,
         info.kind,
         info.seat_id,
@@ -883,6 +1085,8 @@ def create_session(
         info.job_id,
         info.worker_base_url,
         recording,
+        info.workspace_id or "-",
+        info.workspace_auto_export,
         tenant_id or "-",
     )
     return _lease_response(info)
@@ -933,6 +1137,7 @@ def delete_session(
     _require_session_access(ctx, session_id)
     if recycle:
         return _recycle_session(session_id)
+    _maybe_auto_export_workspace(session_id)
     info = pool.release(session_id)
     if not info:
         raise HTTPException(status_code=404, detail="session not found or expired")
@@ -950,6 +1155,7 @@ def delete_session(
 
 
 def _recycle_session(session_id: str) -> dict:
+    _maybe_auto_export_workspace(session_id)
     _finalize_recording(session_id)
     worker_url = pool.recycle(session_id)
     if not worker_url:
@@ -1232,9 +1438,6 @@ class SessionWorkspaceImportBody(BaseModel):
     replace: bool = True  # wipe SEAT_WORK_DIR before write (no seed)
 
 
-_WORK_IO_TIMEOUT = 120.0
-
-
 @app.post("/v1/sessions/{session_id}/workspace/export", tags=["workspaces"])
 def session_workspace_export(
     session_id: str,
@@ -1243,6 +1446,11 @@ def session_workspace_export(
 ):
     """Copy SEAT_WORK_DIR from the leased worker into a workspace (create or existing)."""
     _require_session_access(ctx, session_id)
+    if body.workspace_id:
+        _require_workspace_access(ctx, body.workspace_id)
+        return _mirror_export_session_to_workspace(session_id, body.workspace_id)
+
+    # Create new workspace then mirror seat into it.
     status, data = pool.proxy_get(
         session_id, "/work/export", timeout=_WORK_IO_TIMEOUT
     )
@@ -1256,17 +1464,8 @@ def session_workspace_export(
 
     tenant_id = None if ctx.is_ops else (ctx.id or "anon")
     try:
-        if body.workspace_id:
-            _require_workspace_access(ctx, body.workspace_id)
-            wid = body.workspace_id
-            meta = workspaces.get(wid)
-            if not meta:
-                raise HTTPException(status_code=404, detail="workspace not found")
-        else:
-            meta = workspaces.create(tenant_id=tenant_id, label=body.label)
-            wid = str(meta["id"])
-
-        # Mirror seat → durable: upsert present paths, prune durable-only paths.
+        meta = workspaces.create(tenant_id=tenant_id, label=body.label)
+        wid = str(meta["id"])
         mirror_files: list[tuple[str, bytes, str]] = []
         for item in files:
             if not isinstance(item, dict):
@@ -1309,37 +1508,9 @@ def session_workspace_import(
     """Load a workspace into the leased seat work dir (respects SEAT_WORK_MAX_BYTES)."""
     _require_session_access(ctx, session_id)
     _require_workspace_access(ctx, body.workspace_id)
-    meta = workspaces.get(body.workspace_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail="workspace not found")
-
-    files_out: list[dict[str, Any]] = []
-    for art in meta.get("artifacts") or []:
-        if not isinstance(art, dict):
-            continue
-        path = art.get("path")
-        if not isinstance(path, str):
-            continue
-        got = workspaces.get_artifact(body.workspace_id, path)
-        if got is None:
-            continue
-        raw, ctype = got
-        files_out.append(
-            {
-                "path": path,
-                "content_b64": base64.b64encode(raw).decode("ascii"),
-                "content_type": ctype,
-            }
-        )
-
-    status, data = pool.proxy_post(
-        session_id,
-        "/work/import",
-        {"files": files_out, "replace": body.replace},
-        timeout=_WORK_IO_TIMEOUT,
+    data = _import_workspace_to_session(
+        session_id, body.workspace_id, replace=body.replace
     )
-    if status >= 400:
-        raise HTTPException(status_code=status, detail=data)
     return {
         "ok": True,
         "workspace_id": body.workspace_id,
