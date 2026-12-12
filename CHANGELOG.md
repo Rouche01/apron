@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [v0.4.0] — k3s burst + LeaseState restart survival
+
+- Compose gateway burst overlay (`SEAT_BURST_BACKEND=k3s`, kubeconfig + Job templates); fill warm desks → `desk-burst-*`; recycle tears down Job/Svc ([deploy/k3s/README.md](deploy/k3s/README.md))
+- Burst Watch B1: host-per-seat Ingress → noVNC `:6080` only; `GATEWAY_BURST_VNC_BASE` host template; control `:8000` unpublished
+- LeaseState snapshot (`POOL_STATE_DIR` / `gateway_pool_state`): persist leased+parked `session_id` for reserved + burst; boot reconcile adopts Ready ∩ state, destroys orphans / over-cap
+- Docs: restart pass bar + self-host burst checklist; CI unit tests for lease state + reconcile
+
 ## [v0.3.0] — Workspaces + SEAT_WORK_MAX_BYTES
 
 - Desktop worker: `SEAT_WORK_MAX_BYTES` (default 256 MiB) — fail-closed hot seat disk ceiling on utility `run` / seed; `/health` exposes `seat_work` usage
