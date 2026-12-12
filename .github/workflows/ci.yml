@@ -32,6 +32,7 @@ jobs:
           RECORDING_DIR: ${{ runner.temp }}/recordings
         run: |
           python -m pytest \
+            test_lease_state.py \
             test_pool_burst.py \
             test_pool_phone_lease.py \
             test_pool_register.py \
