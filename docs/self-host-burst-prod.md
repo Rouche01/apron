@@ -26,6 +26,8 @@ How to turn burst on and run the local pass bar: [deploy/k3s/README.md](../deplo
 - [ ] **Worker control stays private** — never publish warm or burst `:8000` / phone `:8003` on the public face ([hosted-security.md](hosted-security.md))
 - [ ] **Auth on** — `COMPUTER_API_TOKEN` (or tenants) required; empty token is dev-only
 - [ ] **Pass bar on that host** — fill warm desks → `desk-burst-*` → screenshot/action → recycle → Job/Svc/**Ingress** gone ([deploy/k3s/README.md](../deploy/k3s/README.md))
+- [ ] **LeaseState volume** — `gateway_pool_state` / `POOL_STATE_DIR=/data/pool-state` persists across gateway recreate; reserved + burst `session_id` survive boot reconcile ([deploy/k3s/README.md](../deploy/k3s/README.md) Gateway restart)
+- [ ] **Restart dogfood** — lease warm + burst → `docker compose up -d --force-recreate gateway` → same ids in `/v1/seats`; acquire if parked before screenshot; recycle burst → Job gone
 - [ ] **Teardown path known** — recycle / parked-idle destroys Jobs (+ Svc + Ingress); ops can `kubectl -n computer-burst delete` leftovers
 
 ## HITL and ops
