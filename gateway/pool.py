@@ -31,6 +31,12 @@ import burst_seats
 import cloud_phone_seats
 import physical_phone_seats
 from inventory import SeatKind, WorkerSpec
+from lease_state import (
+    LeaseStateRow,
+    LeaseStateStore,
+    apply_row_to_slot,
+    row_from_slot,
+)
 from parseutil import env_nonneg_int
 from physical_phone_seats import vnc_url_with_udid
 from workers.base import WorkerFactory
@@ -113,6 +119,7 @@ class SessionPool:
         desktop_burst_max: int | None = None,
         phone_burst_max: int | None = None,
         phone_warm_spawn_max: int | None = None,
+        lease_state_store: LeaseStateStore | None = None,
     ) -> None:
         if not workers:
             raise ValueError("at least one worker is required")
@@ -135,12 +142,16 @@ class SessionPool:
             if phone_warm_spawn_max is not None
             else env_nonneg_int("PHONE_WARM_SPAWN_MAX", 0)
         )
+        self._lease_state = lease_state_store
         self._lock = threading.Lock()
         self._slots: list[WorkerSlot] = []
         self._pending_recording_finalize: list[str] = []
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
+        # Ephemeral rows loaded from disk awaiting k3s reconcile (not in _slots yet).
+        self._deferred_burst_rows: dict[str, LeaseStateRow] = {}
+        self._lease_state_dirty = False
         for i, w in enumerate(workers):
             if isinstance(w, WorkerSpec):
                 self._slots.append(
@@ -164,6 +175,109 @@ class SessionPool:
                         seat_id=f"desk{i + 1}",
                     )
                 )
+
+    @property
+    def lease_state_store(self) -> LeaseStateStore | None:
+        return self._lease_state
+
+    def deferred_burst_rows(self) -> dict[str, LeaseStateRow]:
+        """Burst LeaseState rows not yet adopted into _slots (for reconcile)."""
+        with self._lock:
+            return dict(self._deferred_burst_rows)
+
+    def take_deferred_burst_row(self, seat_id: str) -> LeaseStateRow | None:
+        with self._lock:
+            return self._deferred_burst_rows.pop(seat_id, None)
+
+    def drop_deferred_burst_row(self, seat_id: str) -> None:
+        with self._lock:
+            self._deferred_burst_rows.pop(seat_id, None)
+        self.persist_lease_state()
+
+    def _snapshot_rows_locked(self) -> dict[str, LeaseStateRow]:
+        rows: dict[str, LeaseStateRow] = {}
+        live_ids = {s.seat_id for s in self._slots}
+        for slot in self._slots:
+            row = row_from_slot(slot)
+            if row:
+                rows[row.seat_id] = row
+        for seat_id, row in self._deferred_burst_rows.items():
+            if seat_id not in live_ids and seat_id not in rows:
+                rows[seat_id] = row
+        return rows
+
+    def persist_lease_state(self) -> None:
+        """Rewrite LeaseState snapshot from live slots + deferred burst rows."""
+        if not self._lease_state:
+            self._lease_state_dirty = False
+            return
+        with self._lock:
+            # Drop deferred entries once the seat exists in memory.
+            for seat_id in list(self._deferred_burst_rows):
+                if self._find_seat_locked(seat_id):
+                    self._deferred_burst_rows.pop(seat_id, None)
+            rows = self._snapshot_rows_locked()
+            self._lease_state_dirty = False
+        try:
+            self._lease_state.write_rows(rows)
+        except OSError as e:
+            logger.warning("lease state write failed: %s", e)
+
+    def _flush_lease_state_if_dirty(self) -> None:
+        if self._lease_state_dirty:
+            self.persist_lease_state()
+
+    def apply_lease_state(self) -> dict[str, int]:
+        """Load snapshot: restore inventory seats; defer ephemeral for reconcile.
+
+        Does not talk to k3s. Returns counts applied / deferred_burst / dropped.
+        """
+        applied = 0
+        deferred = 0
+        dropped = 0
+        if not self._lease_state:
+            return {"applied": 0, "deferred_burst": 0, "dropped": 0}
+        loaded = self._lease_state.load()
+        with self._lock:
+            self._deferred_burst_rows.clear()
+            for seat_id, row in loaded.items():
+                if row.ephemeral:
+                    self._deferred_burst_rows[seat_id] = row
+                    deferred += 1
+                    continue
+                slot = self._find_seat_locked(seat_id)
+                if not slot:
+                    dropped += 1
+                    continue
+                if slot.kind != row.kind:
+                    logger.warning(
+                        "lease state kind mismatch seat=%s slot=%s row=%s; drop",
+                        seat_id,
+                        slot.kind,
+                        row.kind,
+                    )
+                    dropped += 1
+                    continue
+                apply_row_to_slot(slot, row)
+                applied += 1
+            # TTL pass so expired leases become parked before first request.
+            self._park_expired_leases_locked(_utcnow())
+        self.persist_lease_state()
+        logger.info(
+            "lease state applied applied=%s deferred_burst=%s dropped=%s",
+            applied,
+            deferred,
+            dropped,
+        )
+        return {
+            "applied": applied,
+            "deferred_burst": deferred,
+            "dropped": dropped,
+        }
+
+    def reconcile_pool(self) -> dict[str, int]:
+        """Adopt Ready burst ∩ LeaseState; destroy orphans / over-cap (k3s list_live)."""
+        return burst_seats.reconcile_burst(self)
 
     @property
     def worker_count(self) -> int:
@@ -231,7 +345,9 @@ class SessionPool:
     def free_count_for(self, kind: SeatKind) -> int:
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
-            return sum(1 for s in self._slots if s.state == "free" and s.kind == kind)
+            n = sum(1 for s in self._slots if s.state == "free" and s.kind == kind)
+        self._flush_lease_state_if_dirty()
+        return n
 
     def claimable_free_count_for(self, kind: SeatKind) -> int:
         """Free seats the default lease path will actually claim.
@@ -247,7 +363,8 @@ class SessionPool:
                 if kind == "phone" and not s.provider:
                     continue
                 n += 1
-            return n
+        self._flush_lease_state_if_dirty()
+        return n
 
     def burst_max_for(self, kind: SeatKind) -> int:
         if kind == "phone":
@@ -350,7 +467,9 @@ class SessionPool:
         slot.parked_at = now
         # session_id / agent_id / job_id / cloud session retained for reattach
 
-    def _park_expired_leases_locked(self, now: datetime) -> None:
+    def _park_expired_leases_locked(self, now: datetime) -> bool:
+        """Park lease-TTL expiry. Returns True if any slot changed."""
+        changed = False
         for slot in self._slots:
             if (
                 slot.state == "leased"
@@ -358,6 +477,10 @@ class SessionPool:
                 and slot.expires_at <= now
             ):
                 self._park_locked(slot, now)
+                changed = True
+        if changed:
+            self._lease_state_dirty = True
+        return changed
 
     def _sweep_parked_idle_locked(
         self, now: datetime
@@ -397,26 +520,35 @@ class SessionPool:
             now = _utcnow()
             self._park_expired_leases_locked(now)
             urls, teardowns, destroy_handles = self._sweep_parked_idle_locked(now)
+            if urls or teardowns or destroy_handles:
+                self._lease_state_dirty = True
         for td in teardowns:
             self._teardown_cloud(td)
         for handle in destroy_handles:
             self._destroy_factory_handle(handle)
+        self.persist_lease_state()
         return urls
 
     def free_count(self) -> int:
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
-            return sum(1 for s in self._slots if s.state == "free")
+            n = sum(1 for s in self._slots if s.state == "free")
+        self._flush_lease_state_if_dirty()
+        return n
 
     def leased_count(self) -> int:
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
-            return sum(1 for s in self._slots if s.state == "leased")
+            n = sum(1 for s in self._slots if s.state == "leased")
+        self._flush_lease_state_if_dirty()
+        return n
 
     def parked_count(self) -> int:
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
-            return sum(1 for s in self._slots if s.state == "parked")
+            n = sum(1 for s in self._slots if s.state == "parked")
+        self._flush_lease_state_if_dirty()
+        return n
 
     def list_seats(self) -> list[dict[str, Any]]:
         """Per-worker inventory for ops / Desk (state, session, vnc, kind)."""
@@ -445,7 +577,8 @@ class SessionPool:
                         seat["provider"] = slot.provider
                         seat["provider_session_id"] = slot.provider_session_id
                 seats.append(seat)
-            return seats
+        self._flush_lease_state_if_dirty()
+        return seats
 
     # --- Collaborator delegates (I/O lives in *_seats modules) ---
 
@@ -482,9 +615,11 @@ class SessionPool:
                 self._slots.remove(slot)
             else:
                 self._clear_to_free_locked(slot)
+            self._lease_state_dirty = True
         if teardown:
             self._teardown_cloud(teardown)
         self._destroy_factory_handle(destroy_handle)
+        self.persist_lease_state()
 
     def lease(
         self,
@@ -607,9 +742,11 @@ class SessionPool:
         if info is None:
             # Exact pin never falls through to burst.
             if pin:
+                self._flush_lease_state_if_dirty()
                 return None
             # Soft tenancy: do not burst outside the customer allowlist.
             if allowed_seat_ids is not None:
+                self._flush_lease_state_if_dirty()
                 return None
             return self._lease_burst(
                 kind=kind,
@@ -623,7 +760,8 @@ class SessionPool:
             with self._lock:
                 slot = self._find_seat_locked(cloud_reattach_seat)
                 if slot and slot.state == "leased":
-                    return self._lease_info(slot)
+                    info = self._lease_info(slot)
+            self.persist_lease_state()
             return info
 
         if cloud_provision_seat:
@@ -635,9 +773,13 @@ class SessionPool:
             with self._lock:
                 slot = self._find_seat_locked(cloud_provision_seat)
                 if not slot or slot.state != "leased":
+                    self.persist_lease_state()
                     return None
-                return self._lease_info(slot)
+                info = self._lease_info(slot)
+            self.persist_lease_state()
+            return info
 
+        self.persist_lease_state()
         return info
 
     def _phone_burst_provider(self) -> str:
@@ -656,9 +798,11 @@ class SessionPool:
         Phone burst: spawn ADB worker Pod, then CloudPhoneProvider.provision + bind
         (same as reserved cloud seats). Watch URL comes from the provider.
         """
-        return burst_seats.lease_burst(
+        info = burst_seats.lease_burst(
             self, kind=kind, agent_id=agent_id, job_id=job_id, ttl=ttl
         )
+        self.persist_lease_state()
+        return info
 
     def acquire(
         self,
@@ -671,30 +815,38 @@ class SessionPool:
         ttl = _clamp_ttl(ttl_sec if ttl_sec is not None else self._default_ttl)
         now = _utcnow()
         cloud_seat: str | None = None
+        err: Literal["not_found", "already_leased"] | None = None
+        info: LeaseInfo | None = None
         with self._lock:
             self._park_expired_leases_locked(now)
             slot = self._find_locked(session_id)
             if not slot:
-                return AcquireResult(error="not_found")
-            if slot.state == "leased":
-                return AcquireResult(error="already_leased")
-            if slot.state != "parked":
-                return AcquireResult(error="not_found")
-            slot.state = "leased"
-            slot.parked_at = None
-            if agent_id is not None:
-                slot.agent_id = agent_id
-            slot.expires_at = now + timedelta(seconds=ttl)
-            if slot.provider:
-                cloud_seat = slot.seat_id
-            info = self._lease_info(slot)
+                err = "not_found"
+            elif slot.state == "leased":
+                err = "already_leased"
+            elif slot.state != "parked":
+                err = "not_found"
+            else:
+                slot.state = "leased"
+                slot.parked_at = None
+                if agent_id is not None:
+                    slot.agent_id = agent_id
+                slot.expires_at = now + timedelta(seconds=ttl)
+                if slot.provider:
+                    cloud_seat = slot.seat_id
+                info = self._lease_info(slot)
+
+        if err is not None:
+            self._flush_lease_state_if_dirty()
+            return AcquireResult(error=err)
 
         if cloud_seat:
             self._reconnect_cloud_adb(cloud_seat)
             with self._lock:
                 slot = self._find_locked(session_id)
                 if slot and slot.state == "leased":
-                    return AcquireResult(info=self._lease_info(slot))
+                    info = self._lease_info(slot)
+        self.persist_lease_state()
         return AcquireResult(info=info)
 
     def heartbeat(self, session_id: str, ttl_sec: int | None = None) -> LeaseInfo | None:
@@ -704,9 +856,15 @@ class SessionPool:
             self._park_expired_leases_locked(now)
             slot = self._find_locked(session_id)
             if not slot or slot.state != "leased":
-                return None
-            slot.expires_at = now + timedelta(seconds=ttl)
-            return self._lease_info(slot)
+                info = None
+            else:
+                slot.expires_at = now + timedelta(seconds=ttl)
+                info = self._lease_info(slot)
+        if info is not None:
+            self.persist_lease_state()
+        else:
+            self._flush_lease_state_if_dirty()
+        return info
 
     def release(self, session_id: str) -> LeaseInfo | None:
         """Soft release: leased → parked. Keeps cloud provider session (billing continues)."""
@@ -715,20 +873,26 @@ class SessionPool:
             self._park_expired_leases_locked(now)
             slot = self._find_locked(session_id)
             if not slot or slot.state != "leased":
-                return None
-            self._park_locked(slot, now)
-            # Synthetic expires_at for response shape (parked has no lease TTL).
-            return LeaseInfo(
-                session_id=session_id,
-                worker_base_url=slot.base_url,
-                vnc_url=self._effective_vnc(slot),
-                expires_at=now,
-                kind=slot.kind,
-                seat_id=slot.seat_id,
-                agent_id=slot.agent_id,
-                job_id=slot.job_id,
-                recording=False,
-            )
+                info = None
+            else:
+                self._park_locked(slot, now)
+                # Synthetic expires_at for response shape (parked has no lease TTL).
+                info = LeaseInfo(
+                    session_id=session_id,
+                    worker_base_url=slot.base_url,
+                    vnc_url=self._effective_vnc(slot),
+                    expires_at=now,
+                    kind=slot.kind,
+                    seat_id=slot.seat_id,
+                    agent_id=slot.agent_id,
+                    job_id=slot.job_id,
+                    recording=False,
+                )
+        if info is not None:
+            self.persist_lease_state()
+        else:
+            self._flush_lease_state_if_dirty()
+        return info
 
     def recycle(self, session_id: str) -> str | None:
         """leased|parked → free; teardown cloud / burst; return worker URL to reset.
@@ -737,21 +901,28 @@ class SessionPool:
         """
         teardown: dict[str, str] | None = None
         destroy_handle: str | None = None
+        url: str | None = None
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
             slot = self._find_locked(session_id)
             if not slot or slot.state == "free":
-                return None
-            url = slot.base_url
-            teardown = self._cloud_teardown_payload_locked(slot)
-            if slot.ephemeral:
-                destroy_handle = slot.factory_handle
-                self._slots.remove(slot)
+                pass
             else:
-                self._clear_to_free_locked(slot)
+                url = slot.base_url
+                teardown = self._cloud_teardown_payload_locked(slot)
+                if slot.ephemeral:
+                    destroy_handle = slot.factory_handle
+                    self._slots.remove(slot)
+                else:
+                    self._clear_to_free_locked(slot)
+                self._lease_state_dirty = True
+        if url is None:
+            self._flush_lease_state_if_dirty()
+            return None
         if teardown:
             self._teardown_cloud(teardown)
         self._destroy_factory_handle(destroy_handle)
+        self.persist_lease_state()
         return url
 
     def worker_for(self, session_id: str) -> WorkerSlot | None:
@@ -760,8 +931,9 @@ class SessionPool:
             self._park_expired_leases_locked(_utcnow())
             slot = self._find_locked(session_id)
             if not slot or slot.state != "leased":
-                return None
-            return slot
+                slot = None
+        self._flush_lease_state_if_dirty()
+        return slot
 
     def _find_locked(self, session_id: str) -> WorkerSlot | None:
         for slot in self._slots:
@@ -778,7 +950,9 @@ class SessionPool:
     def get_seat(self, seat_id: str) -> WorkerSlot | None:
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
-            return self._find_seat_locked(seat_id)
+            slot = self._find_seat_locked(seat_id)
+        self._flush_lease_state_if_dirty()
+        return slot
 
     def set_seat_bound_serial(self, seat_id: str, serial: str | None) -> str | None:
         """Remember phone bind for lease/seat vnc_url (?udid=)."""
@@ -788,7 +962,11 @@ class SessionPool:
                 return None
             slot.bound_serial = str(serial).strip() if serial else None
             slot.vnc_url = self.effective_vnc(slot)
-            return slot.vnc_url
+            vnc = slot.vnc_url
+            if slot.state in ("leased", "parked"):
+                self._lease_state_dirty = True
+        self._flush_lease_state_if_dirty()
+        return vnc
 
     def seat_proxy_get(self, seat_id: str, path: str) -> tuple[int, Any]:
         slot = self.get_seat(seat_id)

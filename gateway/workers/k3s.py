@@ -10,15 +10,17 @@ Pool calls spawn when reserved seats of a kind are full and BURST_MAX > 0.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
 from inventory import SeatKind
-from workers.base import SpawnedWorker, WorkerFactoryError
+from workers.base import LiveBurstWorker, SpawnedWorker, WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.workers.k3s")
 
@@ -89,6 +91,13 @@ class K3sWorkerFactory:
         )
         self._kubectl = kubectl or os.environ.get("KUBECTL", "kubectl")
         self._ready_timeout = ready_timeout_sec
+        try:
+            self._list_timeout = max(
+                5.0,
+                float(os.environ.get("SEAT_BURST_LIST_TIMEOUT_SEC", "30")),
+            )
+        except ValueError:
+            self._list_timeout = 30.0
         # Control URL after spawn. Placeholders: {service} {namespace} {job}
         # Default cluster DNS. OrbStack Compose: often works as-is once kube API
         # is reachable; override e.g. http://{service}.{namespace}.svc:8000 if needed.
@@ -128,7 +137,13 @@ class K3sWorkerFactory:
         origin = self._expand_vnc_base(seat_id=seat_id, job_name=job_name)
         return f"{origin}/vnc.html?autoconnect=1&resize=scale"
 
-    def _run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self,
+        args: list[str],
+        *,
+        check: bool = True,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         cmd = [self._kubectl, *args]
         env = os.environ.copy()
         if self._kubeconfig:
@@ -139,7 +154,7 @@ class K3sWorkerFactory:
                 check=check,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=timeout if timeout is not None else 120,
                 env=env,
             )
         except FileNotFoundError as e:
@@ -149,6 +164,135 @@ class K3sWorkerFactory:
             ) from e
         except subprocess.TimeoutExpired as e:
             raise WorkerFactoryError("kubectl timed out", code="kubectl_timeout") from e
+
+    @staticmethod
+    def _parse_k8s_time(raw: str | None) -> datetime | None:
+        if not raw:
+            return None
+        text = str(raw).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    def _pod_ready_for_seat(self, seat_id: str) -> bool:
+        r = self._run(
+            [
+                "get",
+                "pods",
+                "-n",
+                self._namespace,
+                "-l",
+                f"computer.burst/seat={seat_id}",
+                "-o",
+                "json",
+            ],
+            check=False,
+            timeout=self._list_timeout,
+        )
+        if r.returncode != 0:
+            return False
+        try:
+            data = json.loads(r.stdout or "{}")
+        except json.JSONDecodeError:
+            return False
+        for pod in data.get("items") or []:
+            status = pod.get("status") or {}
+            for cond in status.get("conditions") or []:
+                if (
+                    cond.get("type") == "Ready"
+                    and str(cond.get("status", "")).lower() == "true"
+                ):
+                    return True
+        return False
+
+    def _job_is_ready(self, job: dict) -> bool:
+        """Ready = Job still active and at least one Pod Ready."""
+        status = job.get("status") or {}
+        if int(status.get("succeeded") or 0) > 0:
+            return False
+        if int(status.get("failed") or 0) > 0:
+            return False
+        if int(status.get("active") or 0) < 1:
+            return False
+        labels = (job.get("metadata") or {}).get("labels") or {}
+        seat_id = str(labels.get("computer.burst/seat") or "").strip()
+        if not seat_id:
+            return False
+        return self._pod_ready_for_seat(seat_id)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        """List Jobs labeled computer.burst/seat in the burst namespace."""
+        if shutil.which(self._kubectl) is None and self._kubectl == "kubectl":
+            raise WorkerFactoryError(
+                "kubectl not found — install k3s/kubectl or set KUBECTL",
+                code="kubectl_missing",
+            )
+        r = self._run(
+            [
+                "get",
+                "jobs",
+                "-n",
+                self._namespace,
+                "-l",
+                "computer.burst/seat",
+                "-o",
+                "json",
+            ],
+            check=False,
+            timeout=self._list_timeout,
+        )
+        if r.returncode != 0:
+            raise WorkerFactoryError(
+                f"kubectl get jobs failed: {(r.stderr or r.stdout).strip()}",
+                code="list_failed",
+            )
+        try:
+            data = json.loads(r.stdout or "{}")
+        except json.JSONDecodeError as e:
+            raise WorkerFactoryError(
+                f"kubectl get jobs returned invalid JSON: {e}",
+                code="list_failed",
+            ) from e
+
+        out: list[LiveBurstWorker] = []
+        for job in data.get("items") or []:
+            meta = job.get("metadata") or {}
+            labels = meta.get("labels") or {}
+            seat_id = str(labels.get("computer.burst/seat") or "").strip()
+            kind_raw = str(labels.get("computer.burst/kind") or "desktop").strip()
+            handle = str(meta.get("name") or "").strip()
+            if not seat_id or not handle:
+                continue
+            kind: SeatKind = "phone" if kind_raw == "phone" else "desktop"
+            ready = self._job_is_ready(job)
+            if kind == "phone":
+                vnc_url = "https://placeholder.invalid/watch"
+            else:
+                vnc_url = self._desktop_vnc_url(seat_id=seat_id, job_name=handle)
+            out.append(
+                LiveBurstWorker(
+                    seat_id=seat_id,
+                    kind=kind,
+                    handle=handle,
+                    control_url=self._control_url(handle),
+                    vnc_url=vnc_url,
+                    ready=ready,
+                    created_at=self._parse_k8s_time(meta.get("creationTimestamp")),
+                )
+            )
+        logger.info(
+            "k3s list_live namespace=%s jobs=%s ready=%s",
+            self._namespace,
+            len(out),
+            sum(1 for w in out if w.ready),
+        )
+        return out
 
     def _sanitize_job_name(self, seat_id: str, *, kind: SeatKind) -> str:
         job_name = seat_id.replace("_", "-").lower()

@@ -45,6 +45,7 @@ from billing import (
     suspend_tenant,
 )
 from inventory import SeatKind, load_workers
+from lease_state import LeaseStateStore
 from pool import SeatPinError, SessionPool
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
@@ -81,12 +82,17 @@ for _w in _WORKERS:
             f"known: {sorted(_registered) or '(none)'}"
         )
 _FACTORY = build_worker_factory()
+_LEASE_STATE = LeaseStateStore.from_env()
 pool = SessionPool(
     _WORKERS,
     default_ttl_sec=DEFAULT_TTL,
     parked_ttl_sec=PARKED_TTL,
     worker_factory=_FACTORY,
+    lease_state_store=_LEASE_STATE,
 )
+if _LEASE_STATE is not None:
+    # Restore reserved seats now; ephemeral rows stay deferred until k3s reconcile.
+    pool.apply_lease_state()
 recordings = RecordingStore()
 workspaces = WorkspaceStore()
 try:
@@ -159,6 +165,13 @@ async def lifespan(_app: FastAPI):
     stop = threading.Event()
     t = threading.Thread(target=_reaper_loop, args=(stop,), daemon=True, name="lease-reaper")
     t.start()
+    # Burst Jobs ∩ deferred LeaseState (reserved already applied at import).
+    if getattr(_FACTORY, "name", "") == "k3s" or pool.deferred_burst_rows():
+        try:
+            stats = pool.reconcile_pool()
+            logger.info("pool reconcile on startup: %s", stats)
+        except Exception as e:
+            logger.warning("pool reconcile on startup failed: %s", e)
     if tenants:
         logger.info(
             "tenancy enabled: %d tenants (ops key %s)",

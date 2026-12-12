@@ -170,6 +170,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `SEAT_WORK_MAX_BYTES` | Hard ceiling for `SEAT_WORK_DIR` (default `268435456` = 256 MiB); utility `run` / seed fail closed (413) when exceeded |
 | `SEAT_SEED_DIR` / `SEAT_SEED_HOST_DIR` | Read-only fixtures → work dir on boot + after hard recycle (default Compose mount `demos/fixtures/seat-work-seed`) |
 | `WORKSPACE_DIR` | Gateway durable workspace blob root (Compose `/data/workspaces`) |
+| `POOL_STATE_DIR` | Durable lease/park snapshot (`session_id` for reserved + burst); Compose `/data/pool-state`; unset disables |
 | `WORKSPACE_MAX_BYTES` | Per-workspace durable cap (default 256 MiB; keep ≤ hot seat max for full attach) |
 | `WORKSPACE_TTL_SEC` | Delete expired workspaces (default 7d) |
 | `SESSION_TTL_SEC` / `PARKED_TTL_SEC` | Lease and parked idle TTLs |

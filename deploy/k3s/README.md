@@ -54,6 +54,45 @@ kubectl -n computer-burst get job,svc,ingress | grep desk-burst && echo FAIL || 
 
 Teardown warm leases: `DELETE /v1/sessions/{id}?recycle=true` for lease1/2. Tear down stack: unset `COMPOSE_FILE` (or set to `docker-compose.yml` only) and `docker compose down`.
 
+### Gateway restart (LeaseState)
+
+Compose mounts `gateway_pool_state` → `POOL_STATE_DIR=/data/pool-state`. On boot the gateway restores reserved leases/parks from that snapshot, then reconciles burst Jobs (`list_live` ∩ snapshot). Same `session_id` survives `docker compose up -d --force-recreate gateway`.
+
+```bash
+TOKEN="${COMPUTER_API_TOKEN:?}"
+G=http://localhost:9000
+
+# Lease warm + burst; keep ids in files (shell vars are easy to lose)
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/r1.json
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/r2.json
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/burst.json
+SID1=$(jq -r .session_id /tmp/r1.json)
+SIDB=$(jq -r .session_id /tmp/burst.json)
+
+docker compose up -d --force-recreate gateway
+# wait healthy…
+
+# Seats should still list SID1 / SIDB (leased or parked)
+curl -sf -H "Authorization: Bearer $TOKEN" "$G/v1/seats" \
+  | jq '.seats[] | {id,state,session_id,ephemeral}'
+
+# Screenshot only works while leased — acquire if parked
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions/$SID1/acquire" >/dev/null
+curl -sf -H "Authorization: Bearer $TOKEN" "$G/v1/sessions/$SID1/screenshot" | jq -r '.image|length'
+curl -sf -H "Authorization: Bearer $TOKEN" "$G/v1/sessions/$SIDB/screenshot" | jq -r '.image|length'
+
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions/$SIDB/recycle"
+kubectl -n computer-burst get job,svc,ingress | grep desk-burst && echo FAIL || echo OK gone
+```
+
+| After recreate | Expected |
+|----------------|----------|
+| Reserved seat in `/v1/seats` | Same `session_id` (leased or parked) |
+| Ready burst ∩ snapshot | Adopted ephemeral with same `session_id` |
+| Ready Job, no snapshot row | Destroyed (orphan) |
+| Snapshot burst row, no Job | Dropped from state |
+| Parked session + screenshot | `404` until `POST …/acquire` |
+
 **OrbStack — kube API + burst control from the Compose gateway**
 
 1. Enable Kubernetes in OrbStack.
