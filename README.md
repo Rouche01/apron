@@ -66,7 +66,8 @@ Repo layout, env vars, reverse-proxy notes: **[AGENTS.md](AGENTS.md)**
 
 ## Advanced profiles
 
-Not required for the desktop golden path. How to enable each profile and inventory file: **[docs/profiles.md](docs/profiles.md)**  
+Not required for the desktop golden path. How to enable each profile and inventory file: **[docs/profiles.md](docs/profiles.md)**
+k3s / OrbStack burst how-to: **[deploy/k3s/README.md](deploy/k3s/README.md)** · self-host prod checklist: **[docs/self-host-burst-prod.md](docs/self-host-burst-prod.md)**
 Hosted multi-customer API keys (soft seat isolation): **[docs/hosted.md](docs/hosted.md)** · security note: **[docs/hosted-security.md](docs/hosted-security.md)**
 
 | Profile | What |

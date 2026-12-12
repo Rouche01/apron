@@ -10,7 +10,7 @@ Set inventory with `WORKER_INVENTORY_FILE` in `.env` (Compose mounts that host f
 | + physical Android | `COMPOSE_PROFILES=phone` | `./gateway/workers.with-phone.json` |
 | + cloud Android | `COMPOSE_PROFILES=phone-cloud` + `PHONE_HARNESS_API_KEY` | `./gateway/workers.with-phone-cloud.json` |
 | Physical + cloud | `COMPOSE_PROFILES=phone,phone-cloud` | usually `./gateway/workers.with-phone-cloud.json` (includes both seats) |
-| k3s / OrbStack burst | `.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml` then `docker compose up -d` | reserved inventory unchanged; see [`deploy/k3s/README.md`](../deploy/k3s/README.md) |
+| k3s / OrbStack burst | Enable OrbStack K8s → `kubectl apply -f deploy/k3s/namespace.yaml` → `.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.burst.yml` → `docker compose up --build -d` → fill 2 desks → third lease `desk-burst-*` | reserved inventory unchanged; pass bar in [`deploy/k3s/README.md`](../deploy/k3s/README.md); prod checklist [`self-host-burst-prod.md`](self-host-burst-prod.md) |
 
 ## Physical phone
 
@@ -44,7 +44,7 @@ kubectl apply -f deploy/k3s/namespace.yaml
 docker compose up --build -d
 ```
 
-Unset `COMPOSE_FILE` (or set it to `docker-compose.yml` only) to turn burst off. Set `KUBECONFIG_FILE` if your kubeconfig is not `~/.kube/config`. Worker control `:8000` stays unpublished. Full steps + OrbStack notes: [`deploy/k3s/README.md`](../deploy/k3s/README.md).
+Unset `COMPOSE_FILE` (or set it to `docker-compose.yml` only) to turn burst off. Set `KUBECONFIG_FILE` if your kubeconfig is not `~/.kube/config`. On OrbStack, enable **Use domain in kubeconfig** (or keep overlay default `SEAT_BURST_KUBE_SERVER_HOST=k8s.orb.local` so entrypoint rewrites `127.0.0.1`). Worker control `:8000` stays unpublished; burst seats use `SEAT_BURST_CONTROL_URL_TEMPLATE` (`*.svc.cluster.local` by default). Full steps: [`deploy/k3s/README.md`](../deploy/k3s/README.md). Self-host prod checklist: [`self-host-burst-prod.md`](self-host-burst-prod.md).
 
 ## Custom Watch hostnames
 

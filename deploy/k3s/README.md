@@ -4,6 +4,8 @@ Reserved seats stay on **Docker Compose**. On-demand burst seats are **Kubernete
 
 The **Compose gateway** talks to the cluster through `SEAT_BURST_BACKEND=k3s` (`gateway/workers/k3s.py`). The gateway image includes `kubectl`. Worker control `:8000` stays on the private Compose network (not published to the host).
 
+Self-host production checklist (caps, auth, Watch, multi-tenant caveats): [`docs/self-host-burst-prod.md`](../../docs/self-host-burst-prod.md).
+
 ## Compose overlay (recommended local / OrbStack)
 
 ```bash
@@ -20,9 +22,44 @@ docker compose up --build -d
 # Optional: KUBECONFIG_FILE=/path/to/config if not ~/.kube/config
 ```
 
-Fill both warm desks, then lease again — expect `seat_id` like `desk-burst-…`. Recycle destroys the Job/Svc.
+### Pass bar (Compose gateway burst)
 
-**OrbStack notes:** Docker + Kubernetes both in OrbStack share images (`apron-worker:local` needs no `ctr import`). If the API server in kubeconfig is `127.0.0.1`, the gateway container cannot reach it as-is — enable OrbStack “Use domain in kubeconfig” / container domain access, or point the cluster server at a host-reachable address (`host.docker.internal`). Post-spawn control URL (`*.svc.cluster.local`) is the next dogfood check — see [compose_gateway_burst.plan.md](../../.cursor/plans/compose_gateway_burst.plan.md).
+```bash
+# Token from .env
+TOKEN="${COMPUTER_API_TOKEN:?}"
+G=http://localhost:9000
+
+# 1) Health
+curl -sf "$G/health" | head -c 200; echo
+
+# 2) Fill warm desks
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/lease1.json
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/lease2.json
+
+# 3) Burst — expect seat_id desk-burst-*
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/lease3.json
+# jq -r .seat_id /tmp/lease3.json
+
+# 4) Screenshot on burst seat
+SID=$(jq -r .session_id /tmp/lease3.json)
+curl -sf -H "Authorization: Bearer $TOKEN" "$G/v1/sessions/$SID/screenshot" | jq -r '.image|length'
+
+# 5) Recycle → Job/Svc gone
+curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions/$SID/recycle"
+kubectl -n computer-burst get job,svc | grep desk-burst && echo FAIL || echo OK gone
+```
+
+Teardown warm leases: `DELETE /v1/sessions/{id}?recycle=true` for lease1/2. Tear down stack: unset `COMPOSE_FILE` (or set to `docker-compose.yml` only) and `docker compose down`.
+
+**OrbStack — kube API + burst control from the Compose gateway**
+
+1. Enable Kubernetes in OrbStack.
+2. Prefer domain in kubeconfig (Settings → Kubernetes → **Use domain in kubeconfig**, or `orb config set k8s.kubeconfig_use_domain true`) so `~/.kube/config` uses `k8s.orb.local` instead of `127.0.0.1`.
+3. Burst overlay sets `SEAT_BURST_KUBE_SERVER_HOST=k8s.orb.local` by default — gateway entrypoint rewrites any remaining `127.0.0.1`/`localhost` server URL when mounting the Mac kubeconfig.
+4. Post-spawn control defaults to `http://{service}.{namespace}.svc.cluster.local:8000` (OrbStack resolves `cluster.local` from Docker). Override with `SEAT_BURST_CONTROL_URL_TEMPLATE` if needed.
+5. Images: Docker + K8s share the engine — `apron-worker:local` needs no `ctr import`.
+
+**ThinkPad / Compose bridge + bare k3s:** `cluster.local` often does **not** resolve from the gateway container. Options: set `SEAT_BURST_CONTROL_URL_TEMPLATE` to a NodePort/host URL pattern, put the gateway on a network that can reach the cluster, or run an in-cluster gateway later. Do **not** publish warm-worker `:8000` on the host as the fix.
 
 ## One-time host setup (ThinkPad / bare k3s)
 
