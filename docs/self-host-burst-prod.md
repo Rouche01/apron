@@ -25,16 +25,17 @@ How to turn burst on and run the local pass bar: [deploy/k3s/README.md](../deplo
 - [ ] **Burst caps set on purpose** — `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` sized to CPU/RAM; leave `0` until you want overflow
 - [ ] **Worker control stays private** — never publish warm or burst `:8000` / phone `:8003` on the public face ([hosted-security.md](hosted-security.md))
 - [ ] **Auth on** — `COMPUTER_API_TOKEN` (or tenants) required; empty token is dev-only
-- [ ] **Pass bar on that host** — fill warm desks → `desk-burst-*` → screenshot/action → recycle → Job/Svc gone ([deploy/k3s/README.md](../deploy/k3s/README.md))
-- [ ] **Teardown path known** — recycle / parked-idle destroys Jobs; ops can `kubectl -n computer-burst delete` leftovers
+- [ ] **Pass bar on that host** — fill warm desks → `desk-burst-*` → screenshot/action → recycle → Job/Svc/**Ingress** gone ([deploy/k3s/README.md](../deploy/k3s/README.md))
+- [ ] **Teardown path known** — recycle / parked-idle destroys Jobs (+ Svc + Ingress); ops can `kubectl -n computer-burst delete` leftovers
 
 ## HITL and ops
 
-- [ ] **Burst Watch routed** — NodePort / Ingress / Caddy → Pod `:6080`; `GATEWAY_BURST_VNC_BASE` matches the public origin (until then: `kubectl port-forward`; tracked in `.cursor/plans/burst_vnc_hitl.plan.md`)
+- [ ] **Burst Watch routed (B1 host-per-seat)** — Ingress (and/or Caddy Host) → Service `novnc:6080` only; `GATEWAY_BURST_VNC_BASE` is a host template (`http://{job}.localhost` or `https://{seat}.cu-burst.hsv`) matching Ingress Host; open lease `vnc_url` without port-forward ([deploy/k3s/README.md](../deploy/k3s/README.md) HITL)
+- [ ] **Ingress controller reachable** — Traefik/nginx (or OrbStack expose) answers on the Watch origin; never publish worker `:8000` as the fix
 - [ ] **Resource limits** on Job templates so burst cannot starve the node
 - [ ] **Image pull / disk** headroom for N concurrent burst desks
 - [ ] **Logs / alerts** — gateway spawn failures, kube API errors, node pressure
-- [ ] **Deploy notes written down** — inventory file, `COMPOSE_FILE` overlay, kubeconfig path, VNC base (OrbStack vs ThinkPad differ)
+- [ ] **Deploy notes written down** — inventory file, `COMPOSE_FILE` overlay, kubeconfig path, `GATEWAY_BURST_VNC_BASE` (OrbStack `*.localhost` vs ThinkPad `*.cu-burst.hsv`)
 
 ## Multi-customer on one stack (stricter)
 
@@ -53,4 +54,4 @@ Only if untrusted tenants share infrastructure:
 
 ## Minimum bar
 
-Cluster + reachable kube API + reachable control URL + private `:8000` + token + capped `*_BURST_MAX` + proven lease → screenshot → recycle on **that** machine — plus Watch routing if humans must watch burst desks.
+Cluster + reachable kube API + reachable control URL + private `:8000` + token + capped `*_BURST_MAX` + proven lease → screenshot → recycle on **that** machine — plus B1 Watch (Ingress host + matching `GATEWAY_BURST_VNC_BASE`) if humans must watch burst desks.

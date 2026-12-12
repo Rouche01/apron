@@ -75,6 +75,7 @@ def test_desktop_template_has_ingress_novnc_only():
     )
     assert "kind: Ingress" in raw
     assert "host: {{VNC_HOST}}" in raw
+    assert "ingressClassName: {{INGRESS_CLASS}}" in raw
     assert "name: novnc" in raw
     # Ingress must not expose control
     ingress_block = raw.split("kind: Ingress", 1)[1]

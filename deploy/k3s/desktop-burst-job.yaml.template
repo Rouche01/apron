@@ -1,7 +1,7 @@
 # Rendered by gateway WorkerFactory (k3s).
-# Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}} {{VNC_HOST}}
+# Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}} {{VNC_HOST}} {{INGRESS_CLASS}}
 # Service stays ClusterIP. Ingress publishes noVNC :6080 only (B1 host-per-seat).
-# Control :8000 is never Ingress-backed.
+# Control :8000 is never Ingress-backed. INGRESS_CLASS default nginx (Traefik: traefik).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -93,6 +93,7 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
 spec:
+  ingressClassName: {{INGRESS_CLASS}}
   rules:
     - host: {{VNC_HOST}}
       http:

@@ -70,6 +70,9 @@ class K3sWorkerFactory:
             vnc_base
             or os.environ.get("GATEWAY_BURST_VNC_BASE", DEFAULT_VNC_BASE)
         )
+        self._ingress_class = (
+            os.environ.get("SEAT_BURST_INGRESS_CLASS", "nginx").strip() or "nginx"
+        )
         self._image_desktop = (
             image_desktop
             or os.environ.get(
@@ -195,6 +198,7 @@ class K3sWorkerFactory:
             .replace("{{IMAGE}}", image)
             .replace("{{SEAT_ID}}", seat_id)
             .replace("{{VNC_HOST}}", vnc_host)
+            .replace("{{INGRESS_CLASS}}", self._ingress_class)
         )
 
         env = os.environ.copy()

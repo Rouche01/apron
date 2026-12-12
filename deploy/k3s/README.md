@@ -38,15 +38,18 @@ curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/l
 
 # 3) Burst — expect seat_id desk-burst-*
 curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions" | tee /tmp/lease3.json
-# jq -r .seat_id /tmp/lease3.json
+# jq -r '.seat_id,.vnc_url' /tmp/lease3.json
 
 # 4) Screenshot on burst seat
 SID=$(jq -r .session_id /tmp/lease3.json)
 curl -sf -H "Authorization: Bearer $TOKEN" "$G/v1/sessions/$SID/screenshot" | jq -r '.image|length'
 
-# 5) Recycle → Job/Svc gone
+# 5) Watch — open lease vnc_url in a browser (B1 host-per-seat; see HITL below)
+#    VNC=$(jq -r .vnc_url /tmp/lease3.json); curl -sfI "$VNC" | head -1   # expect HTTP from Ingress
+
+# 6) Recycle → Job / Svc / Ingress gone
 curl -sf -H "Authorization: Bearer $TOKEN" -X POST "$G/v1/sessions/$SID/recycle"
-kubectl -n computer-burst get job,svc | grep desk-burst && echo FAIL || echo OK gone
+kubectl -n computer-burst get job,svc,ingress | grep desk-burst && echo FAIL || echo OK gone
 ```
 
 Teardown warm leases: `DELETE /v1/sessions/{id}?recycle=true` for lease1/2. Tear down stack: unset `COMPOSE_FILE` (or set to `docker-compose.yml` only) and `docker compose down`.
@@ -90,7 +93,8 @@ KUBECONFIG=/path/to/k3s.yaml
 SEAT_BURST_NAMESPACE=computer-burst
 SEAT_BURST_DESKTOP_IMAGE=apron-worker:local
 SEAT_BURST_PHONE_IMAGE=apron-phone:local
-GATEWAY_BURST_VNC_BASE=http://localhost:30080   # public HITL origin you route to desktop Pods
+GATEWAY_BURST_VNC_BASE=http://{job}.localhost   # B1 host-per-seat template ({job}/{seat}/{service})
+SEAT_BURST_INGRESS_CLASS=nginx                  # Traefik/k3s default often: traefik
 ```
 
 Pool wiring is live: reserved seats are claimed first; when full and `*_BURST_MAX > 0` with `SEAT_BURST_BACKEND=k3s`, the gateway spawns a Job and registers an ephemeral seat. Recycle / parked-idle destroys the Job (and tears down cloud provider sessions for phone).
@@ -102,13 +106,62 @@ docker save apron-phone:local -o /tmp/phone.tar
 sudo k3s ctr images import /tmp/phone.tar
 ```
 
-## HITL (noVNC) — desktop burst
+## HITL (noVNC) — desktop burst (B1 host-per-seat)
 
-Each desktop Job gets a Service (`control:8000`, `novnc:6080`). Lease `vnc_url` uses `GATEWAY_BURST_VNC_BASE` (default `http://localhost:30080`) — that origin is a **placeholder** until you route Pod `:6080` to the host. Control `:8000` stays private.
+Each desktop Job gets:
 
-**Today (debug):** `kubectl -n computer-burst port-forward svc/<job> 6080:6080` then open `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`.
+| Object | Role |
+|--------|------|
+| Service (ClusterIP) | `control:8000` (gateway only) + `novnc:6080` |
+| Ingress | Host `{{VNC_HOST}}` → **novnc only** (never control) |
 
-**Follow-up PR:** wire NodePort / Ingress / Caddy so lease `vnc_url` opens without port-forward (plan: `.cursor/plans/burst_vnc_hitl.plan.md`).
+Lease `vnc_url` is minted from `GATEWAY_BURST_VNC_BASE` after expanding `{job}` / `{seat}` / `{service}`:
+
+```text
+default → http://desk-burst-….localhost/vnc.html?autoconnect=1&resize=scale
+```
+
+The Ingress Host **must** match that hostname. Control `:8000` stays private.
+
+### Prerequisites
+
+1. An **Ingress controller** in the cluster (install [ingress-nginx](https://github.com/kubernetes/ingress-nginx) on OrbStack, or use k3s Traefik). Set `SEAT_BURST_INGRESS_CLASS` to match (`nginx` or `traefik`).
+2. Browser (or DNS) resolves the seat host to the controller — `*.localhost` → `127.0.0.1` on most OSes; ThinkPad uses Caddy Host names (below).
+3. Set `GATEWAY_BURST_VNC_BASE` to the public origin template you actually route (include non-default port if needed, e.g. `http://{job}.localhost:18080`).
+
+**OrbStack:** `orb config set k8s.expose_services true` then restart OrbStack so LoadBalancer Services get a host port. Until EXTERNAL-IP is assigned, dogfood with:
+
+```bash
+kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80
+# GATEWAY_BURST_VNC_BASE=http://{job}.localhost:18080
+```
+
+Do **not** publish worker `:8000`.
+
+**ThinkPad / Caddy:** point a Host (or `*.cu-burst.hsv`) at the cluster Ingress. Example env + Caddy:
+
+```bash
+# .env / gateway
+GATEWAY_BURST_VNC_BASE=https://{seat}.cu-burst.hsv
+```
+
+```caddy
+# On the deploy host — wildcard or per-seat Host → Ingress controller (loopback)
+*.cu-burst.hsv {
+  reverse_proxy 127.0.0.1:80
+}
+```
+
+Laptop `/etc/hosts` or Tailscale MagicDNS must resolve those names to the ThinkPad. Same pattern as warm-desk Caddy Host routes in [AGENTS.md](../../AGENTS.md).
+
+**Debug fallback (no Ingress):**
+
+```bash
+kubectl -n computer-burst port-forward svc/<job> 6080:6080
+# then http://localhost:6080/vnc.html?autoconnect=1&resize=scale
+```
+
+Plan / intent: [`.cursor/plans/burst_vnc_hitl.plan.md`](../../.cursor/plans/burst_vnc_hitl.plan.md).
 
 ## Phone burst
 
