@@ -93,6 +93,9 @@ export {
   navigateToUrl,
   type ComputerActionPayload,
   type ComputerEngineOptions,
+  type ComputerLeaseParams,
   type ComputerSeatKind,
   type ComputerUtilityPayload,
+  type ComputerWorkspaceInfo,
+  type ComputerWorkspaceStatus,
 } from "@useapron/client";

@@ -59,7 +59,8 @@ function stuckResult(
 }
 
 /**
- * Lease → optional beforeLoop → (wait → observe → decide → act)* → park.
+ * Lease → wait_workspace (if attached) → optional beforeLoop →
+ * (wait → observe → decide → act)* → park.
  * Callers supply capture / beforeLoop / settle / prompts via options.
  */
 export async function runSeatPolicyLoop<G extends SeatGoalBase>(
@@ -75,6 +76,11 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
     settleAfterAction,
     leaseKind,
     record,
+    workspaceId,
+    workspaceAutoExport,
+    seatWorkMaxBytes,
+    workspaceWaitTimeoutMs,
+    workspaceWaitPollMs,
     maxIterations = 20,
     heartbeatEachIteration = true,
     recycle = false,
@@ -128,6 +134,7 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
 
   try {
     if (!hadSession) {
+      const trimmedWorkspaceId = workspaceId?.trim();
       const lease = await engine.execute({
         type: "lease",
         params: {
@@ -136,6 +143,17 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
           ttl_sec: options.ttlSec,
           ...(leaseKind ? { kind: leaseKind } : {}),
           ...(typeof record === "boolean" ? { record } : {}),
+          ...(trimmedWorkspaceId
+            ? { workspace_id: trimmedWorkspaceId }
+            : {}),
+          ...(typeof workspaceAutoExport === "boolean"
+            ? { workspace_auto_export: workspaceAutoExport }
+            : {}),
+          ...(seatWorkMaxBytes != null &&
+          Number.isFinite(seatWorkMaxBytes) &&
+          seatWorkMaxBytes >= 1
+            ? { seat_work_max_bytes: Math.trunc(seatWorkMaxBytes) }
+            : {}),
         },
       });
       if (!lease.success) {
@@ -147,6 +165,33 @@ export async function runSeatPolicyLoop<G extends SeatGoalBase>(
         };
       }
       leasedThisRun = true;
+    }
+
+    const shouldWaitWorkspace =
+      Boolean(workspaceId?.trim()) ||
+      engine.getWorkspaceStatus() === "importing";
+    if (shouldWaitWorkspace) {
+      const waited = await engine.execute({
+        type: "wait_workspace",
+        params: {
+          ttl_sec: options.ttlSec,
+          ...(workspaceWaitTimeoutMs != null
+            ? { timeout_ms: workspaceWaitTimeoutMs }
+            : {}),
+          ...(workspaceWaitPollMs != null
+            ? { poll_ms: workspaceWaitPollMs }
+            : {}),
+        },
+      });
+      if (!waited.success) {
+        return {
+          success: false,
+          stoppedReason: "error",
+          error: waited.error ?? "workspace import wait failed",
+          steps,
+          vncUrl: engine.getVncUrl() ?? undefined,
+        };
+      }
     }
 
     if (beforeLoop) {

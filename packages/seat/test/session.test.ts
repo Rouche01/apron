@@ -268,4 +268,113 @@ describe("runSeatSession", () => {
     assert.equal(result.stoppedReason, "error");
     assert.match(result.error ?? "", /baseUrl/);
   });
+
+  it("leases with workspace fields and waits until ready before observe", async () => {
+    const leaseBodies: unknown[] = [];
+    let heartbeats = 0;
+    let screenshotGets = 0;
+    let beforeRan = false;
+
+    const result = await runSeatSession({
+      baseUrl: "http://gw",
+      agentId: "agent-ws",
+      jobId: "job-ws",
+      workspaceId: "ws-1",
+      workspaceAutoExport: true,
+      seatWorkMaxBytes: 1048576,
+      workspaceWaitTimeoutMs: 5_000,
+      workspaceWaitPollMs: 10,
+      goal: { text: "use workspace" },
+      timing,
+      decide: scripted([{ kind: "done", reason: "ok" }]),
+      maxIterations: 2,
+      sleep: async () => {},
+      beforeLoop: async () => {
+        beforeRan = true;
+        return { success: true };
+      },
+      fetch: mockGateway({
+        "POST /v1/sessions": ({ body }) => {
+          leaseBodies.push(body);
+          return {
+            status: 200,
+            json: leaseJson({
+              workspace_id: "ws-1",
+              workspace_status: "importing",
+              seat_work_max_bytes: 268435456,
+            }),
+          };
+        },
+        "POST /v1/sessions/sess-1/heartbeat": () => {
+          heartbeats += 1;
+          return {
+            status: 200,
+            json: leaseJson({
+              workspace_id: "ws-1",
+              workspace_status: heartbeats >= 2 ? "ready" : "importing",
+            }),
+          };
+        },
+        "GET /v1/sessions/sess-1/screenshot": () => {
+          screenshotGets += 1;
+          return { status: 200, json: { image: "png-b64" } };
+        },
+        "DELETE /v1/sessions/sess-1": () => ({
+          status: 200,
+          json: { ok: true, parked: true },
+        }),
+      }),
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(result.stoppedReason, "done");
+    assert.deepEqual(leaseBodies[0], {
+      agent_id: "agent-ws",
+      job_id: "job-ws",
+      ttl_sec: 600,
+      workspace_id: "ws-1",
+      workspace_auto_export: true,
+      seat_work_max_bytes: 1048576,
+    });
+    assert.ok(heartbeats >= 2);
+    assert.equal(beforeRan, true);
+    assert.equal(screenshotGets, 1);
+  });
+
+  it("fails closed when workspace import fails", async () => {
+    const result = await runSeatSession({
+      baseUrl: "http://gw",
+      workspaceId: "ws-1",
+      workspaceWaitTimeoutMs: 1_000,
+      workspaceWaitPollMs: 10,
+      goal: { text: "import should fail" },
+      timing,
+      decide: scripted([{ kind: "done", reason: "ok" }]),
+      sleep: async () => {},
+      fetch: mockGateway({
+        "POST /v1/sessions": () => ({
+          status: 200,
+          json: leaseJson({
+            workspace_id: "ws-1",
+            workspace_status: "importing",
+          }),
+        }),
+        "POST /v1/sessions/sess-1/heartbeat": () => ({
+          status: 200,
+          json: leaseJson({
+            workspace_id: "ws-1",
+            workspace_status: "failed",
+          }),
+        }),
+        "DELETE /v1/sessions/sess-1": () => ({
+          status: 200,
+          json: { ok: true, parked: true },
+        }),
+      }),
+    });
+
+    assert.equal(result.success, false);
+    assert.equal(result.stoppedReason, "error");
+    assert.match(result.error ?? "", /import failed/);
+  });
 });
