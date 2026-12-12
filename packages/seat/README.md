@@ -4,7 +4,7 @@ Seat policy loop for Apron: lease → wait → observe → decide → act|utilit
 
 | | |
 |--|--|
-| **Depends on** | [`@useapron/client`](../client) (`^0.1.3`) — still required as a package dependency (types + engine); happy-path apps can `import` from `@useapron/seat` only |
+| **Depends on** | [`@useapron/client`](../client) (`^0.1.4`) — still required as a package dependency (types + engine); happy-path apps can `import` from `@useapron/seat` only |
 | **Inference** | Out of scope — inject a `SeatDecider` (LLM or scripted) |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) · [`BINDING.md`](../../BINDING.md) §7 |
 | **License** | Apache-2.0 |
@@ -13,7 +13,7 @@ Seat policy loop for Apron: lease → wait → observe → decide → act|utilit
 
 | Package | Role |
 |---------|------|
-| `@useapron/client` | Gateway HTTP — lease / screenshot / observe / action / utility / park |
+| `@useapron/client` | Gateway HTTP — lease / screenshot / observe / action / utility / workspace / park |
 | `@useapron/seat` | Session facade + shared loop — `runSeatSession`, `runSeatPolicyLoop`, timing, stuck guards |
 | Your agent | `decide()` — BYO vision model or heuristics |
 
@@ -82,6 +82,26 @@ console.log(result.stoppedReason, result.steps.length, result.vncUrl);
 ```
 
 Defaults: desktop `capture: "screenshot"`; `leaseKind: "phone"` → `capture: "observe"`. Override with `captureObservation` or `capture: "screenshot" | "observe"`.
+
+### Workspaces (client ≥ 0.1.4 / gateway ≥ 0.5.0)
+
+Pass `workspaceId` on the session/loop — seat leases with async attach, then **waits** until `workspace_status` is ready before navigate / `beforeLoop` / observe:
+
+```ts
+await runSeatSession({
+  baseUrl: process.env.COMPUTER_GATEWAY_URL ?? "http://localhost:9000",
+  token: process.env.COMPUTER_API_TOKEN,
+  goal: { text: "Continue from prior materials" },
+  workspaceId: "ws-…",
+  workspaceAutoExport: true,
+  seatWorkMaxBytes: 64 * 1024 * 1024,
+  decide: { decide },
+  timing: defaultSeatTiming({ exitRateMu: 0 }),
+  recycle: true,
+});
+```
+
+CRUD / manual export-import stay on the re-exported `ComputerEngine` (`createWorkspace`, `execute({ type: "workspace_export", … })`, …). Types: `ComputerWorkspaceInfo`, `ComputerWorkspaceStatus`.
 
 ### Phone
 
@@ -230,13 +250,13 @@ Allow direct `npm publish` if the UI offers staged-only vs publish.
 
 ### Each release
 
-1. Bump `"version"` in `package.json` (currently `0.1.5`)
+1. Bump `"version"` in `package.json` (currently `0.1.6`)
 2. Merge to the default branch
 3. Tag and push (must match the version):
 
 ```bash
-git tag seat-v0.1.5
-git push origin seat-v0.1.5
+git tag seat-v0.1.6
+git push origin seat-v0.1.6
 ```
 
 Push the tag **once**. Re-running the workflow or re-pushing the same tag will no-op if that version is already on npm (workflow skips). Do not force-recreate `seat-v*` tags after a successful publish.

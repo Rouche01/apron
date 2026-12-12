@@ -139,6 +139,22 @@ export interface SeatLoopOptions<G extends SeatGoalBase = SeatGoalBase> {
   leaseKind?: ComputerSeatKind;
   /** Opt-in session recording journal on lease. */
   record?: boolean;
+  /**
+   * Desktop: durable workspace to attach on a fresh lease (async import).
+   * After lease, the loop waits until `workspace_status` is ready (fail closed).
+   * Phone + workspace → gateway 400.
+   */
+  workspaceId?: string;
+  /** With workspaceId: mirror-export that id on park/recycle. */
+  workspaceAutoExport?: boolean;
+  /**
+   * Desktop: require seat_work capacity ≥ this many bytes (filters warm / burst).
+   */
+  seatWorkMaxBytes?: number;
+  /** Max wait for async workspace import (default 120_000). */
+  workspaceWaitTimeoutMs?: number;
+  /** Poll interval while waiting for workspace import (default 500). */
+  workspaceWaitPollMs?: number;
   maxIterations?: number;
   /** Heartbeat once per iteration (default true). */
   heartbeatEachIteration?: boolean;
