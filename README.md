@@ -61,6 +61,7 @@ Loop: `POST /v1/sessions` → screenshot → model → `POST …/action` → `DE
 
 ## Docs for contributors / ops
 
+What Apron is for and where the boundary sits: **[docs/goal.md](docs/goal.md)**  
 How seats are built and wired (desktop / phone diagrams, lease · park · recycle): **[docs/architecture.md](docs/architecture.md)**  
 Repo layout, env vars, reverse-proxy notes: **[AGENTS.md](AGENTS.md)**
 

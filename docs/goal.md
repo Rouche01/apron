@@ -1,0 +1,117 @@
+# Project goal
+
+**Let an agent lease an exclusive computer seat, do real work over a small HTTP contract, and keep the results in a durable workspace that can be picked up again or moved to another seat — while the model, the hardware, and the business model stay outside the control plane.**
+
+## Why this exists
+
+Computer-use agents need a machine to act on: a screen, a mouse, a keyboard, sometimes a phone. Running that machine inside the agent couples the agent to one model vendor, one host, and one deployment. Apron separates the two:
+
+- **Agent hosts** (any model, any framework) bring the reasoning and call `/v1`.
+- **Apron** supplies the seats: desktops and phones that are leased, watched, parked, reset, and scaled.
+- **Durable storage** — workspaces and recordings — keeps what the work produced, independent of any single lease.
+
+Inference never lives in this repo. Any model that can call HTTP can drive a seat.
+
+## What done looks like
+
+1. **A complete lease loop over HTTP.** An agent can lease a seat, act on it, and release it without any other integration: `POST /v1/sessions` → screenshot/observe → `POST …/action` → `DELETE /v1/sessions/{id}` (or `?recycle=true`).
+2. **Work leaves durable artifacts.** What an agent does on a seat can be saved into a **workspace** (files, downloads, documents) that outlives the lease — either **picked up again** on a later seat, or **transferred / forked** to a different seat or agent. Recordings give a replayable journal of the same work.
+3. **Self-hosters run the whole thing.** A self-hoster can stand up the gateway plus any number of seats of any kind from one Compose file, add seats in inventory, and scale into a cluster they already run (k3s burst) — no Apron-hosted dependency.
+4. **Hosted operators can charge for seats.** The same control plane can serve multiple customers as pay-per-use computers: per-tenant keys and allowlists, seat quotas, recording/workspace quotas, and usage metered by what the customer consumes — active lease time, parked warm time, and stored workspace/recording bytes — so the price covers the idle cost of warm seats and billing stops when the customer stops paying. Hosted seats are isolated by a **VM boundary per seat**, not a shared container network.
+
+## The two faces — one control plane
+
+Both deployment models speak the same `/v1` contract; hosting only wraps it in business layers.
+
+| | Self-host | Hosted |
+|---|---|---|
+| Who runs it | The user, on their own hardware / cluster | An operator |
+| Seats | Inventory file + Compose profiles + k3s burst | Reserved + burst, per tenant |
+| Identity | One API token (optional) | Tenant keys, allowlists, quotas, rate limits |
+| Money | None | Billing, metering, suspension |
+| Watch | noVNC / scrcpy on localhost / tailnet | Watch URLs behind the operator's proxy |
+
+## In scope
+
+- Desktop and phone seats, and the lease → park → recycle lifecycle.
+- Human-in-the-loop watching (noVNC, scrcpy, vendor watch URLs).
+- Durable workspaces (save, resume, fork, transfer) and session recordings.
+- Multi-seat capacity: reserved inventory, physical/cloud phones, and opt-in burst.
+- Multi-tenant hosting layers: keys, quotas, abuse limits, billing.
+- Agent-host integrations and examples that prove the contract (client packages, demos, a pi extension).
+
+## Out of scope
+
+- Model inference in the gateway or workers, or gateway-hosted vision/LLM loops.
+- Auto CAPTCHA solving.
+- Controlling the user's own host machine (seats are disposable containers / devices managed by Apron).
+- Per-vendor SDK code inside the pool — providers stay behind `CloudPhoneProvider`.
+
+## How we judge a change
+
+- Does it keep the model out of the control plane?
+- Does it preserve the portable `/v1` contract (additive fields yes; breaking changes need a new prefix or a documented update)?
+- Does it keep the golden path working: lease → act → release, and work that leaves a durable workspace?
+- Does it serve both self-hosters and hosted operators without forking the contract?
+
+## Where we are (known gaps)
+
+The control plane works; the hosted face is not customer-ready until these are closed.
+
+| Goal | Status |
+|---|---|
+| HTTP lease loop; park / recycle | Built |
+| Durable workspaces (save, resume, fork, transfer) + recordings | Built |
+| Self-host multi-seat (inventory, Compose profiles, k3s burst) | Built |
+| Hosted tenants, plans, Stripe billing, quotas | Built — plan subscriptions; no usage meter |
+| **Pay-per-use metering** | **Open** — meter active seat-seconds, parked warm seconds, and storage bytes; report usage (`/v1/usage`); feed Stripe metered billing or invoicing |
+| **Warm-seat economics** | **Open** — the price must cover idle capacity: track seat utilization, size the warm pool from expected concurrency, set park TTL / recycle defaults, and let burst cover peaks |
+| **VM isolation for hosted seats** | **Open** — today hosted is soft isolation on one Compose network. Target: one microVM per seat (Kata / Firecracker on k3s), per-tenant network policy, allowlisted egress |
+| Gateway HA / multi-replica | **Open** — single replica with in-process reaper and a local lease snapshot |
+
+Suggested order: metering + pricing model → per-tenant network isolation → microVM seats → multi-replica gateway.
+
+## Focus for the first public release
+
+**The wedge: operated seats, not another sandbox.**
+
+- **Own the intersection, not the category.** Don't compete with general sandboxes (E2B, Daytona, Scrapybara, Browserbase) on raw sandbox features. Compete on the *operated seat*: desktop **and** real Android phone, watchable (HITL), durable workspace, self-hostable, one `/v1`. Competitors each cover a slice; nobody owns the whole intersection.
+- **Make resume-after-park the signature demo.** Lease → do half the work → park → resume (or hand off to another seat/agent) with the workspace intact. Nobody makes that a first-class operation today; it is the clearest proof of why operated seats beat raw sandboxes.
+- **Earn trust before selling it.** Per-seat VM isolation, metered pricing that covers warm seats, and a gateway that is not a single point of failure. Until those are true, hosted stays beta and documents the soft-isolation limit.
+- **Distribution is cheap leverage.** The pi extension demo, an MCP server, a self-host quickstart, and fixing the stale docs/versions cost little and widen the audience.
+
+## Before public release (launch gate)
+
+Tracked as todos in `.pi/plans/public-launch.md`.
+
+**Trust & safety**
+- [ ] VM-per-seat isolation (Kata / Firecracker), or an explicit beta sign-off with per-tenant network policy + allowlisted egress
+- [ ] Secret scan, port check, token rotation rehearsed
+
+**Money**
+- [ ] Usage ledger + `GET /v1/usage`
+- [ ] Metered billing (Stripe meter or invoice job)
+- [ ] Hard usage cap + soft warning; park auto-recycle policy and grace default
+
+**Reliability**
+- [ ] Backup + restore for pool state, workspaces, recordings — restore actually tested
+- [ ] Load test: N seats with lease / park / recycle churn
+- [ ] Multi-replica gateway (or documented single-replica limit for the beta)
+
+**Contract & docs**
+- [ ] `docs/v1.md` covers the final surface; CHANGELOG, npm versions, BINDING OpenAPI version consistent
+- [ ] Self-host quickstart (one entry point) + hosted deploy guide
+
+**Demo & distribution**
+- [ ] pi extension demo — resume-after-park script, in `demos/`
+- [ ] README leads with the operated-seat pitch
+- [ ] MCP server (`@useapron/mcp`) — nice to have for launch
+
+## Where things live
+
+- How seats and the gateway are built: [architecture.md](architecture.md)
+- Public HTTP contract and freeze notes: [v1.md](v1.md)
+- Repo layout, env vars, conventions: [AGENTS.md](../AGENTS.md)
+- Hosted operator setup: [hosted.md](hosted.md) · [hosted-ops.md](hosted-ops.md) · [hosted-security.md](hosted-security.md)
+- Pay-per-use metering design: [metering-plan.md](metering-plan.md)
+- Self-host profiles: [profiles.md](profiles.md) · burst: [self-host-burst-prod.md](self-host-burst-prod.md)

@@ -40,6 +40,17 @@ Hosted mode is **soft isolation** on one gateway process:
 
 **Escape hatch:** run a dedicated Compose stack (or cluster namespace) per large customer — still the same `/v1` contract; ops wires a different `GATEWAY_PUBLIC_BASE` / inventory.
 
+### Target: VM isolation (plan, not built yet)
+
+A leased seat is effectively customer-controlled code execution (the agent can open a terminal and type any command). For customer-facing hosting, one seat = one microVM, so a container escape stays inside that customer's seat. Staged path:
+
+1. **Per-tenant network isolation (now):** k3s namespace per tenant + NetworkPolicy denying cross-namespace traffic; no shared Compose bridge for multi-customer deploys; allowlisted egress (deny cloud metadata `169.254.169.254`, deny other tenants' CIDRs).
+2. **MicroVM per seat (target):** run seat Jobs/Pods under a VM runtime — Kata Containers (kata-qemu / kata-fc) or Firecracker directly — keeping the same `/v1` contract and `deploy/k3s` templates. Needs nodes with virtualization (bare metal / nested virt); check arm64 support before promising it on Apple-silicon dev hosts.
+3. **Seat identity + egress:** per-seat token (no shared internal credential), gateway→seat over the private network only, public egress through a policy proxy.
+4. **Keep the escape hatch:** a dedicated stack/namespace per large customer remains valid at any stage.
+
+See [goal.md](goal.md) for the gap list this sits in.
+
 Assume a compromised worker or leaked Watch URL is a **customer-incident** for that seat, not full multi-tenant breach of API keys — but treat the Compose network as a single trust zone.
 
 ## No worker `:8000` on the public face
