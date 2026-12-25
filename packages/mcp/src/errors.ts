@@ -9,6 +9,7 @@ import type { ComputerResult } from "@useapron/client";
 export interface McpErrorResult {
   content: Array<{ type: "text"; text: string }>;
   isError: true;
+  [key: string]: unknown;
 }
 
 export interface ErrorMapContext {

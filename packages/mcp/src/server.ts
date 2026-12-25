@@ -1,13 +1,19 @@
 /**
  * Minimal Apron MCP server: protocol declaration + tool registry.
  *
- * Only `apron_version` is registered while the package is a scaffold; lease /
- * observe / act / workspace tools land in later phases.
+ * Registers `apron_version` plus the lifecycle tools (`apron_lease`,
+ * `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`,
+ * `apron_status`); observe / act / workspace tools land in later phases.
  *
  * Uses the SDK's high-level `McpServer` + `registerTool` (the low-level
  * `Server` class is deprecated for normal tool registration).
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  createStickySessionFromEnv,
+  type StickySession,
+} from "./session.js";
+import { registerLifecycleTools } from "./tools/lifecycle.js";
 
 export const SERVER_NAME = "@useapron/mcp";
 export const SERVER_VERSION = "0.1.0";
@@ -16,19 +22,29 @@ export const VERSION_TOOL_NAME = "apron_version";
 
 export interface ApronServerOptions {
   gatewayUrl?: string | null;
+  /** Sticky session shared with signal handlers; defaults to one from env. */
+  session?: StickySession;
 }
 
 export function createApronServer(options: ApronServerOptions = {}): McpServer {
+  const session =
+    options.session ??
+    createStickySessionFromEnv(
+      options.gatewayUrl !== undefined
+        ? { gatewayUrl: options.gatewayUrl ?? "" }
+        : {}
+    );
   const gatewayUrl =
     options.gatewayUrl !== undefined
       ? options.gatewayUrl
-      : (process.env.COMPUTER_GATEWAY_URL ?? null);
+      : session.getGatewayUrl() ||
+        (process.env.COMPUTER_GATEWAY_URL ?? null);
 
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        "Apron seat automation over the gateway in COMPUTER_GATEWAY_URL. Lease, observe, act, and workspace tools are coming; only apron_version is available in this scaffold.",
+        "Apron seat automation over the gateway in COMPUTER_GATEWAY_URL. Call apron_lease to claim a sticky seat, then observe/act tools; apron_heartbeat, apron_park, apron_acquire, apron_recycle, and apron_status manage it. Observe/act and workspace tools are coming.",
     }
   );
 
@@ -56,6 +72,8 @@ export function createApronServer(options: ApronServerOptions = {}): McpServer {
       };
     }
   );
+
+  registerLifecycleTools(server, session);
 
   return server;
 }

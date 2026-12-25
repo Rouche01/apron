@@ -4,7 +4,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 | | |
 |--|--|
-| **Status** | **Scaffold** — boots the stdio MCP server and exposes `apron_version` only; lifecycle / observe / act / workspace tools are coming |
+| **Status** | **Early** — boots the stdio MCP server with `apron_version` + lifecycle tools; observe / act / workspace tools are coming |
 | **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
@@ -65,12 +65,17 @@ Cursor / Claude Desktop (`mcpServers`):
 
 ## Tools
 
-Most tools are not implemented yet. See `.pi/plans/apron-mcp-server.md` for the full surface.
+Lifecycle tools are implemented; observe / act / workspace tools are coming. See `.pi/plans/apron-mcp-server.md` for the full surface.
 
 | Tool | Status |
 |------|--------|
 | `apron_version` | Available — reports server name/version and configured gateway URL (no network call) |
-| `apron_lease`, `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`, `apron_status` | Coming |
+| `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`) |
+| `apron_heartbeat` | Available — extend the active lease TTL (auto-heartbeat is on by default) |
+| `apron_park` | Available — soft-release the seat and remember the parked session id |
+| `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
+| `apron_recycle` | Available — hard wipe + free the seat; durable workspaces survive |
+| `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, recording) |
 | `computer_screenshot`, `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, … | Coming |
 | `computer_utility`, `computer_observe`, phone actions (`computer_swipe`, `computer_long_press`, `computer_launch`) | Coming |
 | `apron_workspace_create/list/get/fork/export/import`, `apron_wait_workspace` | Coming |

@@ -42,7 +42,7 @@ export function installSignalHandlers(session: StickySession): void {
 
 export async function main(): Promise<void> {
   const session = createStickySessionFromEnv();
-  const server = createApronServer();
+  const server = createApronServer({ session });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   installSignalHandlers(session);
