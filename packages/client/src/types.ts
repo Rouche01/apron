@@ -3,6 +3,12 @@ export interface ComputerResult {
   success: boolean;
   data?: Record<string, unknown>;
   error?: string;
+  /** HTTP status when the gateway responded (absent for local/transport errors). */
+  status?: number;
+  /** Gateway error code when present (e.g. `workspace_not_ready`, `rate_limited`). */
+  code?: string;
+  /** Raw `Retry-After` header value in seconds when the gateway supplied one. */
+  retryAfter?: string | number;
 }
 
 /** Body forwarded to Apron POST .../action (desktop + phone). */
@@ -76,6 +82,11 @@ export interface ComputerLeaseParams {
   ttl_sec?: number;
   /** Seat kind for POST /v1/sessions. Omit for gateway default (desktop). */
   kind?: ComputerSeatKind;
+  /**
+   * Exact seat pin for POST /v1/sessions. Required to lease a physical phone
+   * seat; without it, kind=phone claims cloud seats only.
+   */
+  seat_id?: string;
   /** Opt-in session recording journal on lease. */
   record?: boolean;
   /**
@@ -98,6 +109,8 @@ export interface ComputerActionParams {
   ttl_sec?: number;
   /** lease — seat kind (`desktop` | `phone`); omit = desktop */
   kind?: ComputerSeatKind;
+  /** lease — exact seat pin (physical phone); omit = cloud-only for phone */
+  seat_id?: string;
   /** lease — start recording journal when true */
   record?: boolean;
   /** lease — attach durable workspace (desktop; async import) */
