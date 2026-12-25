@@ -4,7 +4,7 @@ Inference stays **outside** this project. Your agent leases a seat, loops (scree
 
 Stable gateway paths, status codes, and compatibility freeze: **[docs/v1.md](docs/v1.md)**.
 
-Bind with **curl** (below), raw HTTP, [`@useapron/client`](packages/client) (§6), or the seat facade/loop [`@useapron/seat`](packages/seat) (§7 — prefer `runSeatSession`). Curl alone is enough for the OSS golden path.
+Bind with **curl** (below), raw HTTP, [`@useapron/client`](packages/client) (§6), the seat facade/loop [`@useapron/seat`](packages/seat) (§7 — prefer `runSeatSession`), or the stdio MCP server [`@useapron/mcp`](packages/mcp) (§8). Curl alone is enough for the OSS golden path.
 
 Default display (desktop): **1280×800**. Gateway: `http://localhost:9000` (Compose).
 
@@ -454,7 +454,82 @@ utility.run({ tool, args }) | need_human
 
 Fail closed on low confidence or missing required args (`need_human`). Live demo: [`demos/utility-agent`](demos/utility-agent/) wires Jev factories (`npm run stress` for the golden matrix).
 
-## 8. Minimal Python bind
+## 8. MCP server (`@useapron/mcp`)
+
+Optional **stdio MCP adapter** over the same `/v1` routes, for MCP-native hosts (pi, Cursor, Claude Desktop). **Inference stays in the host** — the server never calls an LLM. One MCP process holds **one sticky lease** (matches the exclusive-lease model) with auto-heartbeat on by default, and remembers the parked `session_id` so a restarted host can `apron_acquire` it.
+
+Computer tools keep the [`schemas/openai-tools.json`](schemas/openai-tools.json) names (`computer_*`); lifecycle and workspace ops use an `apron_` prefix. `computer_observe` is an MCP addition mirroring the client's phone observe (it is not in the OpenAI tool map). Full install / env / tool reference: [`packages/mcp/README.md`](packages/mcp/README.md).
+
+### Install
+
+pi:
+
+```bash
+pi mcp add apron -- npx -y @useapron/mcp
+# or edit ~/.pi/agent/mcp.json
+```
+
+Cursor / Claude Desktop (`mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "apron": {
+      "command": "npx",
+      "args": ["-y", "@useapron/mcp"],
+      "env": {
+        "COMPUTER_GATEWAY_URL": "http://localhost:9000",
+        "COMPUTER_API_TOKEN": "dev-token"
+      }
+    }
+  }
+}
+```
+
+### Environment
+
+| Variable | Notes |
+|----------|-------|
+| `COMPUTER_GATEWAY_URL` | Required — gateway base URL (e.g. `http://localhost:9000`) |
+| `COMPUTER_API_TOKEN` | Bearer token — **env only**, never a CLI flag (visible in `ps`); never logged |
+| `APRON_AUTO_HEARTBEAT` | Auto-heartbeat while leased (default on); set `0` to disable |
+| `APRON_STATE_DIR` | Persisted parked-session state (default `~/.apron/mcp`) |
+
+`kind` and `agent_id` are **per-lease tool parameters** on `apron_lease`, not env vars — defaults are `desktop` and `apron-mcp`.
+
+### Tools
+
+| Group | Tools |
+|-------|-------|
+| Lifecycle | `apron_version`, `apron_lease`, `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`, `apron_status` |
+| Desktop observe / act | `computer_screenshot`, `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move`, `computer_type`, `computer_key`, `computer_scroll`, `computer_utility` |
+| Phone observe / act | `computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch` (plus the shared `computer_*` tools above) |
+| Workspaces | `apron_wait_workspace`, `apron_workspace_create`, `apron_workspace_list`, `apron_workspace_get`, `apron_workspace_fork`, `apron_workspace_export`, `apron_workspace_import` |
+
+- `apron_lease` accepts `kind?`, `seat_id?`, `job_id?`, `agent_id?`, `ttl_sec?`, `record?`, `workspace_id?`, `workspace_auto_export?`, `seat_work_max_bytes?`, `workspace_timeout_ms?`. With `workspace_id` it waits **bounded** (default 30s, max 120s) for the async import and returns the resulting `workspace_status`; on timeout it returns `importing` plus a hint to call `apron_wait_workspace`.
+- `computer_screenshot` returns an **image content block** plus a short text block (session, kind, expires, workspace). Screenshot **sparingly** — 1280×800 PNGs are token-heavy; text-only hosts use `computer_utility`. `computer_observe` returns an image block plus the trimmed UIAutomator `elements` JSON (desktop → clear phone-only error).
+- Desktop-only (`computer_utility`) and phone-only (`computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch`) tools return a clear kind error on the wrong seat. Phone + `workspace_id` → **400**.
+- stdout is JSON-RPC only; the server logs to **stderr**. On SIGTERM/SIGINT the active lease is **parked** (bounded ≤ 2s) so warm seats survive a crashed host — call `apron_park` / `apron_recycle` explicitly.
+- Host timeout: pi's default per-request timeout is 60s. Cloud provisioning, lease-burst spawn, and workspace import can exceed it — prefer `apron_wait_workspace` / `workspace_timeout_ms` rather than assuming a hang.
+
+### Resume after park (workspace round-trip)
+
+A durable workspace lets work outlive a lease: create one, lease with it attached, mirror it on park, then re-acquire the warm seat.
+
+```text
+apron_workspace_create { "label": "research" }           → workspace_id
+apron_lease { "workspace_id": "ws_…", "workspace_auto_export": true }
+  → waits for the import; act once workspace_status=ready
+computer_screenshot → computer_click → computer_utility { "op": "run", … }
+apron_park                                   # warm park; mirrors seat → workspace
+apron_acquire                                # same warm seat, workspace still attached
+  … continue work …
+apron_recycle                                # mirrors once more, wipes + frees the seat
+```
+
+If the park expired past `PARKED_TTL_SEC`, `apron_acquire` returns `session not found or expired` — `apron_lease` again with the same `workspace_id` to import it into a fresh seat (call `apron_wait_workspace` while `workspace_status=importing`). The durable workspace survives recycle; inspect it with `apron_workspace_get` / `apron_status`.
+
+## 9. Minimal Python bind
 
 ```python
 import os, httpx
@@ -482,7 +557,7 @@ with httpx.Client(base_url=GW, headers=H, timeout=60) as c:
         c.delete(f"/v1/sessions/{sid}", params={"recycle": "true"})
 ```
 
-## 9. Minimal fetch bind
+## 10. Minimal fetch bind
 
 ```js
 const GW = process.env.GW ?? "http://localhost:9000";
@@ -513,7 +588,7 @@ try {
 }
 ```
 
-## 10. Ops tips
+## 11. Ops tips
 
 - Prefer `lease.api_base` from the lease response as the session prefix.
 - Send `X-Job-Id` (or body `job_id`) so serial steps can reattach and logs correlate.

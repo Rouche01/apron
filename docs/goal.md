@@ -78,7 +78,7 @@ Suggested order: metering + pricing model → per-tenant network isolation → m
 - **Own the intersection, not the category.** Don't compete with general sandboxes (E2B, Daytona, Scrapybara, Browserbase) on raw sandbox features. Compete on the *operated seat*: desktop **and** real Android phone, watchable (HITL), durable workspace, self-hostable, one `/v1`. Competitors each cover a slice; nobody owns the whole intersection.
 - **Make resume-after-park the signature demo.** Lease → do half the work → park → resume (or hand off to another seat/agent) with the workspace intact. Nobody makes that a first-class operation today; it is the clearest proof of why operated seats beat raw sandboxes.
 - **Earn trust before selling it.** Per-seat VM isolation, metered pricing that covers warm seats, and a gateway that is not a single point of failure. Until those are true, hosted stays beta and documents the soft-isolation limit.
-- **Distribution is cheap leverage.** The pi extension demo, an MCP server, a self-host quickstart, and fixing the stale docs/versions cost little and widen the audience.
+- **Distribution is cheap leverage.** The MCP server + pi demo, a self-host quickstart, and fixing the stale docs/versions cost little and widen the audience.
 
 ## Before public release (launch gate)
 

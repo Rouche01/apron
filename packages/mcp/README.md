@@ -4,11 +4,11 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 | | |
 |--|--|
-| **Status** | **Early** — boots the stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
+| **Status** | v0.1 — stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
 | **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
-| **Contract** | [`docs/v1.md`](../../docs/v1.md) (gateway `/v1` stays the source of truth) |
+| **Contract** | [`docs/v1.md`](../../docs/v1.md) (gateway `/v1` stays the source of truth) · host setup: [`BINDING.md`](../../BINDING.md) §8 |
 | **License** | Apache-2.0 |
 
 ## Install
@@ -63,9 +63,11 @@ Cursor / Claude Desktop (`mcpServers`):
 | `APRON_AUTO_HEARTBEAT` | Auto-heartbeat while leased (default on); set `0` to disable |
 | `APRON_STATE_DIR` | Directory for persisted parked-session state (default `~/.apron/mcp`) |
 
+`kind` and `agent_id` are per-lease parameters on `apron_lease`, not env vars (defaults `desktop` and `apron-mcp`). On SIGTERM/SIGINT the active lease is parked (bounded ≤ 2s) so warm seats survive a host crash — call `apron_park` / `apron_recycle` explicitly when the job is done.
+
 ## Tools
 
-Lifecycle, desktop + phone computer, and workspace tools are implemented. See `.pi/plans/apron-mcp-server.md` for the full surface.
+Lifecycle, desktop + phone computer, and workspace tools are implemented. Host snippets and the resume-after-park recipe: [`BINDING.md`](../../BINDING.md) §8.
 
 | Tool | Status |
 |------|--------|
