@@ -103,9 +103,9 @@ Tracked as todos in `.pi/plans/public-launch.md`.
 - [ ] Self-host quickstart (one entry point) + hosted deploy guide
 
 **Demo & distribution**
-- [ ] pi extension demo — resume-after-park script, in `demos/`
+- [ ] MCP server (`@useapron/mcp`) — stdio v1, see `.pi/plans/apron-mcp-server.md`
+- [ ] pi + MCP demo — resume-after-park walkthrough in `demos/`
 - [ ] README leads with the operated-seat pitch
-- [ ] MCP server (`@useapron/mcp`) — nice to have for launch
 
 ## Where things live
 
