@@ -28,6 +28,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `docker-compose.yml` | `gateway` + `worker-1` + `worker-2`; optional `phone` / `phone-cloud` profiles |
 | `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps (incl. `computer_utility`) for any agent host |
 | `packages/client` · `packages/seat` | `@useapron/client` / `@useapron/seat` — typed HTTP + policy loop (utility from 0.1.3) |
+| `packages/mcp` | `@useapron/mcp` — stdio MCP server scaffold over `@useapron/client` (tools coming) |
 | `profile/` + `scripts/` | Firefox profile / launch helpers |
 
 ## Run (local)
