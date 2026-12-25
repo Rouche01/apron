@@ -4,7 +4,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 | | |
 |--|--|
-| **Status** | **Early** — boots the stdio MCP server with `apron_version` + lifecycle tools; observe / act / workspace tools are coming |
+| **Status** | **Early** — boots the stdio MCP server with `apron_version`, lifecycle tools, and desktop computer tools; phone observe/actions and workspace tools are coming |
 | **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
@@ -65,7 +65,7 @@ Cursor / Claude Desktop (`mcpServers`):
 
 ## Tools
 
-Lifecycle tools are implemented; observe / act / workspace tools are coming. See `.pi/plans/apron-mcp-server.md` for the full surface.
+Lifecycle and desktop computer tools are implemented; phone observe/actions and workspace tools are coming. See `.pi/plans/apron-mcp-server.md` for the full surface.
 
 | Tool | Status |
 |------|--------|
@@ -76,8 +76,11 @@ Lifecycle tools are implemented; observe / act / workspace tools are coming. See
 | `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
 | `apron_recycle` | Available — hard wipe + free the seat; durable workspaces survive |
 | `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, recording) |
-| `computer_screenshot`, `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, … | Coming |
-| `computer_utility`, `computer_observe`, phone actions (`computer_swipe`, `computer_long_press`, `computer_launch`) | Coming |
+| `computer_screenshot` | Available — PNG image content block + short session-info text block (request sparingly: screenshots are token-heavy) |
+| `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move` | Available — pointer actions at screenshot pixel coordinates `(x, y)` |
+| `computer_type`, `computer_key`, `computer_scroll` | Available — type text, press a key/chord, scroll wheel repeats (`direction` up/down, `amount` 1..50) |
+| `computer_utility` | Available — desktop Kimoyo `search` / `describe` / `run` (worker `UTILITY_TOOLS=1`; phone seats return a desktop-only error) |
+| `computer_observe`, phone actions (`computer_swipe`, `computer_long_press`, `computer_launch`) | Coming |
 | `apron_workspace_create/list/get/fork/export/import`, `apron_wait_workspace` | Coming |
 
 ## Development

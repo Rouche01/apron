@@ -23,9 +23,11 @@ import { dirname, join } from "node:path";
 import {
   ComputerEngine,
   type ComputerActionParams,
+  type ComputerActionPayload,
   type ComputerEngineAction,
   type ComputerResult,
   type ComputerSeatKind,
+  type ComputerUtilityPayload,
   type ComputerWorkspaceStatus,
 } from "@useapron/client";
 
@@ -555,6 +557,39 @@ export class StickySession {
     const result = await this.executeHeartbeat(ttlSec);
     if (result.success && this.active) this.rescheduleHeartbeat();
     return result;
+  }
+
+  /** Screenshot the active seat (`GET …/screenshot`); data carries base64 `image`. */
+  async screenshot(): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    return this.execute({ type: "screenshot", params: {} });
+  }
+
+  /** Forward one action payload to the active seat (`POST …/action`). */
+  async action(payload: ComputerActionPayload): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    return this.execute({ type: "action", params: { action: payload } });
+  }
+
+  /** Run a desktop Kimoyo utility on the active seat (`POST …/utility`). */
+  async utility(payload: ComputerUtilityPayload): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    return this.execute({ type: "utility", params: { utility: payload } });
   }
 
   /** Soft park: stop heartbeat, keep the seat warm, persist the parked id. */

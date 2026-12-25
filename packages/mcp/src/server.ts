@@ -1,9 +1,11 @@
 /**
  * Minimal Apron MCP server: protocol declaration + tool registry.
  *
- * Registers `apron_version` plus the lifecycle tools (`apron_lease`,
+ * Registers `apron_version`, the lifecycle tools (`apron_lease`,
  * `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`,
- * `apron_status`); observe / act / workspace tools land in later phases.
+ * `apron_status`), and the desktop computer tools (`computer_screenshot`,
+ * click/double/right/move, type/key/scroll, `computer_utility`); phone
+ * observe/action and workspace tools land in later phases.
  *
  * Uses the SDK's high-level `McpServer` + `registerTool` (the low-level
  * `Server` class is deprecated for normal tool registration).
@@ -13,6 +15,7 @@ import {
   createStickySessionFromEnv,
   type StickySession,
 } from "./session.js";
+import { registerComputerTools } from "./tools/computer.js";
 import { registerLifecycleTools } from "./tools/lifecycle.js";
 
 export const SERVER_NAME = "@useapron/mcp";
@@ -44,7 +47,7 @@ export function createApronServer(options: ApronServerOptions = {}): McpServer {
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        "Apron seat automation over the gateway in COMPUTER_GATEWAY_URL. Call apron_lease to claim a sticky seat, then observe/act tools; apron_heartbeat, apron_park, apron_acquire, apron_recycle, and apron_status manage it. Observe/act and workspace tools are coming.",
+        "Apron seat automation over the gateway in COMPUTER_GATEWAY_URL. Call apron_lease to claim a sticky seat, then desktop computer tools (computer_screenshot, computer_click, computer_type, computer_key, computer_scroll, computer_utility, …); apron_heartbeat, apron_park, apron_acquire, apron_recycle, and apron_status manage it. Phone observe/action tools and workspace tools are coming.",
     }
   );
 
@@ -74,6 +77,7 @@ export function createApronServer(options: ApronServerOptions = {}): McpServer {
   );
 
   registerLifecycleTools(server, session);
+  registerComputerTools(server, session);
 
   return server;
 }

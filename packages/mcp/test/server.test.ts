@@ -10,6 +10,7 @@ import {
   VERSION_TOOL_NAME,
   createApronServer,
 } from "../src/server.js";
+import { COMPUTER_TOOL_NAMES } from "../src/tools/computer.js";
 import { LIFECYCLE_TOOL_NAMES } from "../src/tools/lifecycle.js";
 
 async function connectPair(): Promise<{
@@ -40,7 +41,7 @@ describe("apron MCP server scaffold", () => {
     assert.equal(SERVER_VERSION, pkg.version);
   });
 
-  it("completes the initialize handshake and lists apron_version plus the lifecycle tools", async () => {
+  it("completes the initialize handshake and lists apron_version plus the lifecycle and desktop computer tools", async () => {
     const { client, close } = await connectPair();
     try {
       assert.deepEqual(client.getServerVersion(), {
@@ -50,7 +51,11 @@ describe("apron MCP server scaffold", () => {
       const { tools } = await client.listTools();
       assert.deepEqual(
         tools.map((tool) => tool.name),
-        [VERSION_TOOL_NAME, ...LIFECYCLE_TOOL_NAMES]
+        [
+          VERSION_TOOL_NAME,
+          ...LIFECYCLE_TOOL_NAMES,
+          ...COMPUTER_TOOL_NAMES,
+        ]
       );
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
       const version = byName.get(VERSION_TOOL_NAME);
@@ -60,6 +65,14 @@ describe("apron MCP server scaffold", () => {
       assert.equal(status?.annotations?.readOnlyHint, true);
       const recycle = byName.get("apron_recycle");
       assert.equal(recycle?.annotations?.destructiveHint, true);
+      const screenshot = byName.get("computer_screenshot");
+      assert.equal(screenshot?.annotations?.readOnlyHint, true);
+      assert.equal(screenshot?.annotations?.destructiveHint, false);
+      const click = byName.get("computer_click");
+      assert.equal(click?.annotations?.readOnlyHint, false);
+      assert.equal(click?.annotations?.destructiveHint, true);
+      const utility = byName.get("computer_utility");
+      assert.equal(utility?.annotations?.readOnlyHint, false);
     } finally {
       await close();
     }
