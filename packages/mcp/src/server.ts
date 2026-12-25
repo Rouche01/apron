@@ -4,9 +4,10 @@
  * Registers `apron_version`, the lifecycle tools (`apron_lease`,
  * `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`,
  * `apron_status`), the desktop computer tools (`computer_screenshot`,
- * click/double/right/move, type/key/scroll, `computer_utility`), and the
- * workspace tools (create/list/get/fork/export/import, `apron_wait_workspace`);
- * phone observe/action tools land in later phases.
+ * click/double/right/move, type/key/scroll, `computer_utility`), the phone
+ * tools (`computer_observe`, `computer_long_press`, `computer_swipe`,
+ * `computer_launch`), and the workspace tools (create/list/get/fork/export/
+ * import, `apron_wait_workspace`).
  *
  * Uses the SDK's high-level `McpServer` + `registerTool` (the low-level
  * `Server` class is deprecated for normal tool registration).
@@ -18,6 +19,7 @@ import {
 } from "./session.js";
 import { registerComputerTools } from "./tools/computer.js";
 import { registerLifecycleTools } from "./tools/lifecycle.js";
+import { registerPhoneTools } from "./tools/phone.js";
 import { registerWorkspaceTools } from "./tools/workspace.js";
 
 export const SERVER_NAME = "@useapron/mcp";
@@ -49,7 +51,7 @@ export function createApronServer(options: ApronServerOptions = {}): McpServer {
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
       instructions:
-        "Apron seat automation over the gateway in COMPUTER_GATEWAY_URL. Call apron_lease to claim a sticky seat (with workspace_id it waits bounded for a workspace import; call apron_wait_workspace if workspace_status is still importing), then desktop computer tools (computer_screenshot, computer_click, computer_type, computer_key, computer_scroll, computer_utility, …); apron_heartbeat, apron_park, apron_acquire, apron_recycle, and apron_status manage it; apron_workspace_create/list/get/fork/export/import move durable workspaces. Phone observe/action tools are coming.",
+        "Apron seat automation over the gateway in COMPUTER_GATEWAY_URL. Call apron_lease to claim a sticky seat (with workspace_id it waits bounded for a workspace import; call apron_wait_workspace if workspace_status is still importing), then desktop computer tools (computer_screenshot, computer_click, computer_type, computer_key, computer_scroll, computer_utility, …) or phone tools (computer_observe, computer_long_press, computer_swipe, computer_launch; lease kind=phone); apron_heartbeat, apron_park, apron_acquire, apron_recycle, and apron_status manage it; apron_workspace_create/list/get/fork/export/import move durable workspaces.",
     }
   );
 
@@ -80,6 +82,7 @@ export function createApronServer(options: ApronServerOptions = {}): McpServer {
 
   registerLifecycleTools(server, session);
   registerComputerTools(server, session);
+  registerPhoneTools(server, session);
   registerWorkspaceTools(server, session);
 
   return server;

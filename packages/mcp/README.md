@@ -4,7 +4,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 | | |
 |--|--|
-| **Status** | **Early** — boots the stdio MCP server with `apron_version`, lifecycle tools, desktop computer tools, and workspace tools; phone observe/actions are coming |
+| **Status** | **Early** — boots the stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
 | **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
@@ -65,7 +65,7 @@ Cursor / Claude Desktop (`mcpServers`):
 
 ## Tools
 
-Lifecycle, desktop computer, and workspace tools are implemented; phone observe/actions are coming. See `.pi/plans/apron-mcp-server.md` for the full surface.
+Lifecycle, desktop + phone computer, and workspace tools are implemented. See `.pi/plans/apron-mcp-server.md` for the full surface.
 
 | Tool | Status |
 |------|--------|
@@ -87,7 +87,8 @@ Lifecycle, desktop computer, and workspace tools are implemented; phone observe/
 | `apron_workspace_fork` | Available — eager-copy a workspace into a new id (`workspace_id`, optional `label`) |
 | `apron_workspace_export` | Available — mirror the active seat work dir → durable workspace (`workspace_id`) |
 | `apron_workspace_import` | Available — copy a durable workspace → active seat work dir (`workspace_id`) |
-| `computer_observe`, phone actions (`computer_swipe`, `computer_long_press`, `computer_launch`) | Coming |
+| `computer_observe` | Available — phone only: PNG image content block + text JSON with the trimmed UIAutomator `elements` / `geometry` (base64 image omitted from text); desktop seats return a clear phone-only error. Optional `max_elements` (1..500) |
+| `computer_long_press`, `computer_swipe`, `computer_launch` | Available — phone actions: long-press at `(x, y)`, swipe `(x1, y1)` → `(x2, y2)` with optional `duration_ms` (1..10000), launch by `package` and/or `uri` |
 
 ## Development
 

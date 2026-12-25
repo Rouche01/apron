@@ -604,6 +604,24 @@ export class StickySession {
     return this.execute({ type: "screenshot", params: {} });
   }
 
+  /**
+   * Phone observe: screenshot + trimmed UIAutomator tree (`GET …/observe`).
+   * Desktop seats return the client's clear 404 phone-only failure.
+   */
+  async observe(maxElements?: number): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    const params: ComputerActionParams = {};
+    if (maxElements != null && Number.isFinite(maxElements)) {
+      params.max_elements = Math.trunc(maxElements);
+    }
+    return this.execute({ type: "observe", params });
+  }
+
   /** Forward one action payload to the active seat (`POST …/action`). */
   async action(payload: ComputerActionPayload): Promise<ComputerResult> {
     if (!this.active) {
