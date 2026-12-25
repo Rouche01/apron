@@ -60,6 +60,8 @@ Cursor / Claude Desktop (`mcpServers`):
 |----------|-------|
 | `COMPUTER_GATEWAY_URL` | Gateway base URL (e.g. `http://localhost:9000`) |
 | `COMPUTER_API_TOKEN` | Bearer token — env only, never a CLI flag; never logged |
+| `APRON_AUTO_HEARTBEAT` | Auto-heartbeat while leased (default on); set `0` to disable |
+| `APRON_STATE_DIR` | Directory for persisted parked-session state (default `~/.apron/mcp`) |
 
 ## Tools
 
