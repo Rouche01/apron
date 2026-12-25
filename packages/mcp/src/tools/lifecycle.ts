@@ -10,7 +10,12 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { mapClientError, toolError } from "../errors.js";
-import type { StickyLeaseRecord, StickySession } from "../session.js";
+import {
+  DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS,
+  MAX_WORKSPACE_WAIT_TIMEOUT_MS,
+  type StickyLeaseRecord,
+  type StickySession,
+} from "../session.js";
 
 export const LIFECYCLE_TOOL_NAMES = [
   "apron_lease",
@@ -46,7 +51,7 @@ function leasePayload(
   };
   if (record.workspace_status === "importing") {
     payload.hint =
-      "workspace import is still in progress; wait until workspace_status is ready before acting.";
+      "workspace import is still in progress; call apron_wait_workspace until workspace_status is ready before acting.";
   }
   return payload;
 }
@@ -65,8 +70,7 @@ export function registerLifecycleTools(
     "apron_lease",
     {
       title: "Lease an Apron seat",
-      description:
-        "Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Optionally attach a workspace (workspace_id; async import — check workspace_status), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), or start a recording journal (record). Keeps one sticky lease in this process with auto-heartbeat until park/recycle.",
+      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), or start a recording journal (record). Keeps one sticky lease in this process with auto-heartbeat until park/recycle.`,
       inputSchema: {
         kind: z
           .enum(["desktop", "phone"])
@@ -116,6 +120,14 @@ export function registerLifecycleTools(
           .positive()
           .optional()
           .describe("Desktop: require at least this many bytes of seat work capacity."),
+        workspace_timeout_ms: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            `With workspace_id: max ms to wait for the import before returning workspace_status=importing (default ${DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS}, capped at ${MAX_WORKSPACE_WAIT_TIMEOUT_MS}).`
+          ),
       },
       annotations: {
         readOnlyHint: false,
@@ -134,6 +146,7 @@ export function registerLifecycleTools(
       workspace_id,
       workspace_auto_export,
       seat_work_max_bytes,
+      workspace_timeout_ms,
     }): Promise<LifecycleToolResult> => {
       if (session.hasActiveLease()) {
         return toolError(activeLeaseMessage("apron_lease", session));
@@ -151,6 +164,11 @@ export function registerLifecycleTools(
       });
       if (!result.success) {
         return mapClientError(result, { tool: "apron_lease" });
+      }
+      if (session.getLeaseInfo()?.workspace_status === "importing") {
+        // Bounded wait; a timeout or wait failure never fails the lease — the
+        // payload keeps workspace_status=importing plus the apron_wait_workspace hint.
+        await session.waitWorkspace({ timeoutMs: workspace_timeout_ms });
       }
       return jsonResult(leasePayload(session.getLeaseInfo()));
     }

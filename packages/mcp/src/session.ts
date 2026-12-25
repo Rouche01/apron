@@ -36,6 +36,8 @@ export const DEFAULT_TTL_SEC = 600;
 export const DEFAULT_HEARTBEAT_FLOOR_MS = 1_000;
 export const DEFAULT_PARK_ON_EXIT_TIMEOUT_MS = 2_000;
 export const MAX_PARK_ON_EXIT_TIMEOUT_MS = 2_000;
+export const DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS = 30_000;
+export const MAX_WORKSPACE_WAIT_TIMEOUT_MS = 120_000;
 export const STATE_FILE_VERSION = 1;
 
 /**
@@ -52,6 +54,13 @@ export interface StickySessionEngine {
   getWorkspaceStatus?(): ComputerWorkspaceStatus | null;
   getSeatWorkMaxBytes?(): number | null;
   getParkedSessionId?(): string | null;
+  createWorkspace?(opts?: { label?: string }): Promise<ComputerResult>;
+  listWorkspaces?(): Promise<ComputerResult>;
+  getWorkspace?(workspaceId: string): Promise<ComputerResult>;
+  forkWorkspace?(
+    workspaceId: string,
+    opts?: { label?: string }
+  ): Promise<ComputerResult>;
 }
 
 export interface StickySessionOptions {
@@ -111,6 +120,15 @@ export interface StickyHeartbeatOptions {
 
 export interface StickyRecycleOptions {
   sessionId?: string;
+}
+
+export interface StickyWorkspaceWaitOptions {
+  timeoutMs?: number;
+  pollMs?: number;
+}
+
+export interface StickyWorkspaceLabelOptions {
+  label?: string;
 }
 
 export interface StickyLeaseRecord {
@@ -195,6 +213,22 @@ function clampParkOnExitTimeout(value: number): number {
     Math.max(1, Math.trunc(value)),
     MAX_PARK_ON_EXIT_TIMEOUT_MS
   );
+}
+
+/** Default 30s wait for workspace import; clamp longer requests to 120s. */
+export function resolveWorkspaceWaitTimeout(value: number | undefined): number {
+  if (value == null || !Number.isFinite(value) || value <= 0) {
+    return DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS;
+  }
+  return Math.min(Math.trunc(value), MAX_WORKSPACE_WAIT_TIMEOUT_MS);
+}
+
+function resolveWorkspacePollMs(timeoutMs: number, value?: number): number {
+  if (value != null && Number.isFinite(value) && value > 0) {
+    return Math.trunc(value);
+  }
+  // 500ms default, shortened for tiny wait bounds so callers do not oversleep.
+  return Math.min(500, Math.max(50, timeoutMs));
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -592,6 +626,129 @@ export class StickySession {
     return this.execute({ type: "utility", params: { utility: payload } });
   }
 
+  /**
+   * Poll the active lease until `workspace_status` leaves `importing` (bounded).
+   * Keeps the sticky lease record in sync with the gateway response.
+   */
+  async waitWorkspace(
+    options: StickyWorkspaceWaitOptions = {}
+  ): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    const timeoutMs = resolveWorkspaceWaitTimeout(options.timeoutMs);
+    const pollMs = resolveWorkspacePollMs(timeoutMs, options.pollMs);
+    const current = this.active;
+    const result = await this.execute({
+      type: "wait_workspace",
+      params: { timeout_ms: timeoutMs, poll_ms: pollMs },
+    });
+    if (this.active && this.active.session_id === current.session_id) {
+      const updated = this.buildLeaseRecord(
+        current.session_id,
+        asRecord(result.data),
+        {
+          agentId: current.agent_id,
+          jobId: current.job_id,
+          fallbackKind: current.kind,
+          fallbackVncUrl: current.vnc_url,
+          previous: this.active,
+        }
+      );
+      this.active = updated;
+      this.lastLease = updated;
+    }
+    return result;
+  }
+
+  /** Create a durable workspace (`POST /v1/workspaces`); no lease required. */
+  async createWorkspace(
+    options: StickyWorkspaceLabelOptions = {}
+  ): Promise<ComputerResult> {
+    const label = options.label;
+    return this.callEngineWorkspace("createWorkspace", (engine) =>
+      engine.createWorkspace?.(label !== undefined ? { label } : undefined)
+    );
+  }
+
+  /** List durable workspaces (`GET /v1/workspaces`); no lease required. */
+  async listWorkspaces(): Promise<ComputerResult> {
+    return this.callEngineWorkspace("listWorkspaces", (engine) =>
+      engine.listWorkspaces?.()
+    );
+  }
+
+  /** Fetch one workspace manifest; no lease required. */
+  async getWorkspace(workspaceId: string): Promise<ComputerResult> {
+    const wid = workspaceId?.trim();
+    if (!wid) {
+      return { success: false, error: "getWorkspace requires workspaceId" };
+    }
+    return this.callEngineWorkspace("getWorkspace", (engine) =>
+      engine.getWorkspace?.(wid)
+    );
+  }
+
+  /** Eager-copy a workspace into a new id; no lease required. */
+  async forkWorkspace(
+    workspaceId: string,
+    options: StickyWorkspaceLabelOptions = {}
+  ): Promise<ComputerResult> {
+    const wid = workspaceId?.trim();
+    if (!wid) {
+      return { success: false, error: "forkWorkspace requires workspaceId" };
+    }
+    const label = options.label;
+    return this.callEngineWorkspace("forkWorkspace", (engine) =>
+      engine.forkWorkspace?.(wid, label !== undefined ? { label } : undefined)
+    );
+  }
+
+  /** Mirror the active seat's work dir into a workspace (prunes absent paths). */
+  async workspaceExport(workspaceId: string): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    const wid = workspaceId?.trim();
+    if (!wid) {
+      return {
+        success: false,
+        error: "workspace_export requires workspaceId",
+      };
+    }
+    return this.execute({
+      type: "workspace_export",
+      params: { workspace_id: wid },
+    });
+  }
+
+  /** Import a durable workspace into the active seat's work dir (replace). */
+  async workspaceImport(workspaceId: string): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    const wid = workspaceId?.trim();
+    if (!wid) {
+      return {
+        success: false,
+        error: "workspace_import requires workspaceId",
+      };
+    }
+    return this.execute({
+      type: "workspace_import",
+      params: { workspace_id: wid },
+    });
+  }
+
   /** Soft park: stop heartbeat, keep the seat warm, persist the parked id. */
   async park(): Promise<ComputerResult> {
     this.stopHeartbeat();
@@ -752,6 +909,27 @@ export class StickySession {
   ): Promise<ComputerResult> {
     try {
       return await this.getEngine().execute(action);
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  private async callEngineWorkspace(
+    name: string,
+    invoke: (engine: StickySessionEngine) => Promise<ComputerResult> | undefined
+  ): Promise<ComputerResult> {
+    try {
+      const result = await invoke(this.getEngine());
+      if (!result) {
+        return {
+          success: false,
+          error: `${name} is not supported by the session engine`,
+        };
+      }
+      return result;
     } catch (error) {
       return {
         success: false,

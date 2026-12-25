@@ -166,11 +166,12 @@ describe("apron lifecycle tools", () => {
     }
   });
 
-  it("forwards seat_id and workspace params on apron_lease and returns lease info", async () => {
+  it("forwards seat_id and workspace params on apron_lease and waits for the workspace import", async () => {
     const leaseCalls: Array<{
       body: Record<string, unknown>;
       headers: Headers;
     }> = [];
+    let heartbeatCalls = 0;
     const fetchImpl = mockGateway({
       "POST /v1/sessions": ({ body, headers }) => {
         leaseCalls.push({
@@ -184,6 +185,19 @@ describe("apron lifecycle tools", () => {
             recording: true,
             workspace_id: "ws-1",
             workspace_status: "importing",
+            seat_work_max_bytes: 1048576,
+          }),
+        };
+      },
+      "POST /v1/sessions/sess-ws/heartbeat": () => {
+        heartbeatCalls += 1;
+        return {
+          status: 200,
+          json: leaseJson("sess-ws", {
+            seat_id: "desk-7",
+            recording: true,
+            workspace_id: "ws-1",
+            workspace_status: "ready",
             seat_work_max_bytes: 1048576,
           }),
         };
@@ -202,9 +216,11 @@ describe("apron lifecycle tools", () => {
         workspace_id: "ws-1",
         workspace_auto_export: true,
         seat_work_max_bytes: 1048576,
+        workspace_timeout_ms: 500,
       });
 
       assert.equal(leaseCalls.length, 1);
+      assert.equal(heartbeatCalls, 1);
       const sent = leaseCalls[0]!;
       assert.equal(
         sent.headers.get("Authorization"),
@@ -230,9 +246,9 @@ describe("apron lifecycle tools", () => {
       assert.equal(payload.expires_at, "2099-01-01T00:00:00Z");
       assert.equal(payload.recording, true);
       assert.equal(payload.workspace_id, "ws-1");
-      assert.equal(payload.workspace_status, "importing");
+      assert.equal(payload.workspace_status, "ready");
       assert.equal(payload.seat_work_max_bytes, 1048576);
-      assert.match(String(payload.hint ?? ""), /workspace import is still in progress/i);
+      assert.equal(payload.hint, undefined);
       assert.equal(JSON.stringify(payload).includes("super-secret-token"), false);
     } finally {
       await close();

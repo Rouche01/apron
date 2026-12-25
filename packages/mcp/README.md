@@ -4,7 +4,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 | | |
 |--|--|
-| **Status** | **Early** — boots the stdio MCP server with `apron_version`, lifecycle tools, and desktop computer tools; phone observe/actions and workspace tools are coming |
+| **Status** | **Early** — boots the stdio MCP server with `apron_version`, lifecycle tools, desktop computer tools, and workspace tools; phone observe/actions are coming |
 | **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
@@ -65,12 +65,12 @@ Cursor / Claude Desktop (`mcpServers`):
 
 ## Tools
 
-Lifecycle and desktop computer tools are implemented; phone observe/actions and workspace tools are coming. See `.pi/plans/apron-mcp-server.md` for the full surface.
+Lifecycle, desktop computer, and workspace tools are implemented; phone observe/actions are coming. See `.pi/plans/apron-mcp-server.md` for the full surface.
 
 | Tool | Status |
 |------|--------|
 | `apron_version` | Available — reports server name/version and configured gateway URL (no network call) |
-| `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`) |
+| `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`); with `workspace_id`, waits bounded (`workspace_timeout_ms`, default 30s) for the async import and returns `importing` + a hint on timeout |
 | `apron_heartbeat` | Available — extend the active lease TTL (auto-heartbeat is on by default) |
 | `apron_park` | Available — soft-release the seat and remember the parked session id |
 | `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
@@ -80,8 +80,14 @@ Lifecycle and desktop computer tools are implemented; phone observe/actions and 
 | `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move` | Available — pointer actions at screenshot pixel coordinates `(x, y)` |
 | `computer_type`, `computer_key`, `computer_scroll` | Available — type text, press a key/chord, scroll wheel repeats (`direction` up/down, `amount` 1..50) |
 | `computer_utility` | Available — desktop Kimoyo `search` / `describe` / `run` (worker `UTILITY_TOOLS=1`; phone seats return a desktop-only error) |
+| `apron_wait_workspace` | Available — poll the active lease until `workspace_status` is `ready` (or `failed`); optional `timeout_ms` (default 30s, max 120s) |
+| `apron_workspace_create` | Available — create a durable workspace (optional `label`) |
+| `apron_workspace_list` | Available — list tenant-scoped durable workspaces (read-only) |
+| `apron_workspace_get` | Available — workspace manifest + artifact list (`workspace_id`; read-only) |
+| `apron_workspace_fork` | Available — eager-copy a workspace into a new id (`workspace_id`, optional `label`) |
+| `apron_workspace_export` | Available — mirror the active seat work dir → durable workspace (`workspace_id`) |
+| `apron_workspace_import` | Available — copy a durable workspace → active seat work dir (`workspace_id`) |
 | `computer_observe`, phone actions (`computer_swipe`, `computer_long_press`, `computer_launch`) | Coming |
-| `apron_workspace_create/list/get/fork/export/import`, `apron_wait_workspace` | Coming |
 
 ## Development
 

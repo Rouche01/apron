@@ -12,6 +12,7 @@ import {
 } from "../src/server.js";
 import { COMPUTER_TOOL_NAMES } from "../src/tools/computer.js";
 import { LIFECYCLE_TOOL_NAMES } from "../src/tools/lifecycle.js";
+import { WORKSPACE_TOOL_NAMES } from "../src/tools/workspace.js";
 
 async function connectPair(): Promise<{
   client: Client;
@@ -41,7 +42,7 @@ describe("apron MCP server scaffold", () => {
     assert.equal(SERVER_VERSION, pkg.version);
   });
 
-  it("completes the initialize handshake and lists apron_version plus the lifecycle and desktop computer tools", async () => {
+  it("completes the initialize handshake and lists apron_version plus the lifecycle, desktop computer, and workspace tools", async () => {
     const { client, close } = await connectPair();
     try {
       assert.deepEqual(client.getServerVersion(), {
@@ -55,6 +56,7 @@ describe("apron MCP server scaffold", () => {
           VERSION_TOOL_NAME,
           ...LIFECYCLE_TOOL_NAMES,
           ...COMPUTER_TOOL_NAMES,
+          ...WORKSPACE_TOOL_NAMES,
         ]
       );
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -73,6 +75,14 @@ describe("apron MCP server scaffold", () => {
       assert.equal(click?.annotations?.destructiveHint, true);
       const utility = byName.get("computer_utility");
       assert.equal(utility?.annotations?.readOnlyHint, false);
+      const workspaceList = byName.get("apron_workspace_list");
+      assert.equal(workspaceList?.annotations?.readOnlyHint, true);
+      assert.equal(workspaceList?.annotations?.destructiveHint, false);
+      const workspaceGet = byName.get("apron_workspace_get");
+      assert.equal(workspaceGet?.annotations?.readOnlyHint, true);
+      const workspaceExport = byName.get("apron_workspace_export");
+      assert.equal(workspaceExport?.annotations?.readOnlyHint, false);
+      assert.equal(workspaceExport?.annotations?.destructiveHint, false);
     } finally {
       await close();
     }
