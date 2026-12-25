@@ -1,4 +1,5 @@
 /.cursor
+/.pi
 **/__pycache__/
 **/.venv/
 *.pyc
