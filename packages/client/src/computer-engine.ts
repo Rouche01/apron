@@ -365,6 +365,7 @@ export class ComputerEngine {
       record_video?: boolean;
       workspace_id?: string;
       workspace_auto_export?: boolean;
+      preserve_state?: boolean;
       seat_work_max_bytes?: number;
     } = {
       agent_id: action.params.agent_id ?? this.agentId,
@@ -390,6 +391,9 @@ export class ComputerEngine {
     }
     if (typeof action.params.workspace_auto_export === "boolean") {
       body.workspace_auto_export = action.params.workspace_auto_export;
+    }
+    if (typeof action.params.preserve_state === "boolean") {
+      body.preserve_state = action.params.preserve_state;
     }
     if (
       action.params.seat_work_max_bytes != null &&
@@ -748,6 +752,12 @@ export class ComputerEngine {
         : {}),
       ...(lease.workspace_status != null
         ? { workspace_status: lease.workspace_status }
+        : {}),
+      ...(lease.preserve_state != null
+        ? { preserve_state: lease.preserve_state }
+        : {}),
+      ...(lease.seat_state_status != null
+        ? { seat_state_status: lease.seat_state_status }
         : {}),
       ...(lease.seat_work_max_bytes != null
         ? { seat_work_max_bytes: lease.seat_work_max_bytes }

@@ -694,6 +694,44 @@ describe("ComputerEngine", () => {
     assert.equal(engine.getSeatWorkMaxBytes(), 268435456);
   });
 
+  it("passes preserve_state and surfaces seat_state fields", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        assert.deepEqual(body, {
+          agent_id: "ce",
+          job_id: "ps-job",
+          ttl_sec: 600,
+          workspace_id: "ws-1",
+          preserve_state: true,
+        });
+        return {
+          status: 200,
+          json: {
+            ...leaseJson(),
+            kind: "desktop",
+            seat_id: "desk1",
+            workspace_id: "ws-1",
+            workspace_status: "ready",
+            preserve_state: true,
+            seat_state_status: "ready",
+          },
+        };
+      },
+    });
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      agentId: "ce",
+      fetch: fetchImpl,
+    });
+    const lease = await engine.execute({
+      type: "lease",
+      params: { job_id: "ps-job", workspace_id: "ws-1", preserve_state: true },
+    });
+    assert.equal(lease.success, true);
+    assert.equal(lease.data?.preserve_state, true);
+    assert.equal(lease.data?.seat_state_status, "ready");
+  });
+
   it("wait_workspace polls until ready", async () => {
     let beats = 0;
     const fetchImpl = mockGateway({

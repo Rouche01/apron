@@ -48,7 +48,7 @@ from billing import (
 )
 from inventory import SeatKind, load_workers
 from lease_state import LeaseStateStore
-from pool import SeatPinError, SessionPool, WorkspaceStatus
+from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
@@ -236,11 +236,80 @@ def _finish_pending_videos() -> None:
             pool.destroy_ephemeral(item.destroy_handle)
 
 
+def _perform_seat_state_export(
+    item: SeatStateExport,
+) -> tuple[bool, str | None]:
+    """Snapshot a worker's Firefox profile into its workspace (never raises)."""
+    if item.tenant_id is not None and not workspaces.belongs_to_tenant(
+        item.workspace_id, item.tenant_id
+    ):
+        return False, "workspace not accessible to tenant"
+    try:
+        status, data = pool.worker_post(
+            item.worker_url,
+            "/session/state/export",
+            {},
+            timeout=_WORK_IO_TIMEOUT,
+        )
+    except Exception as e:
+        return False, f"worker export request failed: {e}"
+    if status >= 400:
+        return False, f"worker export failed status={status} detail={data}"
+    if not isinstance(data, dict) or not isinstance(data.get("tar_b64"), str):
+        return False, "worker export missing tar_b64"
+    try:
+        raw = base64.b64decode(data["tar_b64"])
+    except Exception as e:
+        return False, f"invalid tar_b64: {e}"
+    sha = data.get("sha256") if isinstance(data.get("sha256"), str) else None
+    version = data.get("format_version")
+    try:
+        fmt_version = int(version) if version is not None else 1
+    except (TypeError, ValueError):
+        fmt_version = 1
+    try:
+        workspaces.put_seat_state(
+            item.workspace_id,
+            raw,
+            sha256=sha,
+            format_version=fmt_version,
+            partial=bool(data.get("partial")),
+        )
+    except (WorkspaceNotFound, WorkspaceQuotaExceeded, ValueError) as e:
+        return False, str(e)
+    except Exception as e:
+        return False, str(e)
+    return True, None
+
+
+def _finish_seat_state_exports() -> None:
+    """Export snapshots queued by the parked-idle sweep, then destroy pods."""
+    for item in pool.drain_seat_state_exports():
+        try:
+            ok, err = _perform_seat_state_export(item)
+            if ok:
+                logger.info(
+                    "seat state exported session=%s workspace=%s",
+                    item.session_id,
+                    item.workspace_id,
+                )
+            else:
+                logger.warning(
+                    "seat state export failed session=%s workspace=%s: %s",
+                    item.session_id,
+                    item.workspace_id,
+                    err,
+                )
+        finally:
+            pool.destroy_ephemeral(item.destroy_handle)
+
+
 def _reap_cycle() -> None:
     """One reaper tick: sweep parks, pull videos, finalize journals, TTL sweep."""
     # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
     urls = pool.sweep_expired()
     _finish_pending_videos()
+    _finish_seat_state_exports()
     for sid in pool.drain_recording_finalizes():
         recordings.finalize(sid)
     for worker_url in urls:
@@ -464,6 +533,15 @@ class LeaseRequest(BaseModel):
             "same id on soft park / recycle (never creates a new workspace)."
         ),
     )
+    preserve_state: bool | None = Field(
+        default=None,
+        description=(
+            "Desktop only, requires workspace_id: opt-in snapshot of the Firefox "
+            "profile (cookies, logins, tabs) into the workspace on recycle / "
+            "parked-idle sweep, restored on the next fresh lease of that workspace. "
+            "Persists browser credentials in the workspace — off by default."
+        ),
+    )
     seat_work_max_bytes: int | None = Field(
         default=None,
         ge=1,
@@ -488,6 +566,8 @@ class LeaseResponse(BaseModel):
     record_video: bool = False
     workspace_id: str | None = None
     workspace_status: WorkspaceStatus = "none"
+    preserve_state: bool = False
+    seat_state_status: str = "none"
     seat_work_max_bytes: int | None = None
 
 
@@ -536,6 +616,9 @@ def _lease_response(info) -> LeaseResponse:
     status = getattr(info, "workspace_status", None) or "none"
     if status not in ("none", "importing", "ready", "failed"):
         status = "none"
+    seat_status = getattr(info, "seat_state_status", None) or "none"
+    if seat_status not in ("none", "restoring", "ready", "error"):
+        seat_status = "none"
     return LeaseResponse(
         session_id=info.session_id,
         api_base=_api_base(info.session_id),
@@ -549,6 +632,8 @@ def _lease_response(info) -> LeaseResponse:
         record_video=bool(getattr(info, "record_video", False)),
         workspace_id=getattr(info, "workspace_id", None) or None,
         workspace_status=status,  # type: ignore[arg-type]
+        preserve_state=bool(getattr(info, "preserve_state", False)),
+        seat_state_status=seat_status,
         seat_work_max_bytes=getattr(info, "seat_work_max_bytes", None),
     )
 
@@ -605,6 +690,126 @@ def _schedule_workspace_import(session_id: str, workspace_id: str) -> None:
             if _workspace_import_gens.get(session_id) != gen:
                 return
         if pool.set_workspace_status(session_id, "ready"):
+            logger.info(
+                "workspace import ready session=%s workspace=%s",
+                session_id,
+                workspace_id,
+            )
+
+    _workspace_import_pool.submit(_run)
+
+
+def _prepare_seat(session_id: str, workspace_id: str | None) -> None:
+    """Restore profile (fail-open), start Firefox, import workspace work dir.
+
+    Raises HTTPException when `begin` or the work-dir import fails (fail-closed
+    recycle via `_abort_fresh_lease`). Profile restore failures are logged and
+    the fresh profile is used instead.
+    """
+    restored = False
+    restore_attempted = False
+    if workspace_id:
+        try:
+            got = workspaces.get_seat_state(workspace_id)
+        except Exception as e:
+            logger.warning(
+                "seat state read failed session=%s workspace=%s: %s",
+                session_id,
+                workspace_id,
+                e,
+            )
+            got = None
+        if got is not None:
+            raw, _entry = got
+            restore_attempted = True
+            tar_b64 = base64.b64encode(raw).decode("ascii")
+            try:
+                status, data = pool.proxy_post(
+                    session_id,
+                    "/session/state/import",
+                    {"tar_b64": tar_b64},
+                    timeout=_WORK_IO_TIMEOUT,
+                    allow_parked=True,
+                )
+                if status >= 400:
+                    raise RuntimeError(f"worker status={status} detail={data}")
+                restored = True
+            except Exception as e:
+                logger.warning(
+                    "seat state restore failed (fail-open) session=%s workspace=%s: %s",
+                    session_id,
+                    workspace_id,
+                    e,
+                )
+    if restore_attempted and not restored:
+        pool.set_seat_state_status(session_id, "error")
+
+    status, data = pool.proxy_post(
+        session_id,
+        "/session/begin",
+        {},
+        timeout=_WORK_IO_TIMEOUT,
+        allow_parked=True,
+    )
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=data)
+    if not isinstance(data, dict) or data.get("ok") is False:
+        raise HTTPException(status_code=502, detail="worker begin failed")
+
+    if workspace_id:
+        _import_workspace_to_session(
+            session_id, workspace_id, replace=True, allow_parked=True
+        )
+    if restored:
+        pool.set_seat_state_status(session_id, "ready")
+    elif not restore_attempted:
+        pool.set_seat_state_status(session_id, "none")
+
+
+def _schedule_prepare_seat(session_id: str, workspace_id: str | None) -> None:
+    """Async fresh-claim prepare (state restore + begin + workspace import)."""
+    with _workspace_import_gens_lock:
+        gen = _workspace_import_gens.get(session_id, 0) + 1
+        _workspace_import_gens[session_id] = gen
+
+    def _fail(status: int | None, detail: Any, error: str | None) -> None:
+        with _workspace_import_gens_lock:
+            if _workspace_import_gens.get(session_id) != gen:
+                return
+        if status is not None:
+            logger.warning(
+                "seat prepare failed session=%s workspace=%s status=%s detail=%s",
+                session_id,
+                workspace_id,
+                status,
+                detail,
+            )
+        else:
+            logger.warning(
+                "seat prepare failed session=%s workspace=%s: %s",
+                session_id,
+                workspace_id,
+                error,
+            )
+        if workspace_id:
+            pool.set_workspace_status(session_id, "failed")
+        else:
+            pool.set_seat_state_status(session_id, "error")
+        _abort_fresh_lease(session_id)
+
+    def _run() -> None:
+        try:
+            _prepare_seat(session_id, workspace_id)
+        except HTTPException as e:
+            _fail(e.status_code, e.detail, None)
+            return
+        except Exception as e:
+            _fail(None, None, str(e))
+            return
+        with _workspace_import_gens_lock:
+            if _workspace_import_gens.get(session_id) != gen:
+                return
+        if workspace_id and pool.set_workspace_status(session_id, "ready"):
             logger.info(
                 "workspace import ready session=%s workspace=%s",
                 session_id,
@@ -1280,6 +1485,7 @@ def create_session(
     job_id = body.job_id or x_job_id
     kind: SeatKind = body.kind
     workspace_id = (body.workspace_id or "").strip() or None
+    preserve_state = bool(body.preserve_state) if body.preserve_state is not None else False
     if workspace_id and kind == "phone":
         raise HTTPException(
             status_code=400,
@@ -1287,6 +1493,24 @@ def create_session(
                 "ok": False,
                 "error": "workspace_id is desktop-only",
                 "code": "workspace_phone_unsupported",
+            },
+        )
+    if preserve_state and kind == "phone":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "error": "preserve_state is desktop-only",
+                "code": "preserve_state_phone_unsupported",
+            },
+        )
+    if preserve_state and not workspace_id:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "error": "preserve_state requires workspace_id",
+                "code": "preserve_state_requires_workspace",
             },
         )
     # Validate workspace before claim so we do not burn a seat on 404.
@@ -1328,6 +1552,7 @@ def create_session(
             seat_work_max_bytes=body.seat_work_max_bytes,
             workspace_id=workspace_id,
             new_seat=bool(body.new_seat),
+            preserve_state=preserve_state,
         )
     except SeatPinError as e:
         status = {
@@ -1392,7 +1617,7 @@ def create_session(
     )
     info.record_video = video_recording
 
-    # Fresh free claim + workspace_id → stash + async import (do not block lease).
+    # Fresh free claim + workspace_id → stash + async prepare (do not block lease).
     if workspace_id and not info.reattached:
         pool.set_workspace_attach(
             info.session_id,
@@ -1403,17 +1628,20 @@ def create_session(
         info.workspace_id = workspace_id
         info.workspace_auto_export = bool(body.workspace_auto_export)
         info.workspace_status = "importing"
-        _schedule_workspace_import(info.session_id, workspace_id)
     elif info.reattached:
         # Echo whatever survived park (LeaseState); ignore request workspace_id.
         attached, auto = pool.get_workspace_attach(info.session_id)
         info.workspace_id = attached
         info.workspace_auto_export = auto
         info.workspace_status = pool.get_workspace_status(info.session_id)
+    if not info.reattached and info.kind == "desktop":
+        # Lazy Firefox start + optional profile restore on every fresh desktop claim.
+        _schedule_prepare_seat(info.session_id, workspace_id)
 
     logger.info(
         "leased session=%s kind=%s seat=%s agent=%s job=%s worker=%s recording=%s "
-        "record_video=%s workspace=%s status=%s auto_export=%s tenant=%s",
+        "record_video=%s workspace=%s status=%s auto_export=%s preserve_state=%s "
+        "seat_state=%s tenant=%s",
         info.session_id,
         info.kind,
         info.seat_id,
@@ -1425,6 +1653,8 @@ def create_session(
         info.workspace_id or "-",
         getattr(info, "workspace_status", "none"),
         info.workspace_auto_export,
+        getattr(info, "preserve_state", False),
+        getattr(info, "seat_state_status", "none"),
         tenant_id or "-",
     )
     return _lease_response(info)
@@ -1475,11 +1705,22 @@ def delete_session(
     session_id: str,
     ctx: TenantDep,
     recycle: Annotated[bool, Query(description="Wipe Firefox and free the worker")] = False,
+    preserve_state: Annotated[
+        bool | None,
+        Query(
+            description=(
+                "Override the lease-time preserve_state flag for this recycle "
+                "export (requires an attached workspace_id)"
+            )
+        ),
+    ] = None,
 ):
     """Soft release parks the warm seat. Pass recycle=true to wipe and free."""
     _require_session_access(ctx, session_id)
     if recycle:
-        return _recycle_session(session_id)
+        return _recycle_session(
+            session_id, preserve_state_override=preserve_state
+        )
     _maybe_auto_export_workspace(session_id)
     info = pool.release(session_id)
     if not info:
@@ -1500,9 +1741,32 @@ def delete_session(
     return {"ok": True, "session_id": session_id, "parked": True}
 
 
-def _recycle_session(session_id: str) -> dict:
+def _recycle_session(
+    session_id: str, *, preserve_state_override: bool | None = None
+) -> dict:
     _maybe_auto_export_workspace(session_id)
     _cancel_workspace_import(session_id)
+    # Claim the snapshot transition before the slot leaves the pool (idempotent).
+    export = pool.claim_seat_state_export(
+        session_id, override=preserve_state_override
+    )
+    export_ok: bool | None = None
+    export_err: str | None = None
+    if export is not None:
+        export_ok, export_err = _perform_seat_state_export(export)
+        if export_ok:
+            logger.info(
+                "seat state exported session=%s workspace=%s",
+                session_id,
+                export.workspace_id,
+            )
+        else:
+            logger.warning(
+                "seat state export failed session=%s workspace=%s: %s",
+                session_id,
+                export.workspace_id,
+                export_err,
+            )
     held = pool.held_worker(session_id)
     video = pool.take_video_recording(session_id) if held else None
     worker_url = pool.recycle(session_id)
@@ -1518,14 +1782,32 @@ def _recycle_session(session_id: str) -> dict:
     _finalize_recording(session_id)
     pool.reset_worker(worker_url, hard=True)
     logger.info("recycled session=%s worker=%s", session_id, worker_url)
-    return {"ok": True, "session_id": session_id, "recycled": True}
+    body: dict = {"ok": True, "session_id": session_id, "recycled": True}
+    if export is not None:
+        body["seat_state_exported"] = bool(export_ok)
+        if export_err:
+            body["seat_state_error"] = export_err
+    return body
+
+
+class RecycleBody(BaseModel):
+    preserve_state: bool | None = Field(
+        default=None,
+        description=(
+            "Override the lease-time preserve_state flag for this recycle "
+            "export (requires an attached workspace_id)"
+        ),
+    )
 
 
 @app.post("/v1/sessions/{session_id}/recycle", tags=["sessions"])
-def recycle_session(session_id: str, ctx: TenantDep):
+def recycle_session(
+    session_id: str, ctx: TenantDep, body: RecycleBody | None = None
+):
     """Wipe Firefox and free the worker (from leased or parked)."""
     _require_session_access(ctx, session_id)
-    return _recycle_session(session_id)
+    override = body.preserve_state if body is not None else None
+    return _recycle_session(session_id, preserve_state_override=override)
 
 
 @app.get("/v1/sessions/{session_id}/screenshot", tags=["observe"])

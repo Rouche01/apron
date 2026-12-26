@@ -81,6 +81,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 "bytes": len(png),
                 "seat_work": {"used_bytes": len(png), "max_bytes": 256, "ok": True},
             }
+        if path in ("/session/begin", "/session/state/import"):
+            return 200, {"ok": True}
         return 404, {"detail": "nope"}
 
     monkeypatch.setattr(pool, "proxy_get", fake_proxy_get)
@@ -161,6 +163,8 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return 404, {"detail": "nope"}
 
     def fake_proxy_post(session_id: str, path: str, body=None, *, timeout=None, allow_parked=False):
+        if path in ("/session/begin", "/session/state/import"):
+            return 200, {"ok": True}
         if path == "/work/import":
             gate = import_gate.get("event")
             if isinstance(gate, threading.Event):

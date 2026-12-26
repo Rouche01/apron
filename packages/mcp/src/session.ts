@@ -41,6 +41,7 @@ export const MAX_WORKSPACE_WAIT_TIMEOUT_MS = 120_000;
 export const DEFAULT_WORKSPACE_PROGRESS_SLICE_MS = 1_000;
 export const STATE_FILE_VERSION = 1;
 export type ExitPolicy = "park" | "recycle" | "none";
+export type SeatStateStatus = "none" | "restoring" | "ready" | "error";
 export const DEFAULT_ON_EXIT_POLICY: ExitPolicy = "park";
 
 /** Random per-process job id (isolates this host process from other conversations). */
@@ -116,6 +117,7 @@ export interface StickyLeaseOptions {
   recordVideo?: boolean;
   workspaceId?: string;
   workspaceAutoExport?: boolean;
+  preserveState?: boolean;
   seatWorkMaxBytes?: number;
 }
 
@@ -162,6 +164,8 @@ export interface StickyLeaseRecord {
   record_video: boolean | null;
   workspace_id: string | null;
   workspace_status: ComputerWorkspaceStatus | null;
+  preserve_state: boolean | null;
+  seat_state_status: SeatStateStatus | null;
   seat_work_max_bytes: number | null;
   agent_id: string;
   job_id: string;
@@ -198,6 +202,8 @@ export interface StickySessionStatus {
   record_video: boolean | null;
   workspace_id: string | null;
   workspace_status: ComputerWorkspaceStatus | null;
+  preserve_state: boolean | null;
+  seat_state_status: SeatStateStatus | null;
   seat_work_max_bytes: number | null;
   parked_session_id: string | null;
   gateway_url: string;
@@ -296,6 +302,15 @@ function workspaceStatusField(value: unknown): ComputerWorkspaceStatus | null {
     value === "importing" ||
     value === "ready" ||
     value === "failed"
+    ? value
+    : null;
+}
+
+function seatStateStatusField(value: unknown): SeatStateStatus | null {
+  return value === "none" ||
+    value === "restoring" ||
+    value === "ready" ||
+    value === "error"
     ? value
     : null;
 }
@@ -514,6 +529,8 @@ export class StickySession {
       record_video: this.active?.record_video ?? null,
       workspace_id: this.active?.workspace_id ?? null,
       workspace_status: this.active?.workspace_status ?? null,
+      preserve_state: this.active?.preserve_state ?? null,
+      seat_state_status: this.active?.seat_state_status ?? null,
       seat_work_max_bytes: this.active?.seat_work_max_bytes ?? null,
       parked_session_id: this.getParkedSessionId(),
       gateway_url: this.gatewayUrl,
@@ -535,7 +552,7 @@ export class StickySession {
     const agentId = options.agentId?.trim() || this.agentId;
     const jobId = options.jobId?.trim() || this.defaultJobId;
     const ttlSec = normalizeTtl(options.ttlSec, this.defaultTtlSec);
-    const params: ComputerActionParams = {
+    const params: ComputerActionParams & { preserve_state?: boolean } = {
       agent_id: agentId,
       job_id: jobId,
       ttl_sec: ttlSec,
@@ -551,6 +568,9 @@ export class StickySession {
     if (workspaceId) params.workspace_id = workspaceId;
     if (typeof options.workspaceAutoExport === "boolean") {
       params.workspace_auto_export = options.workspaceAutoExport;
+    }
+    if (typeof options.preserveState === "boolean") {
+      params.preserve_state = options.preserveState;
     }
     if (
       options.seatWorkMaxBytes != null &&
@@ -1248,6 +1268,16 @@ export class StickySession {
           : null) ??
         getters?.getWorkspaceStatus?.() ??
         prev?.workspace_status ??
+        null,
+      preserve_state:
+        (has("preserve_state") ? booleanField(data?.preserve_state) : null) ??
+        prev?.preserve_state ??
+        null,
+      seat_state_status:
+        (has("seat_state_status")
+          ? seatStateStatusField(data?.seat_state_status)
+          : null) ??
+        prev?.seat_state_status ??
         null,
       seat_work_max_bytes:
         (has("seat_work_max_bytes")

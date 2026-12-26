@@ -90,6 +90,7 @@ def lease_burst(
     job_id: str | None,
     ttl: int,
     seat_work_max_bytes: int | None = None,
+    preserve_state: bool = False,
 ) -> Any | None:
     """Spawn an ephemeral seat when reserved inventory is exhausted.
 
@@ -151,6 +152,7 @@ def lease_burst(
             ephemeral=True,
             factory_handle=spawned.handle,
             provider=provider,
+            preserve_state=bool(preserve_state),
             seat_work_capacity_bytes=inject_max,
             seat_work_max_bytes=inject_max,
         )
@@ -187,6 +189,7 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
     Adopt Ready desktop ∩ state; destroy orphans / not-Ready / phone / over-cap.
     On list_live failure: log and skip (no adopts, keep deferred).
     """
+    from lease_state import apply_row_to_slot
     from pool import WorkerSlot
 
     factory = host._factory
@@ -246,22 +249,11 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
                 inventory_vnc_url=row.inventory_vnc_url or row.vnc_url or w.vnc_url,
                 kind="desktop",
                 seat_id=w.seat_id,
-                state=row.state,
-                session_id=row.session_id,
-                agent_id=row.agent_id,
-                job_id=row.job_id,
-                expires_at=row.expires_at,
-                parked_at=row.parked_at,
-                tenant_id=row.tenant_id,
                 ephemeral=True,
                 factory_handle=w.handle or row.factory_handle,
-                provider=row.provider,
-                provider_session_id=row.provider_session_id,
-                cloud_watch_url=row.cloud_watch_url,
-                cloud_unlock=row.cloud_unlock,
-                bound_serial=row.bound_serial,
                 warm_spawned=False,
             )
+            apply_row_to_slot(slot, row)
             if slot.state == "leased" and slot.expires_at is None:
                 # Invalid leased row — park so TTL sweep can reclaim.
                 slot.state = "parked"
