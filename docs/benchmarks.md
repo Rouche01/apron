@@ -50,3 +50,16 @@ Full JSON: [`benchmarks/after-input-ergonomics-2026-12-26.json`](benchmarks/afte
 - Scripted e2e `open_url`: **9.50 s, 13 tool calls** (saves the address-bar dance)
 
 Takeaway: plumbing latency is unchanged; the `open_url` action cuts the scripted flow from 16 to 13 tool calls with no wall-time regression.
+
+## Screenshot downscale sweep — 2026-12-26
+
+Run: `python3 scripts/bench-cua.py --iterations 1 --skip-e2e --screenshot-scales 1,0.75,0.5 --screenshot-repeats 3 --json ...` on the same local stack. Full JSON: [`benchmarks/screenshot-sweep-2026-12-26.json`](benchmarks/screenshot-sweep-2026-12-26.json).
+
+| Scale | Image dims | PNG bytes (p50) | Screenshot p50 (ms) | Click accuracy |
+|---|---|---:|---:|---|
+| 1.0 | 1280×720 | 46,396 | 44.6 | pass |
+| 0.75 | 960×540 | 39,616 | 135.5 | pass |
+| 0.5 | 640×360 | 22,336 | 125.9 | pass |
+
+- Accuracy check: fixture page with a right-half click target; clicking using downscaled-image coordinates landed correctly at every scale (`click_landed: true`), confirming the worker maps back to display pixels.
+- Bytes drop to ~50% at 0.5×; the current ffmpeg subprocess downscale costs ~+80–90 ms per screenshot. Keep downscaling **opt-in** (no default change) until/unless encode cost is optimized (e.g. Pillow/ffmpeg tuning).
