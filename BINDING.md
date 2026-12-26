@@ -330,7 +330,7 @@ curl -s -H "$AUTH" -H 'Content-Type: application/json' \
 
 Typed wrapper around the same `/v1` routes. **No LLM inside** — pass screenshots to your model, then `execute({ type: "action" | "utility", … })`.
 
-Compatibility: client **0.1.x** (utility + lease `record` from **0.1.3**; lease `record_video` from **0.1.6**) targets gateway OpenAPI **0.3.x+** / [`docs/v1.md`](docs/v1.md). Breaking `/v1` changes need a new API prefix or a client major bump.
+Compatibility: client **0.1.x** (utility + lease `record` from **0.1.3**; lease `record_video` from **0.1.6**; lease `preserve_state` + `seat_state_status` from **0.1.8**) targets gateway OpenAPI **0.3.x+** / [`docs/v1.md`](docs/v1.md). Breaking `/v1` changes need a new API prefix or a client major bump.
 
 ```bash
 npm install @useapron/client

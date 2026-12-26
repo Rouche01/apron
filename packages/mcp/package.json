@@ -1,6 +1,6 @@
 {
   "name": "@useapron/mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "MCP stdio server for Apron: lease, observe, act, and manage workspaces via @useapron/client",
   "license": "Apache-2.0",
   "type": "module",
