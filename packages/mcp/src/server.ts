@@ -23,7 +23,7 @@ import { registerPhoneTools } from "./tools/phone.js";
 import { registerWorkspaceTools } from "./tools/workspace.js";
 
 export const SERVER_NAME = "@useapron/mcp";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 export const VERSION_TOOL_NAME = "apron_version";
 
