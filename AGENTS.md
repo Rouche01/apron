@@ -281,4 +281,8 @@ Phone HITL Watch contract (this runtime): Compose `scrcpy-web` on `:6083` is **r
 POST /v1/sessions → screenshot → model → POST .../action → … → DELETE /v1/sessions/{id}
 ```
 
+## Apron CUA recipe (MCP hosts / pi)
+
+Gold path: `apron_workspace_create` → `apron_lease { workspace_id, workspace_auto_export: true }` → work (`computer_screenshot` → `computer_click` / `computer_type` / `computer_key` / `computer_scroll`, verify, export if needed) → `apron_recycle` when done. Seats are sticky per host process (`job_id` defaults to a random per-process id; pass a stable `job_id` / `APRON_JOB_ID` or pin `seat_id` to resume across restarts). `apron_park` = pause (warm, still holds a seat slot until `PARKED_TTL_SEC`); `apron_recycle` = done (wipes + frees now). Announce every release; preference: recycle when the user is finished, park + ask when unsure. On exit `APRON_ON_EXIT=park|recycle|none` applies (phone seats always recycle; stdin EOF/transport close is hooked too).
+
 See `BINDING.md` for curl / Python / fetch examples and tool JSON; MCP hosts lease/drive the same loop via `@useapron/mcp` (`pi mcp add apron -- npx -y @useapron/mcp`, BINDING.md §8).

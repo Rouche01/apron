@@ -71,6 +71,8 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 Example: `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
 
+**Parked seats hold a slot.** A parked (soft-released) seat still counts against `max_concurrent_leases` and stays warm until `PARKED_TTL_SEC` (default 1800s). Hosted / pay-per-use deploys should prefer a shorter parked window (300–600s) so abandoned sessions free quickly; `APRON_ON_EXIT=recycle` on MCP hosts frees the seat immediately on exit. Parked seconds are not billed yet (metering is a proposal — see `docs/metering-plan.md`); cloud phone seats keep vendor billing while parked.
+
 ### What fuller elasticity would look like (later)
 
 1. Shared pool / optional empty allowlist + burst under the same concurrent cap  

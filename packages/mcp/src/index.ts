@@ -15,20 +15,36 @@ import {
 } from "./session.js";
 
 /**
- * Park any active lease (bounded ≤ 2s) on SIGTERM/SIGINT, then exit.
- * A second signal follows the default terminate behavior because listeners are
- * registered with `once`.
+ * Apply the exit policy (`APRON_ON_EXIT`, bounded ≤ 2s) on signals AND on
+ * stdin EOF / transport close — a normal MCP host shutdown closes stdin, so
+ * signals alone leak the seat until the gateway TTL expires.
  */
-export function installSignalHandlers(session: StickySession): void {
-  const shutdown = (signal: NodeJS.Signals): void => {
+function createShutdown(session: StickySession): (reason: string) => void {
+  let shuttingDown = false;
+  return (reason: string): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.error(
-      `[apron-mcp] ${signal} received; parking active lease (max ${MAX_PARK_ON_EXIT_TIMEOUT_MS}ms)`
+      `[apron-mcp] ${reason}; applying exit policy (max ${MAX_PARK_ON_EXIT_TIMEOUT_MS}ms)`
     );
     void session
-      .parkOnExit(MAX_PARK_ON_EXIT_TIMEOUT_MS)
+      .releaseOnExit(MAX_PARK_ON_EXIT_TIMEOUT_MS)
+      .then((result) => {
+        if (result.action === "none") {
+          console.error("[apron-mcp] exit policy none; seat left as-is");
+        } else if (result.released) {
+          console.error(
+            `[apron-mcp] ${result.action} completed on exit for session ${session.getLastLeaseInfo()?.session_id ?? ""}`
+          );
+        } else if (result.error) {
+          console.error(
+            `[apron-mcp] ${result.action}-on-exit failed: ${result.error}`
+          );
+        }
+      })
       .catch((error: unknown) => {
         console.error(
-          "[apron-mcp] park-on-exit error:",
+          "[apron-mcp] release-on-exit error:",
           error instanceof Error ? error.message : error
         );
       })
@@ -36,8 +52,14 @@ export function installSignalHandlers(session: StickySession): void {
         process.exit(0);
       });
   };
+}
+
+export function installSignalHandlers(session: StickySession): void {
+  const shutdown = createShutdown(session);
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("SIGINT", () => shutdown("SIGINT"));
+  process.stdin.once("end", () => shutdown("stdin EOF"));
+  process.stdin.once("close", () => shutdown("stdin closed"));
 }
 
 export async function main(): Promise<void> {
