@@ -174,7 +174,14 @@ MCP depends on `@useapron/client` and `@modelcontextprotocol/sdk` (`^1`). **Neve
 - [ ] Refresh lock from the registry: `cd packages/mcp && rm -rf node_modules && npm install`
 - [ ] Set MCP `version` if needed; update package README pins
 - [ ] Merge to `main` and wait for CI (`mcp-tests` installs the published client from the lockfile)
-- [ ] Tag and push (manual — `scripts/release-npm.sh` currently accepts `client` or `seat` only):
+- [ ] Tag and push (preferred — client `@useapron/client` must already be on npm when the range changed):
+
+```bash
+scripts/release-npm.sh mcp X.Y.Z --dry-run
+scripts/release-npm.sh mcp X.Y.Z
+```
+
+Manual equivalent:
 
 ```bash
 git checkout main && git pull --ff-only origin main
@@ -196,4 +203,4 @@ npm view @useapron/mcp version
 npm view @useapron/mcp@X.Y.Z dist-tags
 ```
 
-Helper scripts: [`scripts/release-runtime.sh`](../scripts/release-runtime.sh), [`scripts/release-npm.sh`](../scripts/release-npm.sh) (`client` / `seat` only).
+Helper scripts: [`scripts/release-runtime.sh`](../scripts/release-runtime.sh), [`scripts/release-npm.sh`](../scripts/release-npm.sh) (`client` / `seat` / `mcp`).
