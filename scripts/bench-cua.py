@@ -190,7 +190,7 @@ def run_plumbing(gw: Gateway, iterations: int) -> dict:
     }
 
 
-def run_e2e(gw: Gateway, settle_ms: int, url: str) -> dict:
+def run_e2e(gw: Gateway, settle_ms: int, url: str, *, use_open_url: bool = False) -> dict:
     """Scripted HN-style task: open URL, screenshot, scroll, write file, recycle."""
     start = time.perf_counter()
     calls_before = gw.calls
@@ -203,10 +203,13 @@ def run_e2e(gw: Gateway, settle_ms: int, url: str) -> dict:
         def act(payload: dict) -> None:
             gw.request("POST", f"/v1/sessions/{session_id}/action", payload)
 
-        act({"type": "key", "text": "ctrl+l"})
-        act({"type": "type", "text": url})
-        act({"type": "key", "text": "Return"})
-        time.sleep(settle_ms / 1000.0)
+        if use_open_url:
+            act({"type": "open_url", "text": url, "settle_ms": settle_ms})
+        else:
+            act({"type": "key", "text": "ctrl+l"})
+            act({"type": "type", "text": url})
+            act({"type": "key", "text": "Return"})
+            time.sleep(settle_ms / 1000.0)
         gw.request("GET", f"/v1/sessions/{session_id}/screenshot")
         act({"type": "scroll", "direction": "down", "amount": 5})
         act({"type": "scroll", "direction": "up", "amount": 5})
@@ -229,6 +232,7 @@ def run_e2e(gw: Gateway, settle_ms: int, url: str) -> dict:
         "tool_calls": gw.calls - calls_before,
         "settle_ms": settle_ms,
         "url": url,
+        "mode": "open_url" if use_open_url else "key_type_key",
         "workspace_id": workspace_id,
     }
 
@@ -258,8 +262,14 @@ def main() -> int:
 
     if not args.skip_e2e:
         result["e2e"] = run_e2e(gw, args.settle_ms, args.url)
+        result["e2e_open_url"] = run_e2e(gw, args.settle_ms, args.url, use_open_url=True)
         print("\n== end-to-end scripted task ==")
-        print(f"  wall_ms={result['e2e']['wall_ms']} tool_calls={result['e2e']['tool_calls']}")
+        for key in ("e2e", "e2e_open_url"):
+            row = result[key]
+            print(
+                f"  {row['mode']:12s} wall_ms={row['wall_ms']} "
+                f"tool_calls={row['tool_calls']}"
+            )
 
     if args.json_path:
         Path(args.json_path).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
