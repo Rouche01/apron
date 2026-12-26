@@ -78,6 +78,13 @@ export type ComputerWorkspaceStatus =
   | "ready"
   | "failed";
 
+/** Lazy Firefox/profile restore outcome on a fresh desktop lease. */
+export type ComputerSeatStateStatus =
+  | "none"
+  | "restoring"
+  | "ready"
+  | "error";
+
 export interface ComputerLeaseParams {
   agent_id?: string;
   job_id?: string;
@@ -101,6 +108,12 @@ export interface ComputerLeaseParams {
   /** With workspace_id: mirror-export that id on park/recycle (default false). */
   workspace_auto_export?: boolean;
   /**
+   * Desktop only, requires workspace_id: opt-in snapshot of the Firefox profile
+   * (cookies, logins, tabs) into the workspace on recycle / parked-idle sweep,
+   * restored on the next fresh lease of that workspace (default false).
+   */
+  preserve_state?: boolean;
+  /**
    * Desktop: require seat_work capacity ≥ this many bytes (filters warm / burst-injects).
    */
   seat_work_max_bytes?: number;
@@ -123,6 +136,8 @@ export interface ComputerActionParams {
   workspace_id?: string;
   /** lease — auto mirror-export attached id on park/recycle */
   workspace_auto_export?: boolean;
+  /** lease — snapshot the Firefox profile on recycle (desktop; needs workspace_id) */
+  preserve_state?: boolean;
   /** lease — min seat work capacity (desktop) */
   seat_work_max_bytes?: number;
   /**
@@ -201,6 +216,10 @@ export interface ComputerLeaseInfo {
   workspace_id?: string | null;
   /** Async import status (`importing` → `ready`). */
   workspace_status?: ComputerWorkspaceStatus | string | null;
+  /** Opt-in Firefox profile preservation on wipe paths. */
+  preserve_state?: boolean | null;
+  /** Profile restore outcome for this fresh claim (`none|restoring|ready|error`). */
+  seat_state_status?: ComputerSeatStateStatus | string | null;
   /** Effective hot-disk ceiling for this lease (desktop). */
   seat_work_max_bytes?: number | null;
 }

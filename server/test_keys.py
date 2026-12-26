@@ -26,6 +26,7 @@ def test_key_action_normalizes_before_xdotool(monkeypatch):
         calls.append(args)
 
     monkeypatch.setattr(worker_app, "xdo", fake_xdo)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
 
     client = TestClient(worker_app.app)
     resp = client.post("/action", json={"type": "key", "text": "ctrl+enter"})
@@ -35,6 +36,7 @@ def test_key_action_normalizes_before_xdotool(monkeypatch):
 
 def test_key_action_requires_text(monkeypatch):
     monkeypatch.setattr(worker_app, "xdo", lambda *a: None)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
     client = TestClient(worker_app.app)
     resp = client.post("/action", json={"type": "key"})
     assert resp.status_code == 400

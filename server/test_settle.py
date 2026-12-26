@@ -10,6 +10,7 @@ import app as worker_app
 def _client(monkeypatch) -> tuple[TestClient, list[float]]:
     sleeps: list[float] = []
     monkeypatch.setattr(worker_app, "xdo", lambda *a: None)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
     monkeypatch.setattr(worker_app.time, "sleep", lambda seconds: sleeps.append(seconds))
     return TestClient(worker_app.app), sleeps
 

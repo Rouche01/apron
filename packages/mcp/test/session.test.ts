@@ -851,6 +851,43 @@ describe("StickySession", () => {
     assert.equal(raw.kind, "desktop");
   });
 
+  it("forwards preserve_state and surfaces seat_state_status", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const engine: StickySessionEngine = {
+      execute(action) {
+        if (action.type === "lease") {
+          seen.push(action.params as Record<string, unknown>);
+          return Promise.resolve({
+            success: true,
+            data: leaseData({
+              preserve_state: true,
+              seat_state_status: "ready",
+              workspace_id: "ws-1",
+              workspace_status: "ready",
+            }),
+          });
+        }
+        return Promise.resolve({ success: false, error: `unexpected ${action.type}` });
+      },
+    };
+    const session = new StickySession({
+      engine,
+      gatewayUrl: "http://gw",
+      stateDir: tempStateDir(),
+      heartbeatIntervalMs: 60_000,
+      log: () => {},
+    });
+    const result = await session.lease({
+      workspaceId: "ws-1",
+      preserveState: true,
+    });
+    assert.equal(result.success, true);
+    assert.equal(seen[0]?.preserve_state, true);
+    const status = session.getStatus();
+    assert.equal(status.preserve_state, true);
+    assert.equal(status.seat_state_status, "ready");
+  });
+
   it("honors APRON_STATE_DIR for persisted parked state", async () => {
     const envDir = tempStateDir();
     const previous = process.env.APRON_STATE_DIR;

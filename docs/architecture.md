@@ -44,7 +44,7 @@ flowchart TB
   subgraph host["Host — Compose service or k3s Job"]
     subgraph c["Desktop container"]
       X["Xvfb :1<br/>virtual display"]
-      D["XFCE + Firefox"]
+      D["XFCE<br/>(Firefox starts on lease)"]
       V["x11vnc → :5900"]
       N["websockify + noVNC :6080"]
       API["FastAPI :8000<br/>screenshot / action / utility"]
@@ -68,6 +68,8 @@ flowchart TB
 | `:6080` | noVNC Watch | Yes via host map / Caddy (`vnc_url`) |
 
 Park keeps the desktop warm. Recycle wipes Firefox/session state and reseeds `SEAT_WORK_DIR` (hot disk ceiling: `SEAT_WORK_MAX_BYTES`).
+
+Firefox starts **lazily on each fresh lease** (`POST /session/begin`): a free seat's noVNC shows the bare desktop, `/session/reset` leaves Firefox stopped, and a fresh claim pays the Firefox cold start (~2–4 s). With `preserve_state: true` (opt-in, desktop + `workspace_id`), recycle and parked-idle expiry snapshot the Firefox profile into the workspace's reserved `seat-state/` blob, and a fresh lease on that workspace restores it before Firefox starts ([v1.md](v1.md)).
 
 ---
 
@@ -134,8 +136,9 @@ stateDiagram-v2
 2. Pool picks a **free** claimable seat (tenancy allowlist if hosted). If none and burst enabled → `WorkerFactory` spawn.
 3. Phone cloud: provider **provision** + bind; `vnc_url` = watch URL. Physical: existing bind / scrcpy Watch.
 4. Response: `session_id`, `api_base`, `vnc_url`, `seat_id`, …
-5. Agent loop: `GET …/screenshot` or `…/observe` → model → `POST …/action` (and optional `…/utility` on desktop).
-6. `POST …/heartbeat` while working.
+5. Fresh desktop claim (async): restore a stored `preserve_state` snapshot (fail-open), then `POST /session/begin` starts Firefox; a parked reattach / `acquire` skips both (Firefox is already running).
+6. Agent loop: `GET …/screenshot` or `…/observe` → model → `POST …/action` (and optional `…/utility` on desktop).
+7. `POST …/heartbeat` while working.
 
 ### Park vs recycle
 
@@ -144,13 +147,14 @@ stateDiagram-v2
 | `DELETE /v1/sessions/{id}` | **parked** (warm) | Soft reset (phone: force-stop) | Cloud session **kept** (billing continues) |
 | `DELETE …?recycle=true` or `POST …/recycle` | **free** or destroyed | Hard wipe (desktop Firefox; phone `pm clear`) | Cloud **teardown**; ephemeral Job **destroyed** |
 
-Parked idle (`PARKED_TTL_SEC`) eventually recycles/frees the same way. `job_id` can reattach a parked seat on a later lease.
+Parked idle (`PARKED_TTL_SEC`) eventually recycles/frees the same way. `job_id` can reattach a parked seat on a later lease. With `preserve_state: true` (desktop + `workspace_id`), recycle and parked-idle expiry export the Firefox profile into the workspace's reserved `seat-state/` blob first; park and lease-TTL park do not export.
 
 ### Where durable files live
 
 ```text
 workspace (gateway volume, forkable)
-   ↑ explicit …/workspace/export · …/import
+   ├─ artifacts/   ← explicit …/workspace/export · …/import (SEAT_WORK_DIR mirror)
+   └─ seat-state/firefox.tar.gz   ← opt-in preserve_state profile snapshot (reserved; never served as an artifact)
 session → seat → SEAT_WORK_DIR (hot, wiped on recycle)
 ```
 

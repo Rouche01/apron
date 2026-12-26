@@ -6,6 +6,7 @@ Per-workspace byte cap defaults to 256 MiB (aligned with SEAT_WORK_MAX_BYTES).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -27,15 +28,23 @@ _SAFE_REL_PATH = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]+$")
 ANON_TENANT = "anon"
 DEFAULT_TTL_SEC = 604800  # 7d
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024  # 256 MiB
+DEFAULT_SEAT_STATE_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB
+SEAT_STATE_FILE = "firefox.tar.gz"
+# Reserved artifact path segment (dot-prefixed) that artifact routes must never expose.
+SEAT_STATE_ARTIFACT_SEGMENT = ".seat-state"
 
 
 class WorkspaceQuotaExceeded(Exception):
-    """Workspace or tenant durable quota would be exceeded."""
+    """Workspace, tenant, or seat-state durable quota would be exceeded."""
 
     def __init__(self, message: str, *, used: int, limit: int) -> None:
         super().__init__(message)
         self.used = used
         self.limit = limit
+
+
+class ReservedArtifactPath(ValueError):
+    """Artifact path targets the reserved .seat-state namespace."""
 
 
 class WorkspaceNotFound(Exception):
@@ -88,6 +97,14 @@ def _validate_artifact_path(path: str) -> str:
     return p
 
 
+def _validate_artifact_rel(path: str) -> str:
+    """Validate an artifact path and reject the reserved .seat-state namespace."""
+    rel = _validate_artifact_path(path)
+    if rel.split("/", 1)[0] == SEAT_STATE_ARTIFACT_SEGMENT:
+        raise ReservedArtifactPath(f"reserved artifact path: {rel!r}")
+    return rel
+
+
 def build_workspace_blob_store(*, local_root: Path | None = None) -> BlobStore:
     """MVP: local only. WORKSPACE_DIR or /data/workspaces (fallback .data/workspaces)."""
     if local_root is not None:
@@ -116,6 +133,7 @@ class WorkspaceStore:
         *,
         ttl_sec: int | None = None,
         max_bytes: int | None = None,
+        seat_state_max_bytes: int | None = None,
         blob: BlobStore | None = None,
         quota_bytes_by_tenant: dict[str, int] | None = None,
     ) -> None:
@@ -143,6 +161,19 @@ class WorkspaceStore:
             )
         except ValueError:
             self.max_bytes = DEFAULT_MAX_BYTES
+        try:
+            self.seat_state_max_bytes = max(
+                1,
+                int(
+                    seat_state_max_bytes
+                    if seat_state_max_bytes is not None
+                    else os.environ.get(
+                        "SEAT_STATE_MAX_BYTES", str(DEFAULT_SEAT_STATE_MAX_BYTES)
+                    )
+                ),
+            )
+        except ValueError:
+            self.seat_state_max_bytes = DEFAULT_SEAT_STATE_MAX_BYTES
         self._lock = threading.RLock()
         self._quota = dict(quota_bytes_by_tenant or {})
         if blob is not None:
@@ -200,6 +231,20 @@ class WorkspaceStore:
 
     def _artifact_key(self, prefix: str, rel_path: str) -> str:
         return f"{prefix}artifacts/{rel_path}"
+
+    def _seat_state_key(self, prefix: str) -> str:
+        """Seat-state blob lives outside the artifacts/ sub-prefix."""
+        return f"{prefix}seat-state/{SEAT_STATE_FILE}"
+
+    @staticmethod
+    def _seat_state_bytes(meta: dict[str, Any]) -> int:
+        entry = meta.get("seat_state")
+        if not isinstance(entry, dict):
+            return 0
+        try:
+            return max(0, int(entry.get("bytes") or 0))
+        except (TypeError, ValueError):
+            return 0
 
     def _usage_bytes_tenant(self, tenant_id: str | None) -> int:
         seg = _tenant_seg(tenant_id)
@@ -266,6 +311,7 @@ class WorkspaceStore:
                 "bytes": 0,
                 "artifact_count": 0,
                 "artifacts": [],
+                "seat_state": None,
                 "max_bytes": self.max_bytes,
             }
             self.blob.put(
@@ -331,7 +377,7 @@ class WorkspaceStore:
         content_type: str = "application/octet-stream",
     ) -> dict[str, Any]:
         """Write/replace one artifact. Enforces per-workspace + tenant quotas."""
-        rel = _validate_artifact_path(path)
+        rel = _validate_artifact_rel(path)
         if not isinstance(data, (bytes, bytearray)):
             raise TypeError("artifact data must be bytes")
         payload = bytes(data)
@@ -371,13 +417,15 @@ class WorkspaceStore:
             remaining.sort(key=lambda a: str(a.get("path") or ""))
             meta["artifacts"] = remaining
             meta["artifact_count"] = len(remaining)
-            meta["bytes"] = sum(int(a.get("bytes") or 0) for a in remaining)
+            meta["bytes"] = sum(int(a.get("bytes") or 0) for a in remaining) + (
+                self._seat_state_bytes(meta)
+            )
             meta["updated_at"] = _iso(_utcnow())
             self._write_meta_at(prefix, meta)
             return dict(meta)
 
     def get_artifact(self, workspace_id: str, path: str) -> tuple[bytes, str] | None:
-        rel = _validate_artifact_path(path)
+        rel = _validate_artifact_rel(path)
         with self._lock:
             prefix = self._resolve_prefix(workspace_id)
             if not prefix:
@@ -399,7 +447,7 @@ class WorkspaceStore:
 
     def delete_artifact(self, workspace_id: str, path: str) -> dict[str, Any]:
         """Remove one artifact blob + manifest entry. Raises WorkspaceNotFound."""
-        rel = _validate_artifact_path(path)
+        rel = _validate_artifact_rel(path)
         with self._lock:
             prefix = self._resolve_prefix(workspace_id)
             if not prefix:
@@ -425,7 +473,115 @@ class WorkspaceStore:
             remaining.sort(key=lambda a: str(a.get("path") or ""))
             meta["artifacts"] = remaining
             meta["artifact_count"] = len(remaining)
-            meta["bytes"] = sum(int(a.get("bytes") or 0) for a in remaining)
+            meta["bytes"] = sum(int(a.get("bytes") or 0) for a in remaining) + (
+                self._seat_state_bytes(meta)
+            )
+            meta["updated_at"] = _iso(_utcnow())
+            self._write_meta_at(prefix, meta)
+            return dict(meta)
+
+    def put_seat_state(
+        self,
+        workspace_id: str,
+        data: bytes,
+        *,
+        sha256: str | None = None,
+        format_version: int = 1,
+        partial: bool = False,
+    ) -> dict[str, Any]:
+        """Write the workspace seat-state snapshot blob + manifest entry.
+
+        The blob is stored outside ``artifacts/`` and is never served as an
+        artifact. Enforces SEAT_STATE_MAX_BYTES, the workspace cap, and tenant
+        quota; seat-state bytes count toward ``meta["bytes"]``.
+        """
+        if not isinstance(data, (bytes, bytearray)):
+            raise TypeError("seat state data must be bytes")
+        payload = bytes(data)
+        size = len(payload)
+        digest = (sha256 or "").strip().lower() or hashlib.sha256(payload).hexdigest()
+        if size > self.seat_state_max_bytes:
+            raise WorkspaceQuotaExceeded(
+                f"seat state {size} bytes > SEAT_STATE_MAX_BYTES={self.seat_state_max_bytes}",
+                used=size,
+                limit=self.seat_state_max_bytes,
+            )
+        with self._lock:
+            prefix = self._resolve_prefix(workspace_id)
+            if not prefix:
+                raise WorkspaceNotFound(workspace_id)
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                raise WorkspaceNotFound(workspace_id)
+
+            old_seat_bytes = self._seat_state_bytes(meta)
+            delta = size - old_seat_bytes
+            if delta > 0:
+                self._check_workspace_cap(meta, extra=delta)
+                self._check_tenant_quota(meta.get("tenant_id"), extra=delta)
+
+            self.blob.put(
+                self._seat_state_key(prefix),
+                payload,
+                content_type="application/gzip",
+            )
+            meta["seat_state"] = {
+                "file": SEAT_STATE_FILE,
+                "bytes": size,
+                "sha256": digest,
+                "created_at": _iso(_utcnow()),
+                "format_version": int(format_version),
+                "partial": bool(partial),
+            }
+            meta["bytes"] = sum(
+                int(a.get("bytes") or 0)
+                for a in meta.get("artifacts") or []
+                if isinstance(a, dict)
+            ) + size
+            meta["updated_at"] = _iso(_utcnow())
+            self._write_meta_at(prefix, meta)
+            return dict(meta)
+
+    def get_seat_state(
+        self, workspace_id: str
+    ) -> tuple[bytes, dict[str, Any]] | None:
+        """Return ``(blob_bytes, manifest_seat_state)`` or None when absent."""
+        with self._lock:
+            prefix = self._resolve_prefix(workspace_id)
+            if not prefix:
+                return None
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                return None
+            entry = meta.get("seat_state")
+            if not isinstance(entry, dict):
+                return None
+            raw = self.blob.get(self._seat_state_key(prefix))
+            if raw is None:
+                return None
+            return raw, dict(entry)
+
+    def delete_seat_state(self, workspace_id: str) -> dict[str, Any]:
+        """Remove the seat-state blob + manifest entry (idempotent).
+
+        Raises WorkspaceNotFound when the workspace itself is missing.
+        """
+        with self._lock:
+            prefix = self._resolve_prefix(workspace_id)
+            if not prefix:
+                raise WorkspaceNotFound(workspace_id)
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                raise WorkspaceNotFound(workspace_id)
+            self.blob.delete_key(self._seat_state_key(prefix))
+            if not isinstance(meta.get("seat_state"), dict):
+                return dict(meta)
+            meta["seat_state"] = None
+            meta["bytes"] = sum(
+                int(a.get("bytes") or 0)
+                for a in meta.get("artifacts") or []
+                if isinstance(a, dict)
+            )
             meta["updated_at"] = _iso(_utcnow())
             self._write_meta_at(prefix, meta)
             return dict(meta)
@@ -444,7 +600,7 @@ class WorkspaceStore:
         normalized: list[tuple[str, bytes, str]] = []
         seen: set[str] = set()
         for path, data, content_type in files:
-            rel = _validate_artifact_path(path)
+            rel = _validate_artifact_rel(path)
             if rel in seen:
                 raise ValueError(f"duplicate artifact path in mirror: {rel!r}")
             seen.add(rel)
@@ -468,15 +624,17 @@ class WorkspaceStore:
                 if isinstance(art, dict) and isinstance(art.get("path"), str):
                     old_by_path[str(art["path"])] = int(art.get("bytes") or 0)
 
+            seat_bytes = self._seat_state_bytes(meta)
             new_total = sum(len(payload) for _, payload, _ in normalized)
-            if new_total > self.max_bytes:
+            mirror_total = new_total + seat_bytes
+            if mirror_total > self.max_bytes:
                 raise WorkspaceQuotaExceeded(
-                    f"mirror {new_total} bytes > WORKSPACE_MAX_BYTES={self.max_bytes}",
-                    used=new_total,
+                    f"mirror {mirror_total} bytes > WORKSPACE_MAX_BYTES={self.max_bytes}",
+                    used=mirror_total,
                     limit=self.max_bytes,
                 )
-            old_total = int(meta.get("bytes") or 0)
-            delta = new_total - old_total
+            old_artifacts_total = sum(old_by_path.values())
+            delta = new_total - old_artifacts_total
             if delta > 0:
                 self._check_tenant_quota(meta.get("tenant_id"), extra=delta)
 
@@ -502,7 +660,8 @@ class WorkspaceStore:
             new_artifacts.sort(key=lambda a: str(a.get("path") or ""))
             meta["artifacts"] = new_artifacts
             meta["artifact_count"] = len(new_artifacts)
-            meta["bytes"] = new_total
+            # Seat-state manifest entry + blob are preserved by the mirror.
+            meta["bytes"] = new_total + seat_bytes
             meta["updated_at"] = _iso(_utcnow())
             self._write_meta_at(prefix, meta)
             return dict(meta)
@@ -524,8 +683,20 @@ class WorkspaceStore:
                 raise WorkspaceNotFound(workspace_id)
 
             tenant_id = src_meta.get("tenant_id")
-            src_bytes = int(src_meta.get("bytes") or 0)
+            src_artifacts_bytes = sum(
+                int(a.get("bytes") or 0)
+                for a in src_meta.get("artifacts") or []
+                if isinstance(a, dict)
+            )
+            src_seat_bytes = self._seat_state_bytes(src_meta)
+            src_bytes = src_artifacts_bytes + src_seat_bytes
             self._check_tenant_quota(tenant_id, extra=src_bytes)
+            if src_seat_bytes > self.seat_state_max_bytes:
+                raise WorkspaceQuotaExceeded(
+                    f"source seat state {src_seat_bytes} bytes > SEAT_STATE_MAX_BYTES={self.seat_state_max_bytes}",
+                    used=src_seat_bytes,
+                    limit=self.seat_state_max_bytes,
+                )
             if src_bytes > self.max_bytes:
                 raise WorkspaceQuotaExceeded(
                     f"source workspace {src_bytes} bytes > WORKSPACE_MAX_BYTES={self.max_bytes}",
@@ -547,7 +718,7 @@ class WorkspaceStore:
                 rel = art.get("path")
                 if not isinstance(rel, str):
                     continue
-                rel = _validate_artifact_path(rel)
+                rel = _validate_artifact_rel(rel)
                 raw = self.blob.get(self._artifact_key(src_prefix, rel))
                 if raw is None:
                     continue
@@ -566,6 +737,21 @@ class WorkspaceStore:
                 )
 
             new_artifacts.sort(key=lambda a: str(a.get("path") or ""))
+
+            new_seat_state: dict[str, Any] | None = None
+            seat_copy_bytes = 0
+            if isinstance(src_meta.get("seat_state"), dict):
+                seat_raw = self.blob.get(self._seat_state_key(src_prefix))
+                if seat_raw is not None:
+                    self.blob.put(
+                        self._seat_state_key(new_prefix),
+                        seat_raw,
+                        content_type="application/gzip",
+                    )
+                    seat_copy_bytes = len(seat_raw)
+                    new_seat_state = dict(src_meta["seat_state"])
+                    new_seat_state["bytes"] = seat_copy_bytes
+
             meta: dict[str, Any] = {
                 "id": new_id,
                 "tenant_id": tenant_seg,
@@ -575,9 +761,11 @@ class WorkspaceStore:
                 "updated_at": _iso(now),
                 "expires_at": _iso(now + timedelta(seconds=ttl)),
                 "forked_from": _validate_workspace_id(workspace_id),
-                "bytes": sum(int(a.get("bytes") or 0) for a in new_artifacts),
+                "bytes": sum(int(a.get("bytes") or 0) for a in new_artifacts)
+                + seat_copy_bytes,
                 "artifact_count": len(new_artifacts),
                 "artifacts": new_artifacts,
+                "seat_state": new_seat_state,
                 "max_bytes": self.max_bytes,
             }
             self.blob.put(

@@ -426,6 +426,7 @@ def capped_tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         parked_ttl_sec=1800,
     )
     monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(fake, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     return TestClient(app_mod.app), fake
 
 

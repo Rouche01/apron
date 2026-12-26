@@ -226,6 +226,66 @@ def test_burst_lease_persists(tmp_path: Path):
     assert third.seat_id not in store.load()
 
 
+def test_pool_persists_preserve_state_and_seat_state_status(tmp_path: Path):
+    store = LeaseStateStore(tmp_path)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    info = pool.lease(kind="desktop", job_id="j-ps", preserve_state=True)
+    assert info is not None
+    assert info.preserve_state is True
+    assert info.seat_state_status == "none"
+    pool.set_workspace_attach(
+        info.session_id, "ws-ps", auto_export=False, status="ready"
+    )
+    pool.set_seat_state_status(info.session_id, "ready")
+
+    loaded = store.load()
+    assert loaded["desk1"].preserve_state is True
+    assert loaded["desk1"].seat_state_status == "ready"
+
+    pool.release(info.session_id)
+    pool2 = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    pool2.apply_lease_state()
+    acq = pool2.acquire(info.session_id)
+    assert acq.info is not None
+    assert acq.info.preserve_state is True
+    assert acq.info.seat_state_status == "ready"
+    assert pool2.get_seat_state_status(info.session_id) == "ready"
+
+
+def test_apply_row_drops_unknown_seat_state_status(tmp_path: Path):
+    store = LeaseStateStore(tmp_path)
+    row = LeaseStateRow(
+        seat_id="desk1",
+        state="parked",
+        session_id="sid-x",
+        kind="desktop",
+        preserve_state=True,
+        seat_state_status="bogus",
+    )
+    store.write_rows([row])
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    pool.apply_lease_state()
+    slot = pool.get_seat("desk1")
+    assert slot is not None
+    assert slot.preserve_state is True
+    assert slot.seat_state_status == "none"
+
+
 def test_row_from_slot_skips_free():
     pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
     slot = pool.get_seat("desk1")

@@ -196,6 +196,15 @@ curl -sf "$GW/ready" | python3 -m json.tool
 
 Parked-idle sweeper (`PARKED_TTL_SEC`) returns reserved seats to **free** after reset — prefer waiting when load is bursty and customers will reacquire.
 
+### Workspace seat-state snapshots (`preserve_state`)
+
+When a tenant leases with `preserve_state: true` (desktop + `workspace_id`), the gateway snapshots the Firefox profile into the workspace's reserved `seat-state/` blob on recycle and on the parked-idle sweep. Operational notes:
+
+- `SEAT_STATE_MAX_BYTES` (default `134217728` = 128 MiB; Compose + `.env.example`) caps each snapshot. Keep it **below** `WORKSPACE_MAX_BYTES` (default 256 MiB): snapshot bytes count toward workspace `bytes` / `WORKSPACE_MAX_BYTES` and the tenant byte quota, so an oversized value can consume a workspace's whole budget.
+- Export errors never block freeing the seat: HTTP recycle reports `seat_state_exported: false` + `seat_state_error`; parked-idle sweep failures are logged only and leave the previous snapshot in place. Watch gateway logs for `seat state export failed` / `seat state restore failed`.
+- Cleanup: `DELETE /v1/workspaces/{id}` removes the snapshot with the workspace prefix; the workspace TTL sweep (`WORKSPACE_TTL_SEC`, default 7 days) removes it together with the workspace. `fork` copies it (same tenant) and counts its bytes in the fork total.
+- Snapshots contain plaintext cookies/logins for the workspace lifetime — see [hosted-security.md](hosted-security.md).
+
 ## Recordings backup / restore
 
 Journals are **not** video: `meta.json`, `events.jsonl`, `frames/*.png`, plus `_sessions/{session_id}.json` index. TTL (`RECORDING_TTL_SEC`, default 7d) deletes expired objects via the gateway sweeper — backups are for operator error / disk loss inside that window, not long-term archive.

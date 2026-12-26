@@ -82,11 +82,11 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 
 | Method | Path | Notes |
 |--------|------|--------|
-| `POST` | `/v1/sessions` | Lease a free worker (`kind`: `desktop` default, or `phone`). Phone without `seat_id` → cloud only; pass `seat_id` to pin physical (or any) seat. Optional `record: true` starts a journal; optional `record_video: true` (desktop) records the seat screen (worker ffmpeg x11grab; 10 fps default; one MP4 per leased interval; shared recording id with the journal). Desktop: optional `workspace_id` auto-imports **async** on fresh claim (`workspace_status` importing→ready; `workspace_auto_export` mirrors on park/recycle); optional `seat_work_max_bytes` filters warm capacity / burst-injects; phone + `workspace_id` → 400. |
+| `POST` | `/v1/sessions` | Lease a free worker (`kind`: `desktop` default, or `phone`). Phone without `seat_id` → cloud only; pass `seat_id` to pin physical (or any) seat. Optional `record: true` starts a journal; optional `record_video: true` (desktop) records the seat screen (worker ffmpeg x11grab; 10 fps default; one MP4 per leased interval; shared recording id with the journal). Desktop: optional `workspace_id` auto-imports **async** on fresh claim (`workspace_status` importing→ready; `workspace_auto_export` mirrors on park/recycle); optional `preserve_state: true` (desktop + `workspace_id` only; default false) snapshots the Firefox profile (cookies/logins, unencrypted for `WORKSPACE_TTL_SEC`) into the workspace on recycle / parked-idle sweep and restores it on the next fresh lease (`seat_state_status`; phone or no `workspace_id` → 400); optional `seat_work_max_bytes` filters warm capacity / burst-injects; phone + `workspace_id` → 400. |
 | `POST` | `/v1/sessions/{id}/heartbeat` | Extend lease TTL |
 | `POST` | `/v1/sessions/{id}/acquire` | Re-lease a **parked** desktop |
-| `DELETE` | `/v1/sessions/{id}` | Soft release → **park** (warm); `?recycle=true` wipes + frees |
-| `POST` | `/v1/sessions/{id}/recycle` | Hard wipe + free |
+| `DELETE` | `/v1/sessions/{id}` | Soft release → **park** (warm; Firefox stays running); `?recycle=true` wipes + frees (optional `&preserve_state=bool` export override) |
+| `POST` | `/v1/sessions/{id}/recycle` | Hard wipe + free (optional body `{"preserve_state":bool}` override; returns `seat_state_exported` / `seat_state_error` when an export was attempted) |
 | `GET` | `/v1/sessions/{id}/screenshot` | Base64 PNG |
 | `GET` | `/v1/sessions/{id}/observe` | Phone: PNG + trimmed UIAutomator `elements[]` (desktop: 404) |
 | `POST` | `/v1/sessions/{id}/action` | Forward to worker (`click`/`tap`, `swipe`, `type`, `key`, `launch`, `ref`, …) |
@@ -97,7 +97,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/recordings/{id}/video` | Raw MP4 (`?segment=N` for earlier leased intervals; tenant-scoped 404) |
 | `POST` | `/v1/workspaces` | Create durable workspace (`label` optional) |
 | `GET` | `/v1/workspaces` | List workspaces (tenant-scoped) |
-| `GET` | `/v1/workspaces/{id}` | Manifest + artifact list |
+| `GET` | `/v1/workspaces/{id}` | Manifest + artifact list (top-level `seat_state` is metadata only; the snapshot blob is never served) |
 | `GET` | `/v1/workspaces/{id}/artifacts` | Artifact listing |
 | `GET` | `/v1/workspaces/{id}/artifacts/{path}` | Raw artifact bytes |
 | `POST` | `/v1/workspaces/{id}/fork` | Eager copy → new workspace id |
@@ -116,7 +116,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 
 MCP hosts (pi, Cursor, Claude Desktop) can skip the HTTP table: the stdio adapter `@useapron/mcp` wraps the same `/v1` routes as `apron_*` (lease/park/acquire/recycle, workspaces) + `computer_*` tools — [BINDING.md](BINDING.md) §8, [`packages/mcp/README.md`](packages/mcp/README.md).
 
-Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/reset`, `POST /session/record/start|stop|discard`, `GET /session/record/{id}` (screen video; temp files wiped on reset).
+Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/begin` (lazy Firefox start, called per fresh claim), `POST /session/reset`, `POST /session/state/export|import` (profile snapshot), `POST /session/record/start|stop|discard`, `GET /session/record/{id}` (screen video; temp files wiped on reset).
 
 Phone worker env: `ADB_SERIAL` (required if multiple devices), `ADB_CONNECT` (optional `host:port`), `ALLOW_EMPTY_DEVICE` (cloud worker: healthy before bind), `RESET_FORCE_STOP_PACKAGES` / `RECYCLE_CLEAR_PACKAGES` (comma package lists). Soft park → force-stop; recycle / idle wipe → `pm clear`.
 
@@ -177,6 +177,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `POOL_STATE_DIR` | Durable lease/park snapshot (`session_id` for reserved + burst); Compose `/data/pool-state`; unset disables |
 | `WORKSPACE_MAX_BYTES` | Per-workspace durable cap (default 256 MiB; keep ≤ hot seat max for full attach) |
 | `WORKSPACE_TTL_SEC` | Delete expired workspaces (default 7d) |
+| `SEAT_STATE_MAX_BYTES` | Per-workspace cap for the opt-in `preserve_state` Firefox profile snapshot (default 128 MiB = 134217728); counts toward workspace cap + tenant usage |
 | `SESSION_TTL_SEC` / `PARKED_TTL_SEC` | Lease and parked idle TTLs |
 | `RECORDING_DIR` | Journal root (Compose volume `/data/recordings`) |
 | `RECORDING_TTL_SEC` | Delete journals after this (default 7d); **not** the same as park TTL |
@@ -284,5 +285,7 @@ POST /v1/sessions → screenshot → model → POST .../action → … → DELET
 ## Apron CUA recipe (MCP hosts / pi)
 
 Gold path: `apron_workspace_create` → `apron_lease { workspace_id, workspace_auto_export: true }` → work (`computer_screenshot` → `computer_click` / `computer_type` / `computer_key` / `computer_scroll`, verify, export if needed) → `apron_recycle` when done. Seats are sticky per host process (`job_id` defaults to a random per-process id; pass a stable `job_id` / `APRON_JOB_ID` or pin `seat_id` to resume across restarts). `apron_park` = pause (warm, still holds a seat slot until `PARKED_TTL_SEC`); `apron_recycle` = done (wipes + frees now). Announce every release; preference: recycle when the user is finished, park + ask when unsure. On exit `APRON_ON_EXIT=park|recycle|none` applies (phone seats always recycle; stdin EOF/transport close is hooked too).
+
+Desktop Firefox starts **lazily on each fresh lease** (`POST /session/begin`, ~2–4 s cold start): a free seat's noVNC shows the bare desktop, and `/session/reset` leaves Firefox stopped. With `preserve_state: true` (desktop, requires `workspace_id`), recycle / parked-idle sweep snapshot the Firefox profile (cookies/logins, unencrypted for `WORKSPACE_TTL_SEC`) into the workspace's reserved `seat-state/` blob, and the next fresh lease on that workspace restores it before Firefox starts.
 
 See `BINDING.md` for curl / Python / fetch examples and tool JSON; MCP hosts lease/drive the same loop via `@useapron/mcp` (`pi mcp add apron -- npx -y @useapron/mcp`, BINDING.md §8).

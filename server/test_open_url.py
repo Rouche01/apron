@@ -10,6 +10,7 @@ import app as worker_app
 def test_open_url_sequence(monkeypatch):
     calls: list[tuple] = []
     monkeypatch.setattr(worker_app, "xdo", lambda *a: calls.append(a))
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
     client = TestClient(worker_app.app)
     resp = client.post("/action", json={"type": "open_url", "text": "https://example.com"})
     assert resp.status_code == 200
@@ -22,6 +23,7 @@ def test_open_url_sequence(monkeypatch):
 
 def test_open_url_requires_text(monkeypatch):
     monkeypatch.setattr(worker_app, "xdo", lambda *a: None)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
     client = TestClient(worker_app.app)
     resp = client.post("/action", json={"type": "open_url"})
     assert resp.status_code == 400

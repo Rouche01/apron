@@ -102,6 +102,8 @@ class LeaseStateRow:
     attached_workspace_id: str | None = None
     workspace_auto_export: bool = False
     workspace_status: str = "none"
+    preserve_state: bool = False
+    seat_state_status: str = "none"
     video_requested: bool = False
     video_recording_id: str | None = None
     video_fps: int | None = None
@@ -131,6 +133,8 @@ class LeaseStateRow:
             "attached_workspace_id": self.attached_workspace_id,
             "workspace_auto_export": bool(self.workspace_auto_export),
             "workspace_status": self.workspace_status or "none",
+            "preserve_state": bool(self.preserve_state),
+            "seat_state_status": self.seat_state_status or "none",
             "video_requested": bool(self.video_requested),
             "video_recording_id": self.video_recording_id,
             "video_fps": self.video_fps,
@@ -185,6 +189,10 @@ class LeaseStateRow:
             workspace_auto_export=bool(raw.get("workspace_auto_export")),
             workspace_status=(
                 str(raw.get("workspace_status") or "none").strip() or "none"
+            ),
+            preserve_state=bool(raw.get("preserve_state")),
+            seat_state_status=(
+                str(raw.get("seat_state_status") or "none").strip() or "none"
             ),
             video_requested=bool(raw.get("video_requested")),
             video_recording_id=(
@@ -303,6 +311,8 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         attached_workspace_id=getattr(slot, "attached_workspace_id", None),
         workspace_auto_export=bool(getattr(slot, "workspace_auto_export", False)),
         workspace_status=str(getattr(slot, "workspace_status", None) or "none"),
+        preserve_state=bool(getattr(slot, "preserve_state", False)),
+        seat_state_status=str(getattr(slot, "seat_state_status", None) or "none"),
         video_requested=bool(getattr(slot, "video_requested", False)),
         video_recording_id=getattr(slot, "video_recording_id", None),
         video_fps=getattr(slot, "video_fps", None),
@@ -324,6 +334,12 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
     if status not in ("none", "importing", "ready", "failed"):
         status = "none"
     slot.workspace_status = status
+    slot.preserve_state = bool(row.preserve_state)
+    seat_status = (row.seat_state_status or "none").strip() or "none"
+    if seat_status not in ("none", "restoring", "ready", "error"):
+        seat_status = "none"
+    slot.seat_state_status = seat_status
+    slot.seat_state_exported = False
     if row.provider_session_id is not None:
         slot.provider_session_id = row.provider_session_id
     if row.cloud_watch_url is not None:

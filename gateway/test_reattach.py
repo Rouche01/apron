@@ -77,6 +77,31 @@ def test_different_workspace_skips_reattach_but_same_workspace_reattaches():
     assert other.reattached is False
 
 
+def test_preserve_state_survives_park_and_reattach():
+    pool = _pool()
+    first = pool.lease(kind="desktop", job_id="job-ps", preserve_state=True)
+    assert first is not None and first.seat_id == "desk1"
+    assert first.preserve_state is True
+    pool.set_workspace_attach(first.session_id, "ws-ps", status="ready")
+    pool.set_seat_state_status(first.session_id, "ready")
+    pool.release(first.session_id)
+
+    again = pool.lease(
+        kind="desktop", job_id="job-ps", workspace_id="ws-ps"
+    )
+    assert again is not None
+    assert again.seat_id == "desk1"
+    assert again.reattached is True
+    assert again.preserve_state is True
+    assert again.seat_state_status == "ready"
+
+    pool.release(again.session_id)
+    acq = pool.acquire(again.session_id)
+    assert acq.info is not None
+    assert acq.info.preserve_state is True
+    assert acq.info.seat_state_status == "ready"
+
+
 def test_tenant_cannot_reattach_an_unstamped_parked_slot():
     pool = _pool()
     anonymous = pool.lease(kind="desktop", agent_id="a1", job_id="job-1")

@@ -80,7 +80,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             return 200, {"image": b64}
         return 404, {"detail": "no"}
 
-    def fake_proxy_post(session_id: str, path: str, body=None):
+    def fake_proxy_post(
+        session_id: str, path: str, body=None, *, timeout=None, allow_parked=False
+    ):
         return 200, {"ok": True}
 
     monkeypatch.setattr(fake, "proxy_get", fake_proxy_get)
@@ -138,7 +140,9 @@ def test_utility_proxy_and_recording(client):
     tc, _store, fake = client
     calls: list[tuple[str, dict | None]] = []
 
-    def fake_proxy_post(session_id: str, path: str, body=None):
+    def fake_proxy_post(
+        session_id: str, path: str, body=None, *, timeout=None, allow_parked=False
+    ):
         calls.append((path, body))
         if path == "/utility":
             return 200, {

@@ -48,6 +48,8 @@ function leasePayload(
     record_video: record.record_video,
     workspace_id: record.workspace_id,
     workspace_status: record.workspace_status,
+    preserve_state: record.preserve_state,
+    seat_state_status: record.seat_state_status,
     seat_work_max_bytes: record.seat_work_max_bytes,
     agent_id: record.agent_id,
     job_id: record.job_id,
@@ -73,7 +75,7 @@ export function registerLifecycleTools(
     "apron_lease",
     {
       title: "Lease an Apron seat",
-      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Golden recipe: apron_workspace_create then lease with workspace_id + workspace_auto_export=true, work, then apron_recycle so artifacts survive exit. Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), start a recording journal (record), or record seat screen video (record_video; desktop). Keeps one sticky lease in this process with auto-heartbeat until park/recycle. job_id defaults to a random per-process id (isolated per host process); pass job_id (or set APRON_JOB_ID) for cross-restart reattach.`, 
+      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Golden recipe: apron_workspace_create then lease with workspace_id + workspace_auto_export=true, work, then apron_recycle so artifacts survive exit. Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), preserve the Firefox profile across recycle (preserve_state; desktop only, requires workspace_id — WARNING: stores browser cookies/logins in the workspace), require seat work capacity (seat_work_max_bytes), start a recording journal (record), or record seat screen video (record_video; desktop). Keeps one sticky lease in this process with auto-heartbeat until park/recycle. job_id defaults to a random per-process id (isolated per host process); pass job_id (or set APRON_JOB_ID) for cross-restart reattach.`, 
       inputSchema: {
         kind: z
           .enum(["desktop", "phone"])
@@ -123,6 +125,12 @@ export function registerLifecycleTools(
           .boolean()
           .optional()
           .describe("With workspace_id: mirror-export it on park/recycle."),
+        preserve_state: z
+          .boolean()
+          .optional()
+          .describe(
+            "Desktop only, requires workspace_id: opt-in snapshot of the Firefox profile (cookies, logins, tabs) into the workspace on recycle / parked-idle sweep, restored on the next fresh lease. WARNING: stores browser credentials in the workspace; off by default."
+          ),
         seat_work_max_bytes: z
           .number()
           .int()
@@ -156,6 +164,7 @@ export function registerLifecycleTools(
         record_video,
         workspace_id,
         workspace_auto_export,
+        preserve_state,
         seat_work_max_bytes,
         workspace_timeout_ms,
       },
@@ -174,6 +183,7 @@ export function registerLifecycleTools(
         recordVideo: record_video,
         workspaceId: workspace_id,
         workspaceAutoExport: workspace_auto_export,
+        preserveState: preserve_state,
         seatWorkMaxBytes: seat_work_max_bytes,
       });
       if (!result.success) {
@@ -232,7 +242,7 @@ export function registerLifecycleTools(
     {
       title: "Park the Apron seat (soft release)",
       description:
-        "Pause the seat: soft-release the active lease, keep it warm, stop auto-heartbeat, and remember the parked session id for apron_acquire. It still holds a seat slot (and stays warm) until PARKED_TTL_SEC — use apron_recycle when the task is finished or the user is done. Announce the park and say the seat stays warm; ask before recycling if unsure.",
+        "Pause the seat: soft-release the active lease, keep it warm, stop auto-heartbeat, and remember the parked session id for apron_acquire. It still holds a seat slot (and stays warm) until PARKED_TTL_SEC — use apron_recycle when the task is finished or the user is done. Park does NOT export or wipe the Firefox profile (preserve_state snapshots happen on recycle / parked-idle sweep only). Announce the park and say the seat stays warm; ask before recycling if unsure.",
       inputSchema: {},
       annotations: {
         readOnlyHint: false,
@@ -305,7 +315,7 @@ export function registerLifecycleTools(
     {
       title: "Recycle the Apron seat (hard wipe)",
       description:
-        "Done with this seat: hard wipe and free the active or parked session (stops auto-heartbeat, clears persisted park state, frees the seat now). Durable workspaces survive. Use when the user signals completion, the task is complete with no follow-up expected, or to stop holding a seat slot.",
+        "Done with this seat: hard wipe and free the active or parked session (stops auto-heartbeat, clears persisted park state, frees the seat now). Durable workspaces survive; a lease with preserve_state=true exports the Firefox profile (cookies/tabs) into the attached workspace before the wipe. Use when the user signals completion, the task is complete with no follow-up expected, or to stop holding a seat slot.",
       inputSchema: {},
       annotations: {
         readOnlyHint: false,
@@ -375,7 +385,7 @@ export function registerLifecycleTools(
     {
       title: "Apron session status",
       description:
-        "Report the sticky session state (leased, parked, or idle): session_id, kind, seat_id, vnc_url for HITL, expires_at, recording/record_video, workspace_id/workspace_status, seat_work_max_bytes. Local read-only; no gateway call.",
+        "Report the sticky session state (leased, parked, or idle): session_id, kind, seat_id, vnc_url for HITL, expires_at, recording/record_video, workspace_id/workspace_status, preserve_state, seat_state_status, seat_work_max_bytes. Local read-only; no gateway call.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,

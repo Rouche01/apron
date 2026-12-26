@@ -46,6 +46,7 @@ logger = logging.getLogger("computer.gateway.pool")
 
 SlotState = Literal["free", "leased", "parked"]
 WorkspaceStatus = Literal["none", "importing", "ready", "failed"]
+SeatStateStatus = Literal["none", "restoring", "ready", "error"]
 
 # Matches server/utility.py default SEAT_WORK_MAX_BYTES (256 MiB).
 DEFAULT_SEAT_WORK_MAX_BYTES = 256 * 1024 * 1024
@@ -93,6 +94,9 @@ class WorkerSlot:
     attached_workspace_id: str | None = None  # durable workspace auto-attached on lease
     workspace_auto_export: bool = False  # mirror into attached id on park/recycle
     workspace_status: WorkspaceStatus = "none"  # async import progress
+    preserve_state: bool = False  # opt-in: snapshot Firefox profile on wipe paths
+    seat_state_status: SeatStateStatus = "none"  # restore outcome for this claim
+    seat_state_exported: bool = False  # per-transition guard: export at most once
     seat_work_capacity_bytes: int | None = None  # from worker /health (desktop)
     seat_work_max_bytes: int | None = None  # effective ceiling advertised on lease
     video_requested: bool = False  # record_video opt-in (survives park → acquire)
@@ -115,6 +119,8 @@ class LeaseInfo:
     workspace_id: str | None = None
     workspace_auto_export: bool = False
     workspace_status: WorkspaceStatus = "none"
+    preserve_state: bool = False
+    seat_state_status: SeatStateStatus = "none"
     seat_work_max_bytes: int | None = None
     record_video: bool = False
 
@@ -131,6 +137,21 @@ class VideoFinalize:
     worker_url: str
     recording_id: str | None = None
     fps: int | None = None
+    destroy_handle: str | None = None
+
+
+@dataclass
+class SeatStateExport:
+    """A profile snapshot queued for export before the seat is wiped.
+
+    `destroy_handle` (optional, opaque) is an ephemeral (burst) factory handle
+    to destroy **after** the export (or video pull) finishes.
+    """
+
+    session_id: str
+    worker_url: str
+    workspace_id: str
+    tenant_id: str | None = None
     destroy_handle: str | None = None
 
 
@@ -180,6 +201,8 @@ class SessionPool:
         self._slots: list[WorkerSlot] = []
         self._pending_recording_finalize: list[str] = []
         self._pending_video_finalize: list[VideoFinalize] = []
+        # Seat-state snapshots queued by parked-idle sweep (export before wipe).
+        self._pending_seat_state_exports: list[SeatStateExport] = []
         # Ephemeral factory handles waiting for an app-driven video pull.
         self._pending_destroys: list[str] = []
         # seat_ids currently mid-spawn (count toward burst / warm caps)
@@ -351,6 +374,8 @@ class SessionPool:
             workspace_id=slot.attached_workspace_id,
             workspace_auto_export=bool(slot.workspace_auto_export),
             workspace_status=slot.workspace_status or "none",
+            preserve_state=bool(slot.preserve_state),
+            seat_state_status=slot.seat_state_status or "none",
             seat_work_max_bytes=slot.seat_work_max_bytes,
             record_video=bool(slot.video_recording_id),
         )
@@ -474,6 +499,75 @@ class SessionPool:
             if not slot or slot.state == "free":
                 return "none"
             return slot.workspace_status or "none"
+
+    def set_seat_state_status(
+        self, session_id: str, status: SeatStateStatus
+    ) -> bool:
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return False
+            slot.seat_state_status = status
+            self._lease_state_dirty = True
+        self.persist_lease_state()
+        return True
+
+    def get_seat_state_status(self, session_id: str) -> SeatStateStatus:
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return "none"
+            return slot.seat_state_status or "none"
+
+    def _claim_export_locked(self, slot: WorkerSlot) -> SeatStateExport | None:
+        """Claim this slot's wipe transition for export (idempotent under lock)."""
+        if (
+            not slot.preserve_state
+            or not slot.attached_workspace_id
+            or not slot.session_id
+            or slot.seat_state_exported
+        ):
+            return None
+        slot.seat_state_exported = True
+        return SeatStateExport(
+            session_id=slot.session_id,
+            worker_url=slot.base_url,
+            workspace_id=slot.attached_workspace_id,
+            tenant_id=slot.tenant_id,
+        )
+
+    def claim_seat_state_export(
+        self, session_id: str, *, override: bool | None = None
+    ) -> SeatStateExport | None:
+        """Claim a wipe-time profile export; None when not applicable/already done."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return None
+            if override is False:
+                return None
+            if override is None:
+                return self._claim_export_locked(slot)
+            if (
+                not slot.attached_workspace_id
+                or not slot.session_id
+                or slot.seat_state_exported
+            ):
+                return None
+            slot.seat_state_exported = True
+            return SeatStateExport(
+                session_id=session_id,
+                worker_url=slot.base_url,
+                workspace_id=slot.attached_workspace_id,
+                tenant_id=slot.tenant_id,
+            )
+
+    def drain_seat_state_exports(self) -> list[SeatStateExport]:
+        """Snapshots queued by parked-idle sweep; export before reset/destroy."""
+        with self._lock:
+            out = list(self._pending_seat_state_exports)
+            self._pending_seat_state_exports.clear()
+            return out
 
     def sessions_needing_workspace_import(self) -> list[tuple[str, str]]:
         """(session_id, workspace_id) pairs still importing (e.g. after restart)."""
@@ -687,6 +781,9 @@ class SessionPool:
         slot.attached_workspace_id = None
         slot.workspace_auto_export = False
         slot.workspace_status = "none"
+        slot.preserve_state = False
+        slot.seat_state_status = "none"
+        slot.seat_state_exported = False
         slot.seat_work_max_bytes = None
         # Drop live cloud session fields; inventory provider name stays.
         slot.provider_session_id = None
@@ -801,16 +898,28 @@ class SessionPool:
             td = self._cloud_teardown_payload_locked(slot)
             if td:
                 teardowns.append(td)
+            export = self._claim_export_locked(slot)
             if slot.ephemeral:
                 self._queue_recording_finalize_locked(slot)
-                # A pending video pulls from the pod first, then destroys it.
+                # A pending video or seat-state export pulls from the pod first,
+                # then destroys it.
                 deferred = self._queue_video_finalize_locked(
-                    slot, destroy_handle=slot.factory_handle
+                    slot,
+                    destroy_handle=(
+                        slot.factory_handle
+                        if export is None and slot.factory_handle
+                        else None
+                    ),
                 )
-                if slot.factory_handle and not deferred:
+                if export is not None:
+                    export.destroy_handle = slot.factory_handle
+                    self._pending_seat_state_exports.append(export)
+                elif slot.factory_handle and not deferred:
                     destroy_handles.append(slot.factory_handle)
                 self._slots.remove(slot)
             else:
+                if export is not None:
+                    self._pending_seat_state_exports.append(export)
                 urls.append(slot.base_url)
                 self._clear_to_free_locked(slot)
         return urls, teardowns, destroy_handles
@@ -941,6 +1050,7 @@ class SessionPool:
         seat_work_max_bytes: int | None = None,
         workspace_id: str | None = None,
         new_seat: bool = False,
+        preserve_state: bool = False,
     ) -> LeaseInfo | None:
         """Reattach a parked seat for job_id if present; else claim a free worker of kind.
 
@@ -1042,6 +1152,9 @@ class SessionPool:
                     slot.session_id = str(uuid.uuid4())
                     slot.agent_id = agent_id
                     slot.job_id = job_id
+                    slot.preserve_state = bool(preserve_state)
+                    slot.seat_state_status = "none"
+                    slot.seat_state_exported = False
                 else:
                     if agent_id is not None:
                         slot.agent_id = agent_id
@@ -1081,6 +1194,9 @@ class SessionPool:
                     slot.job_id = job_id
                     slot.expires_at = now + timedelta(seconds=ttl)
                     slot.parked_at = None
+                    slot.preserve_state = bool(preserve_state)
+                    slot.seat_state_status = "none"
+                    slot.seat_state_exported = False
                     if tenant_id is not None:
                         slot.tenant_id = tenant_id
                     self._apply_seat_work_ceiling(slot, work_req)
@@ -1104,6 +1220,7 @@ class SessionPool:
                 job_id=job_id,
                 ttl=ttl,
                 seat_work_max_bytes=work_req,
+                preserve_state=preserve_state,
             )
 
         if cloud_reattach_seat:
@@ -1144,6 +1261,7 @@ class SessionPool:
         job_id: str | None,
         ttl: int,
         seat_work_max_bytes: int | None = None,
+        preserve_state: bool = False,
     ) -> LeaseInfo | None:
         """Spawn an ephemeral seat when reserved inventory is exhausted.
 
@@ -1157,6 +1275,7 @@ class SessionPool:
             job_id=job_id,
             ttl=ttl,
             seat_work_max_bytes=seat_work_max_bytes,
+            preserve_state=preserve_state,
         )
         self.persist_lease_state()
         return info
@@ -1248,6 +1367,8 @@ class SessionPool:
                     workspace_id=slot.attached_workspace_id,
                     workspace_auto_export=bool(slot.workspace_auto_export),
                     workspace_status=slot.workspace_status or "none",
+                    preserve_state=bool(slot.preserve_state),
+                    seat_state_status=slot.seat_state_status or "none",
                     seat_work_max_bytes=slot.seat_work_max_bytes,
                     record_video=bool(slot.video_recording_id),
                 )
@@ -1484,6 +1605,25 @@ class SessionPool:
                 )
             except httpx.HTTPError:
                 pass
+
+    def worker_post(
+        self,
+        worker_url: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, Any]:
+        """POST directly to a worker URL (used after the slot left the pool)."""
+        with httpx.Client(
+            timeout=timeout if timeout is not None else self._timeout
+        ) as client:
+            r = client.post(f"{worker_url.rstrip('/')}{path}", json=body or {})
+            try:
+                data = r.json()
+            except Exception:
+                data = {"detail": r.text}
+            return r.status_code, data
 
     def worker_healthy(self, worker_base_url: str) -> bool:
         with httpx.Client(timeout=5.0) as client:
