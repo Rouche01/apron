@@ -7,7 +7,7 @@ ENV UTILITY_TOOLS=0 SEAT_WORK_DIR=/home/agent/work SEAT_WORK_MAX_BYTES=268435456
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb xfce4 xfce4-terminal dbus-x11 x11vnc novnc websockify \
     xdotool scrot xclip firefox-esr python3 python3-venv \
-    fonts-dejavu ca-certificates curl \
+    ffmpeg fonts-dejavu ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Kimoyo: single static binary for file/image/PDF utilities (spike seat toolbox).

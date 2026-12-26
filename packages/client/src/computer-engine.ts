@@ -362,6 +362,7 @@ export class ComputerEngine {
       kind?: ComputerSeatKind;
       seat_id?: string;
       record?: boolean;
+      record_video?: boolean;
       workspace_id?: string;
       workspace_auto_export?: boolean;
       seat_work_max_bytes?: number;
@@ -379,6 +380,9 @@ export class ComputerEngine {
     }
     if (typeof action.params.record === "boolean") {
       body.record = action.params.record;
+    }
+    if (typeof action.params.record_video === "boolean") {
+      body.record_video = action.params.record_video;
     }
     const wid = action.params.workspace_id?.trim();
     if (wid) {
@@ -725,6 +729,9 @@ export class ComputerEngine {
       ...(lease.kind != null ? { kind: lease.kind } : {}),
       ...(lease.seat_id != null ? { seat_id: lease.seat_id } : {}),
       ...(lease.recording != null ? { recording: lease.recording } : {}),
+      ...(lease.record_video != null
+        ? { record_video: lease.record_video }
+        : {}),
       ...(lease.workspace_id != null
         ? { workspace_id: lease.workspace_id }
         : {}),

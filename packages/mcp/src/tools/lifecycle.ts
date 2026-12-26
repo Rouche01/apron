@@ -43,6 +43,7 @@ function leasePayload(
     vnc_url: record.vnc_url,
     expires_at: record.expires_at,
     recording: record.recording,
+    record_video: record.record_video,
     workspace_id: record.workspace_id,
     workspace_status: record.workspace_status,
     seat_work_max_bytes: record.seat_work_max_bytes,
@@ -70,7 +71,7 @@ export function registerLifecycleTools(
     "apron_lease",
     {
       title: "Lease an Apron seat",
-      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), or start a recording journal (record). Keeps one sticky lease in this process with auto-heartbeat until park/recycle.`,
+      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), start a recording journal (record), or record seat screen video (record_video; desktop). Keeps one sticky lease in this process with auto-heartbeat until park/recycle.`,
       inputSchema: {
         kind: z
           .enum(["desktop", "phone"])
@@ -104,6 +105,12 @@ export function registerLifecycleTools(
           .boolean()
           .optional()
           .describe("Start a recording journal for this lease."),
+        record_video: z
+          .boolean()
+          .optional()
+          .describe(
+            "Record the seat screen (desktop; worker ffmpeg) for each leased interval; fetch later from /v1/recordings/{id}/video."
+          ),
         workspace_id: z
           .string()
           .trim()
@@ -143,6 +150,7 @@ export function registerLifecycleTools(
       agent_id,
       ttl_sec,
       record,
+      record_video,
       workspace_id,
       workspace_auto_export,
       seat_work_max_bytes,
@@ -158,6 +166,7 @@ export function registerLifecycleTools(
         agentId: agent_id,
         ttlSec: ttl_sec,
         record,
+        recordVideo: record_video,
         workspaceId: workspace_id,
         workspaceAutoExport: workspace_auto_export,
         seatWorkMaxBytes: seat_work_max_bytes,
@@ -324,7 +333,7 @@ export function registerLifecycleTools(
     {
       title: "Apron session status",
       description:
-        "Report the sticky session state (leased, parked, or idle): session_id, kind, seat_id, vnc_url for HITL, expires_at, recording, workspace_id/workspace_status, seat_work_max_bytes. Local read-only; no gateway call.",
+        "Report the sticky session state (leased, parked, or idle): session_id, kind, seat_id, vnc_url for HITL, expires_at, recording/record_video, workspace_id/workspace_status, seat_work_max_bytes. Local read-only; no gateway call.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,

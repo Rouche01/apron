@@ -102,6 +102,9 @@ class LeaseStateRow:
     attached_workspace_id: str | None = None
     workspace_auto_export: bool = False
     workspace_status: str = "none"
+    video_requested: bool = False
+    video_recording_id: str | None = None
+    video_fps: int | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +131,9 @@ class LeaseStateRow:
             "attached_workspace_id": self.attached_workspace_id,
             "workspace_auto_export": bool(self.workspace_auto_export),
             "workspace_status": self.workspace_status or "none",
+            "video_requested": bool(self.video_requested),
+            "video_recording_id": self.video_recording_id,
+            "video_fps": self.video_fps,
         }
 
     @classmethod
@@ -179,6 +185,17 @@ class LeaseStateRow:
             workspace_auto_export=bool(raw.get("workspace_auto_export")),
             workspace_status=(
                 str(raw.get("workspace_status") or "none").strip() or "none"
+            ),
+            video_requested=bool(raw.get("video_requested")),
+            video_recording_id=(
+                str(raw["video_recording_id"])
+                if raw.get("video_recording_id") is not None
+                else None
+            ),
+            video_fps=(
+                int(raw["video_fps"])
+                if isinstance(raw.get("video_fps"), (int, float))
+                else None
             ),
         )
 
@@ -286,6 +303,9 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         attached_workspace_id=getattr(slot, "attached_workspace_id", None),
         workspace_auto_export=bool(getattr(slot, "workspace_auto_export", False)),
         workspace_status=str(getattr(slot, "workspace_status", None) or "none"),
+        video_requested=bool(getattr(slot, "video_requested", False)),
+        video_recording_id=getattr(slot, "video_recording_id", None),
+        video_fps=getattr(slot, "video_fps", None),
     )
 
 
@@ -312,6 +332,9 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
         slot.cloud_unlock = row.cloud_unlock
     if row.bound_serial is not None:
         slot.bound_serial = row.bound_serial
+    slot.video_requested = bool(row.video_requested)
+    slot.video_recording_id = row.video_recording_id
+    slot.video_fps = row.video_fps
     # Prefer live inventory urls; keep cloud watch via cloud_watch_url.
     if row.bound_serial and getattr(slot, "kind", None) == "phone" and not slot.provider:
         from physical_phone_seats import vnc_url_with_udid

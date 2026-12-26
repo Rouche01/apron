@@ -5,7 +5,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 | | |
 |--|--|
 | **Status** | v0.1 — stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
-| **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
+| **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.6 is on npm) + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) (gateway `/v1` stays the source of truth) · host setup: [`BINDING.md`](../../BINDING.md) §8 |
@@ -72,12 +72,12 @@ Lifecycle, desktop + phone computer, and workspace tools are implemented. Host s
 | Tool | Status |
 |------|--------|
 | `apron_version` | Available — reports server name/version and configured gateway URL (no network call) |
-| `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`); with `workspace_id`, waits bounded (`workspace_timeout_ms`, default 30s) for the async import and returns `importing` + a hint on timeout |
+| `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `record_video`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`); with `workspace_id`, waits bounded (`workspace_timeout_ms`, default 30s) for the async import and returns `importing` + a hint on timeout |
 | `apron_heartbeat` | Available — extend the active lease TTL (auto-heartbeat is on by default) |
 | `apron_park` | Available — soft-release the seat and remember the parked session id |
 | `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
 | `apron_recycle` | Available — hard wipe + free the seat; durable workspaces survive |
-| `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, recording) |
+| `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, `recording` / `record_video`) |
 | `computer_screenshot` | Available — PNG image content block + short session-info text block (request sparingly: screenshots are token-heavy) |
 | `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move` | Available — pointer actions at screenshot pixel coordinates `(x, y)` |
 | `computer_type`, `computer_key`, `computer_scroll` | Available — type text, press a key/chord, scroll wheel repeats (`direction` up/down, `amount` 1..50) |
@@ -100,4 +100,4 @@ cd ../mcp && npm install
 npm test && npm run typecheck && npm run build
 ```
 
-Before publishing, switch `@useapron/client` to `^0.1.5` from npm (see [`docs/release.md`](../../docs/release.md)).
+Before publishing, switch `@useapron/client` to `^0.1.6` from npm (see [`docs/release.md`](../../docs/release.md)).

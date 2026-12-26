@@ -183,6 +183,7 @@ describe("apron lifecycle tools", () => {
           json: leaseJson("sess-ws", {
             seat_id: "desk-7",
             recording: true,
+            record_video: true,
             workspace_id: "ws-1",
             workspace_status: "importing",
             seat_work_max_bytes: 1048576,
@@ -196,6 +197,7 @@ describe("apron lifecycle tools", () => {
           json: leaseJson("sess-ws", {
             seat_id: "desk-7",
             recording: true,
+            record_video: true,
             workspace_id: "ws-1",
             workspace_status: "ready",
             seat_work_max_bytes: 1048576,
@@ -213,6 +215,7 @@ describe("apron lifecycle tools", () => {
         agent_id: "host-agent",
         ttl_sec: 900,
         record: true,
+        record_video: true,
         workspace_id: "ws-1",
         workspace_auto_export: true,
         seat_work_max_bytes: 1048576,
@@ -234,6 +237,7 @@ describe("apron lifecycle tools", () => {
         kind: "desktop",
         seat_id: "desk-7",
         record: true,
+        record_video: true,
         workspace_id: "ws-1",
         workspace_auto_export: true,
         seat_work_max_bytes: 1048576,
@@ -245,11 +249,16 @@ describe("apron lifecycle tools", () => {
       assert.equal(payload.vnc_url, "http://localhost:6081/vnc.html");
       assert.equal(payload.expires_at, "2099-01-01T00:00:00Z");
       assert.equal(payload.recording, true);
+      assert.equal(payload.record_video, true);
       assert.equal(payload.workspace_id, "ws-1");
       assert.equal(payload.workspace_status, "ready");
       assert.equal(payload.seat_work_max_bytes, 1048576);
       assert.equal(payload.hint, undefined);
       assert.equal(JSON.stringify(payload).includes("super-secret-token"), false);
+
+      const status = await callJson(client, "apron_status");
+      assert.equal(status.record_video, true);
+      assert.equal(status.recording, true);
     } finally {
       await close();
     }
@@ -342,6 +351,7 @@ describe("apron lifecycle tools", () => {
       assert.equal(active.vnc_url, "http://localhost:6081/vnc.html");
       assert.equal(active.expires_at, "2099-01-01T00:00:00Z");
       assert.equal(active.recording, false);
+      assert.equal(active.record_video, null);
       assert.equal(active.workspace_id, "ws-1");
       assert.equal(active.workspace_status, "ready");
       assert.equal(active.seat_work_max_bytes, 268435456);

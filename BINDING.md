@@ -100,26 +100,28 @@ curl -s -H "$AUTH" -H 'Content-Type: application/json' \
 # curl … -d '{"op":"run","tool":"image-resize","args":{"input":"photo.jpg","width":800}}'
 ```
 
-### Session recording (optional journal)
+### Session recording (optional journal) + video
 
-Not video — screenshot / observe / action / utility events + PNG frames on the gateway volume. Survives park/recycle; expires via `RECORDING_TTL_SEC` (default 7d), **not** `PARKED_TTL_SEC`.
+The `record: true` **journal** is screenshot / observe / action / utility events + PNG frames on the gateway volume. The `record_video: true` **video** is a worker-side `ffmpeg -f x11grab` capture of the seat screen (desktop only; `RECORD_VIDEO_FPS` default 10, hard caps `RECORD_VIDEO_MAX_SEC` 600 / `RECORD_VIDEO_MAX_BYTES` 256 MiB). Both survive park/recycle; expire via `RECORDING_TTL_SEC` (default 7d), **not** `PARKED_TTL_SEC`. When both are on they share one recording id; video-only leases create a video-only entry. One MP4 per leased interval (park ends the segment; `acquire` starts a new one).
 
 ```bash
-# Lease with recording on (or set RECORD_SESSIONS_DEFAULT=1)
+# Lease with journal + seat video on (or set RECORD_SESSIONS_DEFAULT=1 for the journal)
 SESSION=$(curl -s -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"agent_id":"demo","job_id":"demo-job","record":true}' \
+  -d '{"agent_id":"demo","job_id":"demo-job","record":true,"record_video":true}' \
   "$GW/v1/sessions")
 SID=$(echo "$SESSION" | jq -r .session_id)
-echo "$SESSION" | jq -r .recording   # true
+echo "$SESSION" | jq -r '.recording, .record_video'   # true, true
 
 curl -s -H "$AUTH" "$GW/v1/sessions/$SID/screenshot" >/dev/null
 curl -s -H "$AUTH" -X DELETE "$GW/v1/sessions/$SID"
 
 # Past sessions (after park/recycle)
 curl -s -H "$AUTH" "$GW/v1/recordings?job_id=demo-job" | jq .
-curl -s -H "$AUTH" "$GW/v1/recordings/$SID" | jq '.meta, (.events|length)'
+curl -s -H "$AUTH" "$GW/v1/recordings/$SID" | jq '.meta, (.events|length), .video'
 # Frame file (name from events[].frame, e.g. 000001.png):
 # curl -s -H "$AUTH" -o frame.png "$GW/v1/recordings/$SID/frames/000001.png"
+# Screen video (latest leased interval; ?segment=N for earlier ones):
+# curl -s -H "$AUTH" -o seat.mp4 "$GW/v1/recordings/$SID/video"
 ```
 
 When the pool has no **free** workers of the requested `kind` (parked seats do not count as free), `POST /v1/sessions` returns **503** — retry, acquire an existing park, or wait for recycle / parked TTL.
@@ -325,7 +327,7 @@ curl -s -H "$AUTH" -H 'Content-Type: application/json' \
 
 Typed wrapper around the same `/v1` routes. **No LLM inside** — pass screenshots to your model, then `execute({ type: "action" | "utility", … })`.
 
-Compatibility: client **0.1.x** (utility + lease `record` from **0.1.3**) targets gateway OpenAPI **0.3.x** / [`docs/v1.md`](docs/v1.md). Breaking `/v1` changes need a new API prefix or a client major bump.
+Compatibility: client **0.1.x** (utility + lease `record` from **0.1.3**; lease `record_video` from **0.1.6**) targets gateway OpenAPI **0.3.x+** / [`docs/v1.md`](docs/v1.md). Breaking `/v1` changes need a new API prefix or a client major bump.
 
 ```bash
 npm install @useapron/client
@@ -343,7 +345,7 @@ const engine = new ComputerEngine({
 
 const lease = await engine.execute({
   type: "lease",
-  params: { job_id: "demo-job", ttl_sec: 600, record: true },
+  params: { job_id: "demo-job", ttl_sec: 600, record: true }, // + record_video: true for MP4
 });
 if (!lease.success) throw new Error(lease.error);
 
@@ -506,7 +508,7 @@ Cursor / Claude Desktop (`mcpServers`):
 | Phone observe / act | `computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch` (plus the shared `computer_*` tools above) |
 | Workspaces | `apron_wait_workspace`, `apron_workspace_create`, `apron_workspace_list`, `apron_workspace_get`, `apron_workspace_fork`, `apron_workspace_export`, `apron_workspace_import` |
 
-- `apron_lease` accepts `kind?`, `seat_id?`, `job_id?`, `agent_id?`, `ttl_sec?`, `record?`, `workspace_id?`, `workspace_auto_export?`, `seat_work_max_bytes?`, `workspace_timeout_ms?`. With `workspace_id` it waits **bounded** (default 30s, max 120s) for the async import and returns the resulting `workspace_status`; on timeout it returns `importing` plus a hint to call `apron_wait_workspace`.
+- `apron_lease` accepts `kind?`, `seat_id?`, `job_id?`, `agent_id?`, `ttl_sec?`, `record?`, `record_video?`, `workspace_id?`, `workspace_auto_export?`, `seat_work_max_bytes?`, `workspace_timeout_ms?`. `record_video: true` (desktop) records the seat screen (worker ffmpeg) for each leased interval; fetch it from the gateway at `GET /v1/recordings/{id}/video` after park/recycle (`apron_status` reports `recording` / `record_video`). With `workspace_id` it waits **bounded** (default 30s, max 120s) for the async import and returns the resulting `workspace_status`; on timeout it returns `importing` plus a hint to call `apron_wait_workspace`.
 - `computer_screenshot` returns an **image content block** plus a short text block (session, kind, expires, workspace). Screenshot **sparingly** — 1280×800 PNGs are token-heavy; text-only hosts use `computer_utility`. `computer_observe` returns an image block plus the trimmed UIAutomator `elements` JSON (desktop → clear phone-only error).
 - Desktop-only (`computer_utility`) and phone-only (`computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch`) tools return a clear kind error on the wrong seat. Phone + `workspace_id` → **400**.
 - stdout is JSON-RPC only; the server logs to **stderr**. On SIGTERM/SIGINT the active lease is **parked** (bounded ≤ 2s) so warm seats survive a crashed host — call `apron_park` / `apron_recycle` explicitly.

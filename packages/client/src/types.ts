@@ -89,6 +89,8 @@ export interface ComputerLeaseParams {
   seat_id?: string;
   /** Opt-in session recording journal on lease. */
   record?: boolean;
+  /** Desktop: record the seat screen (worker-side ffmpeg, one MP4 per leased interval). */
+  record_video?: boolean;
   /**
    * Desktop: durable workspace to attach on a fresh free claim (async import).
    * Phone + workspace_id → gateway 400.
@@ -113,6 +115,8 @@ export interface ComputerActionParams {
   seat_id?: string;
   /** lease — start recording journal when true */
   record?: boolean;
+  /** lease — record seat screen video when true (desktop; worker ffmpeg) */
+  record_video?: boolean;
   /** lease — attach durable workspace (desktop; async import) */
   workspace_id?: string;
   /** lease — auto mirror-export attached id on park/recycle */
@@ -185,6 +189,8 @@ export interface ComputerLeaseInfo {
   seat_id?: string | null;
   /** True when the lease journal is on. */
   recording?: boolean | null;
+  /** True when worker screen video capture is active for this lease. */
+  record_video?: boolean | null;
   /** Attached durable workspace id when set. */
   workspace_id?: string | null;
   /** Async import status (`importing` → `ready`). */

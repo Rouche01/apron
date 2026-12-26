@@ -95,6 +95,9 @@ class WorkerSlot:
     workspace_status: WorkspaceStatus = "none"  # async import progress
     seat_work_capacity_bytes: int | None = None  # from worker /health (desktop)
     seat_work_max_bytes: int | None = None  # effective ceiling advertised on lease
+    video_requested: bool = False  # record_video opt-in (survives park → acquire)
+    video_recording_id: str | None = None  # active worker capture id (lease interval)
+    video_fps: int | None = None  # fps requested for the active capture
 
 
 @dataclass
@@ -113,6 +116,22 @@ class LeaseInfo:
     workspace_auto_export: bool = False
     workspace_status: WorkspaceStatus = "none"
     seat_work_max_bytes: int | None = None
+    record_video: bool = False
+
+
+@dataclass
+class VideoFinalize:
+    """A worker capture queued for stop+pull (lease-TTL park / sweep-expire).
+
+    `destroy_handle` (optional, opaque) is an ephemeral (burst) factory handle
+    to destroy **after** the caller has pulled the video off that worker.
+    """
+
+    session_id: str
+    worker_url: str
+    recording_id: str | None = None
+    fps: int | None = None
+    destroy_handle: str | None = None
 
 
 @dataclass
@@ -160,6 +179,9 @@ class SessionPool:
         self._lock = threading.Lock()
         self._slots: list[WorkerSlot] = []
         self._pending_recording_finalize: list[str] = []
+        self._pending_video_finalize: list[VideoFinalize] = []
+        # Ephemeral factory handles waiting for an app-driven video pull.
+        self._pending_destroys: list[str] = []
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
@@ -330,6 +352,7 @@ class SessionPool:
             workspace_auto_export=bool(slot.workspace_auto_export),
             workspace_status=slot.workspace_status or "none",
             seat_work_max_bytes=slot.seat_work_max_bytes,
+            record_video=bool(slot.video_recording_id),
         )
 
     def _probe_seat_work_capacity(self, base_url: str) -> int:
@@ -497,10 +520,107 @@ class SessionPool:
             self._pending_recording_finalize.clear()
             return out
 
+    def drain_video_finalizes(self) -> list[VideoFinalize]:
+        """Captures stopped by lease-TTL park / sweep; caller must pull before reset."""
+        with self._lock:
+            out = list(self._pending_video_finalize)
+            self._pending_video_finalize.clear()
+            return out
+
     def _queue_recording_finalize_locked(self, slot: WorkerSlot) -> None:
-        if slot.recording and slot.session_id:
+        if (
+            slot.recording or slot.video_requested or slot.video_recording_id
+        ) and slot.session_id:
             self._pending_recording_finalize.append(slot.session_id)
             slot.recording = False
+
+    def _queue_video_finalize_locked(
+        self, slot: WorkerSlot, *, destroy_handle: str | None = None
+    ) -> bool:
+        """Queue a stop+pull for this slot. Returns True when one was queued."""
+        if slot.video_recording_id and slot.session_id:
+            self._pending_video_finalize.append(
+                VideoFinalize(
+                    session_id=slot.session_id,
+                    worker_url=slot.base_url,
+                    recording_id=slot.video_recording_id,
+                    fps=slot.video_fps,
+                    destroy_handle=destroy_handle,
+                )
+            )
+            slot.video_recording_id = None
+            slot.video_fps = None
+            return True
+        return False
+
+    def destroy_ephemeral(self, handle: str | None) -> None:
+        """Destroy a deferred ephemeral factory handle (after its video pull)."""
+        if handle:
+            self._destroy_factory_handle(handle)
+
+    def flush_pending_destroys(self) -> int:
+        """Destroy ephemeral handles deferred by app-driven recycle paths."""
+        with self._lock:
+            handles = list(self._pending_destroys)
+            self._pending_destroys.clear()
+        for handle in handles:
+            self._destroy_factory_handle(handle)
+        return len(handles)
+
+    def set_video_requested(self, session_id: str, value: bool) -> bool:
+        """Remember record_video opt-in for this session (survives park → acquire)."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return False
+            slot.video_requested = bool(value)
+            self._lease_state_dirty = True
+        self.persist_lease_state()
+        return True
+
+    def get_video_requested(self, session_id: str) -> bool:
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return False
+            return bool(slot.video_requested)
+
+    def set_video_recording(
+        self, session_id: str, recording_id: str | None, *, fps: int | None = None
+    ) -> bool:
+        """Attach (or clear) the active worker capture handle for this session."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return False
+            slot.video_recording_id = recording_id
+            slot.video_fps = int(fps) if (recording_id and fps is not None) else None
+            self._lease_state_dirty = True
+        self.persist_lease_state()
+        return True
+
+    def get_video_recording(self, session_id: str) -> tuple[str, int | None] | None:
+        """(recording_id, fps) for a leased/parked session with an active capture."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free" or not slot.video_recording_id:
+                return None
+            return slot.video_recording_id, slot.video_fps
+
+    def take_video_recording(
+        self, session_id: str
+    ) -> tuple[str, int | None] | None:
+        """Atomically take the capture handle off the slot (app-driven park/recycle)."""
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free" or not slot.video_recording_id:
+                return None
+            handle = (slot.video_recording_id, slot.video_fps)
+            slot.video_recording_id = None
+            slot.video_fps = None
+            self._lease_state_dirty = True
+        self.persist_lease_state()
+        return handle
 
     def worker_urls(self) -> list[str]:
         return [s.base_url for s in self._slots]
@@ -547,8 +667,12 @@ class SessionPool:
     def _cloud_teardown_payload_locked(self, slot: WorkerSlot) -> dict[str, str] | None:
         return cloud_phone_seats.teardown_payload(slot)
 
-    def _clear_to_free_locked(self, slot: WorkerSlot) -> None:
+    def _clear_to_free_locked(
+        self, slot: WorkerSlot, *, queue_video: bool = True
+    ) -> None:
         self._queue_recording_finalize_locked(slot)
+        if queue_video:
+            self._queue_video_finalize_locked(slot)
         slot.state = "free"
         slot.session_id = None
         slot.agent_id = None
@@ -556,6 +680,9 @@ class SessionPool:
         slot.expires_at = None
         slot.parked_at = None
         slot.recording = False
+        slot.video_requested = False
+        slot.video_recording_id = None
+        slot.video_fps = None
         slot.tenant_id = None
         slot.attached_workspace_id = None
         slot.workspace_auto_export = False
@@ -627,12 +754,17 @@ class SessionPool:
             return True
         return seat_id in allowed_seat_ids
 
-    def _park_locked(self, slot: WorkerSlot, now: datetime) -> None:
+    def _park_locked(
+        self, slot: WorkerSlot, now: datetime, *, queue_video: bool = True
+    ) -> None:
         self._queue_recording_finalize_locked(slot)
+        if queue_video:
+            self._queue_video_finalize_locked(slot)
         slot.state = "parked"
         slot.expires_at = None
         slot.parked_at = now
         # session_id / agent_id / job_id / cloud session retained for reattach
+        # video_requested survives park so acquire can start a new segment.
 
     def _park_expired_leases_locked(self, now: datetime) -> bool:
         """Park lease-TTL expiry. Returns True if any slot changed."""
@@ -670,7 +802,12 @@ class SessionPool:
             if td:
                 teardowns.append(td)
             if slot.ephemeral:
-                if slot.factory_handle:
+                self._queue_recording_finalize_locked(slot)
+                # A pending video pulls from the pod first, then destroys it.
+                deferred = self._queue_video_finalize_locked(
+                    slot, destroy_handle=slot.factory_handle
+                )
+                if slot.factory_handle and not deferred:
                     destroy_handles.append(slot.factory_handle)
                 self._slots.remove(slot)
             else:
@@ -1091,7 +1228,8 @@ class SessionPool:
             if not slot or slot.state != "leased":
                 info = None
             else:
-                self._park_locked(slot, now)
+                # App park finalizes the video segment synchronously after release.
+                self._park_locked(slot, now, queue_video=False)
                 # Synthetic expires_at for response shape (parked has no lease TTL).
                 info = LeaseInfo(
                     session_id=session_id,
@@ -1107,6 +1245,7 @@ class SessionPool:
                     workspace_auto_export=bool(slot.workspace_auto_export),
                     workspace_status=slot.workspace_status or "none",
                     seat_work_max_bytes=slot.seat_work_max_bytes,
+                    record_video=bool(slot.video_recording_id),
                 )
         if info is not None:
             self.persist_lease_state()
@@ -1132,9 +1271,15 @@ class SessionPool:
                 teardown = self._cloud_teardown_payload_locked(slot)
                 if slot.ephemeral:
                     destroy_handle = slot.factory_handle
+                    if destroy_handle and slot.video_requested:
+                        # App-driven recycle pulls the video after this returns;
+                        # keep the pod alive until then (caller flushes).
+                        self._pending_destroys.append(destroy_handle)
+                        destroy_handle = None
                     self._slots.remove(slot)
                 else:
-                    self._clear_to_free_locked(slot)
+                    # App-driven recycle takes the video handle first (sync pull).
+                    self._clear_to_free_locked(slot, queue_video=False)
                 self._lease_state_dirty = True
         if url is None:
             self._flush_lease_state_if_dirty()

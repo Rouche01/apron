@@ -82,7 +82,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 
 | Method | Path | Notes |
 |--------|------|--------|
-| `POST` | `/v1/sessions` | Lease a free worker (`kind`: `desktop` default, or `phone`). Phone without `seat_id` → cloud only; pass `seat_id` to pin physical (or any) seat. Optional `record: true` starts a journal. Desktop: optional `workspace_id` auto-imports **async** on fresh claim (`workspace_status` importing→ready; `workspace_auto_export` mirrors on park/recycle); optional `seat_work_max_bytes` filters warm capacity / burst-injects; phone + `workspace_id` → 400. |
+| `POST` | `/v1/sessions` | Lease a free worker (`kind`: `desktop` default, or `phone`). Phone without `seat_id` → cloud only; pass `seat_id` to pin physical (or any) seat. Optional `record: true` starts a journal; optional `record_video: true` (desktop) records the seat screen (worker ffmpeg x11grab; 10 fps default; one MP4 per leased interval; shared recording id with the journal). Desktop: optional `workspace_id` auto-imports **async** on fresh claim (`workspace_status` importing→ready; `workspace_auto_export` mirrors on park/recycle); optional `seat_work_max_bytes` filters warm capacity / burst-injects; phone + `workspace_id` → 400. |
 | `POST` | `/v1/sessions/{id}/heartbeat` | Extend lease TTL |
 | `POST` | `/v1/sessions/{id}/acquire` | Re-lease a **parked** desktop |
 | `DELETE` | `/v1/sessions/{id}` | Soft release → **park** (warm); `?recycle=true` wipes + frees |
@@ -94,6 +94,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/recordings` | List journals (`job_id` / `kind` / `limit`); survives park/recycle |
 | `GET` | `/v1/recordings/{id}` | Manifest (meta + events; frame paths, not base64) |
 | `GET` | `/v1/recordings/{id}/frames/{name}` | Raw PNG frame |
+| `GET` | `/v1/recordings/{id}/video` | Raw MP4 (`?segment=N` for earlier leased intervals; tenant-scoped 404) |
 | `POST` | `/v1/workspaces` | Create durable workspace (`label` optional) |
 | `GET` | `/v1/workspaces` | List workspaces (tenant-scoped) |
 | `GET` | `/v1/workspaces/{id}` | Manifest + artifact list |
@@ -115,7 +116,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 
 MCP hosts (pi, Cursor, Claude Desktop) can skip the HTTP table: the stdio adapter `@useapron/mcp` wraps the same `/v1` routes as `apron_*` (lease/park/acquire/recycle, workspaces) + `computer_*` tools — [BINDING.md](BINDING.md) §8, [`packages/mcp/README.md`](packages/mcp/README.md).
 
-Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/reset`.
+Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/reset`, `POST /session/record/start|stop|discard`, `GET /session/record/{id}` (screen video; temp files wiped on reset).
 
 Phone worker env: `ADB_SERIAL` (required if multiple devices), `ADB_CONNECT` (optional `host:port`), `ALLOW_EMPTY_DEVICE` (cloud worker: healthy before bind), `RESET_FORCE_STOP_PACKAGES` / `RECYCLE_CLEAR_PACKAGES` (comma package lists). Soft park → force-stop; recycle / idle wipe → `pm clear`.
 
@@ -181,6 +182,9 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `RECORDING_TTL_SEC` | Delete journals after this (default 7d); **not** the same as park TTL |
 | `RECORD_SESSIONS_DEFAULT` | `1` → every lease records unless `record: false` |
 | `RECORDING_MAX_FRAME_BYTES` | Skip oversized frames (event note only) |
+| `RECORD_VIDEO_FPS` | Worker screen capture fps for `record_video: true` (default 10, max 30) |
+| `RECORD_VIDEO_MAX_SEC` | Hard cap per leased-interval video segment in seconds (default 600) |
+| `RECORD_VIDEO_MAX_BYTES` | Hard cap per video segment in bytes (default 268435456 = 256 MiB) |
 | `RECORDING_BACKEND` | `local` (default) or `s3` (R2/S3) — [docs/hosted.md](docs/hosted.md) |
 | `RECORDING_S3_*` | Bucket / prefix / endpoint / keys when backend is `s3` |
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |

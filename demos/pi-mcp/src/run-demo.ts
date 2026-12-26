@@ -9,9 +9,16 @@
  * GUI, forks the workspace, and recycles the seat.
  *
  * Every gateway interaction goes through MCP `tools/list` / `tools/call`; the
- * only HTTP call is the optional seat lookup used to pick the two seats.
+ * direct gateway HTTP calls are the optional seat lookup and the post-run
+ * recording video downloads (GET /v1/recordings → GET /v1/recordings/{id}/video).
  */
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnvFiles } from "./load-env.js";
@@ -64,6 +71,9 @@ const REQUIRED_TOOLS = [
 ];
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MP4_FTYP = Buffer.from("ftyp");
+/** A real desktop clip is far larger; a tiny file means the capture failed. */
+const MIN_VIDEO_BYTES = 10 * 1024;
 
 const createdAgents: McpAgent[] = [];
 let passed = 0;
@@ -131,6 +141,68 @@ function describeArtifacts(list: Artifact[]): string {
 function stringField(payload: Record<string, unknown>, key: string): string {
   const value = payload[key];
   return typeof value === "string" ? value : "";
+}
+
+interface DownloadedVideo {
+  path: string;
+  bytes: number;
+}
+
+/**
+ * Fetch the recorded screen video for a job (optional feature): list
+ * `GET /v1/recordings?job_id=…`, then pull `GET /v1/recordings/{id}/video`.
+ * Absence (video not enabled / ffmpeg missing) is non-fatal and returns null.
+ */
+async function downloadRecordingVideo(
+  gatewayUrl: string,
+  token: string,
+  jobId: string,
+  fileName: string
+): Promise<DownloadedVideo | null> {
+  const base = gatewayUrl.replace(/\/$/, "");
+  const headers = { Authorization: `Bearer ${token}` };
+  let listed: Response;
+  try {
+    listed = await fetch(
+      `${base}/v1/recordings?job_id=${encodeURIComponent(jobId)}`,
+      { headers }
+    );
+  } catch (error) {
+    info(
+      `video lookup failed for job ${jobId} (${
+        error instanceof Error ? error.message : String(error)
+      }) — skipping video download`
+    );
+    return null;
+  }
+  if (!listed.ok) {
+    info(`video lookup GET /v1/recordings → HTTP ${listed.status} — skipping`);
+    return null;
+  }
+  const body = record(await listed.json());
+  const rows = (Array.isArray(body.recordings) ? body.recordings : []).map(
+    (row) => record(row)
+  );
+  for (const row of rows) {
+    const id = stringField(row, "session_id");
+    if (!id) continue;
+    let response: Response;
+    try {
+      response = await fetch(
+        `${base}/v1/recordings/${encodeURIComponent(id)}/video`,
+        { headers }
+      );
+    } catch {
+      continue;
+    }
+    if (!response.ok) continue;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length === 0) continue;
+    const filePath = resolve(OUT_DIR, fileName);
+    writeFileSync(filePath, bytes);
+    return { path: filePath, bytes: bytes.length };
+  }
+  return null;
 }
 
 // --- seat discovery ----------------------------------------------------------
@@ -265,7 +337,7 @@ async function runAgentA(agent: McpAgent, ctx: AgentContext): Promise<string> {
   );
 
   step(
-    `[A2] apron_lease { kind: "desktop", seat_id: "${ctx.seatId}", workspace_id, workspace_auto_export: true, record: true }`
+    `[A2] apron_lease { kind: "desktop", seat_id: "${ctx.seatId}", workspace_id, workspace_auto_export: true, record: true, record_video: true }`
   );
   const lease = parseJson<Record<string, unknown>>(
     await agent.call("apron_lease", {
@@ -276,6 +348,7 @@ async function runAgentA(agent: McpAgent, ctx: AgentContext): Promise<string> {
       workspace_id: workspaceId,
       workspace_auto_export: true,
       record: true,
+      record_video: true,
     }),
     "apron_lease"
   );
@@ -294,6 +367,11 @@ async function runAgentA(agent: McpAgent, ctx: AgentContext): Promise<string> {
     "apron_lease started a recording journal",
     Boolean(lease.recording),
     `recording=${JSON.stringify(lease.recording)}`
+  );
+  info(
+    `seat video record_video=${JSON.stringify(lease.record_video)}${
+      lease.record_video ? "" : " (optional — worker ffmpeg missing or older image?)"
+    }`
   );
   const vncA = stringField(lease, "vnc_url");
   if (vncA) {
@@ -423,7 +501,7 @@ async function runAgentB(
   );
 
   step(
-    `[B1] apron_lease { kind: "desktop", seat_id: "${ctx.seatId}", workspace_id, workspace_timeout_ms: 60000 }`
+    `[B1] apron_lease { kind: "desktop", seat_id: "${ctx.seatId}", workspace_id, record_video: true, workspace_timeout_ms: 60000 }`
   );
   const lease = parseJson<Record<string, unknown>>(
     await agent.call("apron_lease", {
@@ -432,6 +510,7 @@ async function runAgentB(
       agent_id: "demo-agent-b",
       job_id: ctx.jobId,
       workspace_id: ctx.workspaceId,
+      record_video: true,
       workspace_timeout_ms: 60_000,
     }),
     "apron_lease"
@@ -451,6 +530,11 @@ async function runAgentB(
   if (vncB) {
     info(`live watch (noVNC): ${vncB}`);
   }
+  info(
+    `seat video record_video=${JSON.stringify(lease.record_video)}${
+      lease.record_video ? "" : " (optional — worker ffmpeg missing or older image?)"
+    }`
+  );
   let workspaceStatus = stringField(lease, "workspace_status");
   if (workspaceStatus === "importing") {
     info("workspace_status=importing — calling apron_wait_workspace");
@@ -696,16 +780,18 @@ async function main(): Promise<void> {
   let workspaceId = "";
   let forkId = "";
   let finalArtifacts: Artifact[] = [];
+  const jobIdA = `demo-shift-a-${runId}`;
+  const jobIdB = `demo-shift-b-${runId}`;
   try {
     workspaceId = await runAgentA(agentA, {
       seatId: seats.seatA,
-      jobId: `demo-shift-a-${runId}`,
+      jobId: jobIdA,
       notePath,
     });
     const result = await runAgentB(agentB, {
       seatId: seats.seatB,
       workspaceId,
-      jobId: `demo-shift-b-${runId}`,
+      jobId: jobIdB,
       notePath,
     });
     forkId = result.forkId;
@@ -713,6 +799,29 @@ async function main(): Promise<void> {
   } finally {
     await cleanup(agentA);
     await cleanup(agentB);
+  }
+
+  step("=== Session video evidence (record_video) ===");
+  const videos: Array<{ label: string; path: string; bytes: number }> = [];
+  for (const [label, jobId, fileName] of [
+    ["Agent A", jobIdA, "agentA.mp4"],
+    ["Agent B", jobIdB, "agentB.mp4"],
+  ] as const) {
+    const got = await downloadRecordingVideo(gatewayUrl, token, jobId, fileName);
+    if (!got) {
+      info(
+        `${label}: no video recorded for job ${jobId} (record_video is optional — rebuild workers with ffmpeg to capture)`
+      );
+      continue;
+    }
+    const head = readFileSync(got.path).subarray(0, 12);
+    expect(
+      `${label} video is a playable, non-trivial MP4 (> 10 KB)`,
+      got.bytes > MIN_VIDEO_BYTES && head.includes(MP4_FTYP),
+      `${got.path} (${got.bytes} bytes)`
+    );
+    info(`saved ${got.path} (${got.bytes} bytes)`);
+    videos.push({ label, ...got });
   }
 
   step("=== Shift handoff complete ===");
@@ -729,6 +838,13 @@ async function main(): Promise<void> {
     ]
       .map((name) => resolve(OUT_DIR, name))
       .join(", ")}`
+  );
+  console.log(
+    `  videos:           ${
+      videos.length
+        ? videos.map((v) => `${v.label}: ${v.path} (${v.bytes} B)`).join(", ")
+        : "(none recorded — record_video is optional)"
+    }`
   );
   console.log(`  seats released:   ${seats.seatA}, ${seats.seatB}`);
   console.log(`\nRESULT: PASS — ${passed} checks`);

@@ -22,6 +22,7 @@ import abuse as abuse_mod
 import billing as billing_mod
 import physical_phone_seats
 import providers  # noqa: F401 — registers CloudPhoneProvider impls (phone-harness, …)
+import seat_video
 from abuse import (
     BUCKET_BILLING,
     BUCKET_GENERAL,
@@ -157,16 +158,100 @@ def _enforce_billing_ip_limit(request: Request) -> None:
     _rate_limit_or_429(BUCKET_BILLING, _client_ip(request))
 
 
+def _finish_video(
+    session_id: str,
+    *,
+    worker_url: str,
+    handle: tuple[str, int | None] | None,
+) -> None:
+    """Stop the worker capture, pull the MP4, store it in RecordingStore.
+
+    Non-fatal: any failure is logged and noted in the recording manifest so the
+    lease/park/recycle still succeeds.
+    """
+    if not handle:
+        return
+    recording_id, fps = handle
+    try:
+        pulled = seat_video.stop_and_pull(worker_url, recording_id=recording_id)
+    except seat_video.SeatVideoError as e:
+        logger.warning(
+            "video stop/pull failed session=%s worker=%s: %s",
+            session_id,
+            worker_url,
+            e,
+        )
+        _note_video_error(session_id, str(e))
+        seat_video.discard_on_worker(worker_url)
+        return
+    except Exception as e:
+        logger.warning(
+            "video stop/pull failed session=%s worker=%s: %s",
+            session_id,
+            worker_url,
+            e,
+        )
+        _note_video_error(session_id, str(e))
+        seat_video.discard_on_worker(worker_url)
+        return
+    try:
+        recordings.put_video(
+            session_id,
+            pulled["data"],
+            duration_ms=int(pulled.get("duration_ms") or 0),
+            fps=int(fps or seat_video.record_video_fps()),
+        )
+    except RecordingQuotaExceeded as e:
+        logger.warning(
+            "video quota exceeded session=%s used=%s limit=%s",
+            session_id,
+            e.used,
+            e.limit,
+        )
+        _note_video_error(session_id, "recording quota exceeded")
+    except ValueError as e:
+        logger.warning("video store failed session=%s: %s", session_id, e)
+    except Exception as e:
+        logger.warning("video store failed session=%s: %s", session_id, e)
+        _note_video_error(session_id, str(e))
+    finally:
+        seat_video.discard_on_worker(worker_url)
+
+
+def _finish_pending_videos() -> None:
+    """Drain captures queued by lease-TTL park / sweep-expire (pull before reset).
+
+    An ephemeral seat's factory handle rides on its finalize item: the pod is
+    destroyed only after the pull has finished (and even if the pull failed).
+    """
+    for item in pool.drain_video_finalizes():
+        try:
+            _finish_video(
+                item.session_id,
+                worker_url=item.worker_url,
+                handle=(item.recording_id, item.fps) if item.recording_id else None,
+            )
+        finally:
+            pool.destroy_ephemeral(item.destroy_handle)
+
+
+def _reap_cycle() -> None:
+    """One reaper tick: sweep parks, pull videos, finalize journals, TTL sweep."""
+    # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
+    urls = pool.sweep_expired()
+    _finish_pending_videos()
+    for sid in pool.drain_recording_finalizes():
+        recordings.finalize(sid)
+    for worker_url in urls:
+        logger.info("parked idle TTL; recycling worker %s", worker_url)
+        pool.reset_worker(worker_url)
+    for sid in recordings.sweep():
+        logger.info("recording TTL swept session=%s", sid)
+
+
 def _reaper_loop(stop: threading.Event) -> None:
     while not stop.wait(15):
-        # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
-        for worker_url in pool.sweep_expired():
-            logger.info("parked idle TTL; recycling worker %s", worker_url)
-            pool.reset_worker(worker_url)
-        for sid in pool.drain_recording_finalizes():
-            recordings.finalize(sid)
-        for sid in recordings.sweep():
-            logger.info("recording TTL swept session=%s", sid)
+        _reap_cycle()
 
 
 def _resume_pending_workspace_imports() -> None:
@@ -347,6 +432,14 @@ class LeaseRequest(BaseModel):
             "When omitted, uses RECORD_SESSIONS_DEFAULT."
         ),
     )
+    record_video: bool | None = Field(
+        default=None,
+        description=(
+            "Desktop only: record the seat screen (worker-side ffmpeg x11grab) "
+            "for each leased interval; stored under /v1/recordings/{id}/video. "
+            "Default off."
+        ),
+    )
     workspace_id: str | None = Field(
         default=None,
         description=(
@@ -384,6 +477,7 @@ class LeaseResponse(BaseModel):
     agent_id: str | None = None
     job_id: str | None = None
     recording: bool = False
+    record_video: bool = False
     workspace_id: str | None = None
     workspace_status: WorkspaceStatus = "none"
     seat_work_max_bytes: int | None = None
@@ -443,6 +537,7 @@ def _lease_response(info) -> LeaseResponse:
         agent_id=info.agent_id,
         job_id=info.job_id,
         recording=bool(getattr(info, "recording", False)),
+        record_video=bool(getattr(info, "record_video", False)),
         workspace_id=getattr(info, "workspace_id", None) or None,
         workspace_status=status,  # type: ignore[arg-type]
         seat_work_max_bytes=getattr(info, "seat_work_max_bytes", None),
@@ -513,11 +608,19 @@ def _schedule_workspace_import(session_id: str, workspace_id: str) -> None:
 def _abort_fresh_lease(session_id: str) -> None:
     """Fail-closed: recycle a just-claimed seat after attach/import failure."""
     _cancel_workspace_import(session_id)
+    held = pool.held_worker(session_id)
+    video = pool.take_video_recording(session_id) if held else None
+    worker_url = pool.recycle(session_id)
+    if worker_url:
+        try:
+            _finish_video(session_id, worker_url=worker_url, handle=video)
+            _finish_pending_videos()
+        finally:
+            pool.flush_pending_destroys()
     try:
         _finalize_recording(session_id)
     except Exception:
         pass
-    worker_url = pool.recycle(session_id)
     if worker_url:
         try:
             pool.reset_worker(worker_url, hard=True)
@@ -716,6 +819,96 @@ def _start_recording_for_lease(
         pool.set_recording(info.session_id, False)
         return False
     pool.set_recording(info.session_id, True)
+    return True
+
+
+def _note_video_error(session_id: str, error: str) -> None:
+    """Best-effort: expose a non-fatal video failure in the recording manifest."""
+    try:
+        recordings.note_video_error(session_id, error)
+    except Exception as e:
+        logger.warning("video error note failed session=%s: %s", session_id, e)
+
+
+def _ensure_recording_entry(info, *, tenant_id: str | None) -> bool:
+    """Ensure a recording manifest exists (shared id with the journal when on)."""
+    if recordings.get(info.session_id) is not None:
+        return True
+    try:
+        recordings.start(
+            info.session_id,
+            kind=info.kind,
+            seat_id=info.seat_id or None,
+            agent_id=info.agent_id,
+            job_id=info.job_id,
+            tenant_id=tenant_id,
+        )
+        return True
+    except RecordingQuotaExceeded as e:
+        logger.warning(
+            "video recording quota session=%s tenant=%s used=%s limit=%s",
+            info.session_id,
+            tenant_id,
+            e.used,
+            e.limit,
+        )
+    except ValueError as e:
+        logger.warning(
+            "video recording start failed session=%s: %s", info.session_id, e
+        )
+    return False
+
+
+def _start_video_for_lease(
+    info, *, requested: bool | None, tenant_id: str | None = None
+) -> bool:
+    """Start worker screen capture when record_video resolves true. Non-fatal."""
+    session_id = info.session_id
+    if requested is not None:
+        pool.set_video_requested(session_id, bool(requested))
+        want = bool(requested)
+    else:
+        # Reattach / acquire: keep the session's prior record_video opt-in.
+        want = pool.get_video_requested(session_id)
+    if not want:
+        return False
+    if info.kind != "desktop":
+        logger.warning(
+            "record_video is desktop-only session=%s kind=%s",
+            session_id,
+            info.kind,
+        )
+        if recordings.get(session_id) is not None:
+            _note_video_error(session_id, "video recording is desktop-only")
+        return False
+    if not _ensure_recording_entry(info, tenant_id=tenant_id):
+        return False
+    fps = seat_video.record_video_fps()
+    try:
+        started = seat_video.start_on_worker(
+            info.worker_base_url,
+            fps=fps,
+            max_sec=seat_video.record_video_max_sec(),
+            max_bytes=seat_video.record_video_max_bytes(),
+        )
+    except seat_video.SeatVideoError as e:
+        logger.warning(
+            "video start failed session=%s seat=%s: %s",
+            session_id,
+            info.seat_id,
+            e,
+        )
+        _note_video_error(session_id, str(e))
+        return False
+    except Exception as e:
+        logger.warning("video start failed session=%s: %s", session_id, e)
+        _note_video_error(session_id, str(e))
+        return False
+    pool.set_video_recording(
+        session_id,
+        started["recording_id"],
+        fps=int(started.get("fps") or fps),
+    )
     return True
 
 
@@ -1183,6 +1376,10 @@ def create_session(
         info, record=body.record, tenant_id=tenant_id
     )
     info.recording = recording
+    video_recording = _start_video_for_lease(
+        info, requested=body.record_video, tenant_id=tenant_id
+    )
+    info.record_video = video_recording
 
     # Fresh free claim + workspace_id → stash + async import (do not block lease).
     if workspace_id and not info.reattached:
@@ -1205,7 +1402,7 @@ def create_session(
 
     logger.info(
         "leased session=%s kind=%s seat=%s agent=%s job=%s worker=%s recording=%s "
-        "workspace=%s status=%s auto_export=%s tenant=%s",
+        "record_video=%s workspace=%s status=%s auto_export=%s tenant=%s",
         info.session_id,
         info.kind,
         info.seat_id,
@@ -1213,6 +1410,7 @@ def create_session(
         info.job_id,
         info.worker_base_url,
         recording,
+        video_recording,
         info.workspace_id or "-",
         getattr(info, "workspace_status", "none"),
         info.workspace_auto_export,
@@ -1248,10 +1446,15 @@ def acquire_session(
     if result.error == "already_leased":
         raise HTTPException(status_code=409, detail="session already leased")
     assert result.info is not None
+    tenant_id = None if ctx.is_ops else ctx.id
+    result.info.record_video = _start_video_for_lease(
+        result.info, requested=None, tenant_id=tenant_id
+    )
     logger.info(
-        "acquired session=%s worker=%s",
+        "acquired session=%s worker=%s record_video=%s",
         session_id,
         result.info.worker_base_url,
+        result.info.record_video,
     )
     return _lease_response(result.info)
 
@@ -1270,6 +1473,9 @@ def delete_session(
     info = pool.release(session_id)
     if not info:
         raise HTTPException(status_code=404, detail="session not found or expired")
+    # Park ends the video segment: stop + pull + store before finalizing.
+    video = pool.take_video_recording(session_id)
+    _finish_video(session_id, worker_url=info.worker_base_url, handle=video)
     _finalize_recording(session_id)
     # Phone: soft force-stop on park (keep app data). Desktop park stays warm (no reset).
     if info.kind == "phone":
@@ -1286,10 +1492,19 @@ def delete_session(
 def _recycle_session(session_id: str) -> dict:
     _maybe_auto_export_workspace(session_id)
     _cancel_workspace_import(session_id)
-    _finalize_recording(session_id)
+    held = pool.held_worker(session_id)
+    video = pool.take_video_recording(session_id) if held else None
     worker_url = pool.recycle(session_id)
     if not worker_url:
         raise HTTPException(status_code=404, detail="session not found or expired")
+    try:
+        # Pull the MP4 before the hard reset wipes worker temp files.
+        _finish_video(session_id, worker_url=worker_url, handle=video)
+        _finish_pending_videos()
+    finally:
+        # Ephemeral pods deferred by pool.recycle wait for the pull above.
+        pool.flush_pending_destroys()
+    _finalize_recording(session_id)
     pool.reset_worker(worker_url, hard=True)
     logger.info("recycled session=%s worker=%s", session_id, worker_url)
     return {"ok": True, "session_id": session_id, "recycled": True}
@@ -1441,6 +1656,24 @@ def get_recording_frame(session_id: str, name: str, ctx: TenantDep):
     if data is None:
         raise HTTPException(status_code=404, detail="frame not found")
     return Response(content=data, media_type="image/png")
+
+
+@app.get("/v1/recordings/{session_id}/video", tags=["recordings"])
+def get_recording_video(
+    session_id: str,
+    ctx: TenantDep,
+    segment: Annotated[
+        int | None,
+        Query(ge=1, description="Leased-interval segment index (default: latest)"),
+    ] = None,
+):
+    """Serve the worker-captured MP4 (tenant-scoped, 404 across tenants)."""
+    if not ctx.is_ops and not recordings.belongs_to_tenant(session_id, ctx.id or ""):
+        raise HTTPException(status_code=404, detail="video not found")
+    data = recordings.get_video(session_id, segment=segment)
+    if data is None:
+        raise HTTPException(status_code=404, detail="video not found")
+    return Response(content=data, media_type="video/mp4")
 
 
 # --- Workspaces (durable artifacts) -----------------------------------------

@@ -103,6 +103,7 @@ export interface StickyLeaseOptions {
   agentId?: string;
   ttlSec?: number;
   record?: boolean;
+  recordVideo?: boolean;
   workspaceId?: string;
   workspaceAutoExport?: boolean;
   seatWorkMaxBytes?: number;
@@ -139,6 +140,7 @@ export interface StickyLeaseRecord {
   kind: ComputerSeatKind | null;
   seat_id: string | null;
   recording: boolean | null;
+  record_video: boolean | null;
   workspace_id: string | null;
   workspace_status: ComputerWorkspaceStatus | null;
   seat_work_max_bytes: number | null;
@@ -174,6 +176,7 @@ export interface StickySessionStatus {
   vnc_url: string | null;
   expires_at: string | null;
   recording: boolean | null;
+  record_video: boolean | null;
   workspace_id: string | null;
   workspace_status: ComputerWorkspaceStatus | null;
   seat_work_max_bytes: number | null;
@@ -444,6 +447,7 @@ export class StickySession {
       vnc_url: this.getVncUrl(),
       expires_at: this.active?.expires_at ?? null,
       recording: this.active?.recording ?? null,
+      record_video: this.active?.record_video ?? null,
       workspace_id: this.active?.workspace_id ?? null,
       workspace_status: this.active?.workspace_status ?? null,
       seat_work_max_bytes: this.active?.seat_work_max_bytes ?? null,
@@ -476,6 +480,9 @@ export class StickySession {
     const seatId = options.seatId?.trim();
     if (seatId) params.seat_id = seatId;
     if (typeof options.record === "boolean") params.record = options.record;
+    if (typeof options.recordVideo === "boolean") {
+      params.record_video = options.recordVideo;
+    }
     const workspaceId = options.workspaceId?.trim();
     if (workspaceId) params.workspace_id = workspaceId;
     if (typeof options.workspaceAutoExport === "boolean") {
@@ -1001,6 +1008,10 @@ export class StickySession {
       recording:
         (has("recording") ? booleanField(data?.recording) : null) ??
         prev?.recording ??
+        null,
+      record_video:
+        (has("record_video") ? booleanField(data?.record_video) : null) ??
+        prev?.record_video ??
         null,
       workspace_id:
         (has("workspace_id") ? stringField(data?.workspace_id) : null) ??
