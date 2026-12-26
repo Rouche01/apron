@@ -427,9 +427,15 @@ def session_reset(_body: ResetBody = ResetBody()):
     with _SEAT_OP_LOCK:
         _stop_firefox()
         profile = Path(FIREFOX_PROFILE)
-        _clear_sessionstore(profile)
-        # Drop any restore user.js so the next begin uses bundled prefs.
-        seat_state_mod.write_user_js(profile, restore=False)
+        if _body.hard:
+            # Hard recycle: wipe the whole Firefox profile (cookies, history,
+            # localStorage, ...) and restore the bundled user.js so state does
+            # not leak across leases on the same worker.
+            seat_state_mod.reset_profile(profile)
+        else:
+            _clear_sessionstore(profile)
+            # Drop any restore user.js so the next begin uses bundled prefs.
+            seat_state_mod.write_user_js(profile, restore=False)
         with _SEAT_STATE_COND:
             _SEAT_RESTORE_PENDING = False
         _set_seat_pending(False)
