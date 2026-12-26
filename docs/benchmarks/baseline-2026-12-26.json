@@ -1,0 +1,95 @@
+{
+  "gateway": "http://localhost:9000",
+  "timestamp": "2026-12-26T13:23:44Z",
+  "plumbing": {
+    "iterations": 10,
+    "latency_ms": {
+      "lease": {
+        "n": 1,
+        "min_ms": 5.3,
+        "p50_ms": 5.3,
+        "p95_ms": 5.3,
+        "max_ms": 5.3
+      },
+      "first_screenshot": {
+        "n": 1,
+        "min_ms": 64.56,
+        "p50_ms": 64.56,
+        "p95_ms": 64.56,
+        "max_ms": 64.56
+      },
+      "screenshot": {
+        "n": 10,
+        "min_ms": 31.92,
+        "p50_ms": 39.99,
+        "p95_ms": 46.88,
+        "max_ms": 46.88
+      },
+      "click": {
+        "n": 10,
+        "min_ms": 112.93,
+        "p50_ms": 115.8,
+        "p95_ms": 119.6,
+        "max_ms": 119.6
+      },
+      "type": {
+        "n": 10,
+        "min_ms": 71.57,
+        "p50_ms": 77.87,
+        "p95_ms": 83.98,
+        "max_ms": 83.98
+      },
+      "key": {
+        "n": 10,
+        "min_ms": 25.01,
+        "p50_ms": 28.92,
+        "p95_ms": 40.91,
+        "max_ms": 40.91
+      },
+      "scroll": {
+        "n": 10,
+        "min_ms": 316.35,
+        "p50_ms": 332.22,
+        "p95_ms": 337.29,
+        "max_ms": 337.29
+      },
+      "workspace_export": {
+        "n": 10,
+        "min_ms": 9.97,
+        "p50_ms": 25.4,
+        "p95_ms": 40.46,
+        "max_ms": 40.46
+      },
+      "workspace_import": {
+        "n": 10,
+        "min_ms": 10.02,
+        "p50_ms": 12.87,
+        "p95_ms": 32.59,
+        "max_ms": 32.59
+      }
+    },
+    "screenshot": {
+      "dimensions": [
+        [
+          1280,
+          720
+        ]
+      ],
+      "bytes": {
+        "n": 11,
+        "min_bytes": 35461.0,
+        "p50_bytes": 35461.0,
+        "p95_bytes": 36257.0,
+        "max_bytes": 36257.0
+      }
+    },
+    "workspace_id": "47e2c7d1fa23403a9cbea67c02205105"
+  },
+  "e2e": {
+    "wall_ms": 9585.29,
+    "tool_calls": 16,
+    "settle_ms": 1500,
+    "url": "https://news.ycombinator.com",
+    "workspace_id": "2da970da3d4a4a65a319f2681e69e517"
+  }
+}
