@@ -67,23 +67,38 @@ class Gateway:
         self.calls += 1
         return payload, elapsed_ms
 
-    def lease(self, job_id: str, workspace_id: str | None = None, auto_export: bool = False) -> tuple[dict, float]:
+    def lease(
+        self,
+        job_id: str,
+        workspace_id: str | None = None,
+        auto_export: bool = False,
+        *,
+        preserve_state: bool = False,
+        seat_id: str | None = None,
+    ) -> tuple[dict, float]:
         body: dict = {"agent_id": "bench-cua", "job_id": job_id, "ttl_sec": 600}
         if workspace_id:
             body["workspace_id"] = workspace_id
             body["workspace_auto_export"] = auto_export
+        if preserve_state:
+            body["preserve_state"] = True
+        if seat_id:
+            body["seat_id"] = seat_id
         return self.request("POST", "/v1/sessions", body)
 
     def recycle(self, session_id: str) -> None:
         self.request("DELETE", f"/v1/sessions/{session_id}?recycle=true")
 
-    def wait_workspace_ready(self, session_id: str, timeout_ms: int = 15000) -> None:
+    def recycle_timed(self, session_id: str) -> tuple[dict, float]:
+        return self.request("DELETE", f"/v1/sessions/{session_id}?recycle=true")
+
+    def wait_workspace_ready(self, session_id: str, timeout_ms: int = 20000) -> dict:
         deadline = time.perf_counter() + timeout_ms / 1000.0
         while time.perf_counter() < deadline:
             payload, _ = self.request("POST", f"/v1/sessions/{session_id}/heartbeat", {"ttl_sec": 600})
             if payload.get("workspace_status") != "importing":
-                return
-            time.sleep(0.1)
+                return payload
+            time.sleep(0.05)
         raise RuntimeError("workspace import did not become ready in time")
 
     def create_workspace(self, label: str) -> str:
@@ -363,6 +378,166 @@ def run_e2e(gw: Gateway, settle_ms: int, url: str, *, use_open_url: bool = False
     }
 
 
+def run_preserve_state(gw: Gateway, repeats: int, settle_ms: int, url: str) -> dict:
+    """Measure lazy Firefox start, seat-state export on recycle, and restore on fresh lease."""
+    seats_payload, _ = gw.request("GET", "/v1/seats")
+    free_desks = [
+        s["id"]
+        for s in seats_payload.get("seats", [])
+        if s.get("kind") == "desktop" and s.get("state") == "free"
+    ]
+    if not free_desks:
+        raise RuntimeError("preserve-state bench needs at least one free desktop seat")
+    save_seat = free_desks[0]
+    restore_seat = free_desks[1] if len(free_desks) > 1 else free_desks[0]
+
+    samples: dict[str, list[float]] = {
+        "baseline_ready": [],
+        "baseline_first_screenshot": [],
+        "baseline_recycle": [],
+        "cold_ready": [],
+        "cold_first_screenshot": [],
+        "export_recycle": [],
+        "restore_ready": [],
+        "restore_first_screenshot": [],
+        "restore_recycle": [],
+    }
+    seat_state_bytes: list[float] = []
+    iterations: list[dict] = []
+    baseline_ws = gw.create_workspace("bench-preserve-baseline")
+    try:
+        for i in range(repeats):
+            # Baseline: fresh lease, empty workspace (no restore), no preserve_state.
+            t0 = time.perf_counter()
+            lease, lease_ms = gw.lease(
+                f"bench-ps-base-{i}", baseline_ws, seat_id=save_seat
+            )
+            sid = lease["session_id"]
+            freed = False
+            try:
+                payload = gw.wait_workspace_ready(sid)
+                ready_ms = (time.perf_counter() - t0) * 1000.0
+                _, first_ms = gw.request("GET", f"/v1/sessions/{sid}/screenshot")
+                _, recycle_ms = gw.recycle_timed(sid)
+                freed = True
+            finally:
+                if not freed:
+                    try:
+                        gw.recycle(sid)
+                    except RuntimeError:
+                        pass
+            samples["baseline_ready"].append(ready_ms)
+            samples["baseline_first_screenshot"].append(first_ms)
+            samples["baseline_recycle"].append(recycle_ms)
+
+            # Preserve flow: fresh workspace, preserve_state lease, open a page, recycle (export).
+            workspace_id = gw.create_workspace("bench-preserve-state")
+            try:
+                t0 = time.perf_counter()
+                lease, lease_ms = gw.lease(
+                    f"bench-ps-save-{i}",
+                    workspace_id,
+                    preserve_state=True,
+                    seat_id=save_seat,
+                )
+                sid = lease["session_id"]
+                freed = False
+                try:
+                    payload = gw.wait_workspace_ready(sid)
+                    cold_ready_ms = (time.perf_counter() - t0) * 1000.0
+                    cold_status = payload.get("seat_state_status")
+                    _, cold_first_ms = gw.request(
+                        "GET", f"/v1/sessions/{sid}/screenshot"
+                    )
+                    gw.request(
+                        "POST",
+                        f"/v1/sessions/{sid}/action",
+                        {
+                            "type": "open_url",
+                            "text": url,
+                            "settle_ms": min(settle_ms, 1200),
+                        },
+                    )
+                    time.sleep(1.0)
+                    export_resp, export_ms = gw.recycle_timed(sid)
+                    freed = True
+                finally:
+                    if not freed:
+                        try:
+                            gw.recycle(sid)
+                        except RuntimeError:
+                            pass
+                meta, _ = gw.request("GET", f"/v1/workspaces/{workspace_id}")
+                state = meta.get("seat_state") or {}
+                exported = bool(export_resp.get("seat_state_exported"))
+                partial = state.get("partial")
+                if state.get("bytes"):
+                    seat_state_bytes.append(float(state["bytes"]))
+
+                # Restore: same workspace on the other seat.
+                t0 = time.perf_counter()
+                lease2, _ = gw.lease(
+                    f"bench-ps-restore-{i}",
+                    workspace_id,
+                    preserve_state=True,
+                    seat_id=restore_seat,
+                )
+                sid2 = lease2["session_id"]
+                initial_status = lease2.get("seat_state_status")
+                freed2 = False
+                try:
+                    payload2 = gw.wait_workspace_ready(sid2)
+                    restore_ready_ms = (time.perf_counter() - t0) * 1000.0
+                    restored_status = payload2.get("seat_state_status")
+                    _, restore_first_ms = gw.request(
+                        "GET", f"/v1/sessions/{sid2}/screenshot"
+                    )
+                    _, restore_recycle_ms = gw.recycle_timed(sid2)
+                    freed2 = True
+                finally:
+                    if not freed2:
+                        try:
+                            gw.recycle(sid2)
+                        except RuntimeError:
+                            pass
+
+                samples["cold_ready"].append(cold_ready_ms)
+                samples["cold_first_screenshot"].append(cold_first_ms)
+                samples["export_recycle"].append(export_ms)
+                samples["restore_ready"].append(restore_ready_ms)
+                samples["restore_first_screenshot"].append(restore_first_ms)
+                samples["restore_recycle"].append(restore_recycle_ms)
+                iterations.append(
+                    {
+                        "iteration": i,
+                        "cold_lease_http_ms": round(lease_ms, 2),
+                        "cold_ready_ms": round(cold_ready_ms, 2),
+                        "cold_seat_state_status": cold_status,
+                        "export_recycle_ms": round(export_ms, 2),
+                        "seat_state_exported": exported,
+                        "seat_state_partial": partial,
+                        "restore_initial_seat_state_status": initial_status,
+                        "restore_ready_ms": round(restore_ready_ms, 2),
+                        "restore_seat_state_status": restored_status,
+                        "restore_recycle_ms": round(restore_recycle_ms, 2),
+                    }
+                )
+            finally:
+                gw.delete_workspace(workspace_id)
+    finally:
+        gw.delete_workspace(baseline_ws)
+
+    return {
+        "repeats": repeats,
+        "save_seat": save_seat,
+        "restore_seat": restore_seat,
+        "url": url,
+        "latency_ms": {name: stats(vals) for name, vals in samples.items()},
+        "seat_state_bytes": stats(seat_state_bytes, unit="bytes"),
+        "iterations": iterations,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--gw", default=os.environ.get("GW") or os.environ.get("COMPUTER_GATEWAY_URL") or "http://localhost:9000")
@@ -372,6 +547,13 @@ def main() -> int:
     parser.add_argument("--url", default="https://news.ycombinator.com")
     parser.add_argument("--screenshot-scales", default="", help="Comma list e.g. 1,0.75,0.5 (enables sweep)")
     parser.add_argument("--screenshot-repeats", type=int, default=3)
+    parser.add_argument(
+        "--preserve-state",
+        action="store_true",
+        help="Measure lazy start + seat-state export/recycle/restore timings",
+    )
+    parser.add_argument("--preserve-state-repeats", type=int, default=3)
+    parser.add_argument("--preserve-state-url", default="https://example.com")
     parser.add_argument("--json", dest="json_path", default="")
     args = parser.parse_args()
 
@@ -408,6 +590,26 @@ def main() -> int:
                 f"  {row['mode']:12s} wall_ms={row['wall_ms']} "
                 f"tool_calls={row['tool_calls']}"
             )
+
+    if args.preserve_state:
+        result["preserve_state"] = run_preserve_state(
+            gw,
+            max(1, args.preserve_state_repeats),
+            args.settle_ms,
+            args.preserve_state_url,
+        )
+        print("\n== preserve_state (seat-state export / restore) ==")
+        for name, s in result["preserve_state"]["latency_ms"].items():
+            if s.get("n"):
+                print(
+                    f"  {name:24s} n={s['n']:<3d} p50={s['p50_ms']:<8} p95={s['p95_ms']:<8} min={s['min_ms']:<8} max={s['max_ms']}"
+                )
+        print(
+            "  seat_state bytes p50="
+            f"{result['preserve_state']['seat_state_bytes'].get('p50_bytes')}"
+        )
+        for row in result["preserve_state"]["iterations"]:
+            print(f"  {row}")
 
     if args.json_path:
         Path(args.json_path).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

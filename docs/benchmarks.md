@@ -76,3 +76,25 @@ Same model (`openrouter/deepseek/deepseek-v4.1-flash-1214`), same single-screens
 - Only **one screenshot per run** and one run each; model/agent variance dominates the measurement (the half-scale run took a different tool path/turn count).
 - Not enough evidence yet to default downscaling on or off. Need a multi-screenshot task and several repeats per variant, or an actual image-token estimate from the provider.
 - Plumbing delta measured separately: downscale adds ~80–90 ms per screenshot.
+
+## Seat state preservation — 2026-12-26 (same host/settings)
+
+Run: `python3 scripts/bench-cua.py --iterations 1 --skip-e2e --preserve-state --preserve-state-repeats 3 --json docs/benchmarks/after-seat-state-2026-12-26.json` on the local Compose stack (`desk1` save → `desk2` restore, 3 repeats, `https://example.com`). Full JSON: [`benchmarks/after-seat-state-2026-12-26.json`](benchmarks/after-seat-state-2026-12-26.json).
+
+| Metric | n | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|
+| baseline lease → ready (no preserve_state) | 3 | 242.33 | 245.97 |
+| baseline first screenshot | 3 | 40.55 | 41.57 |
+| baseline recycle | 3 | 20.81 | 25.81 |
+| cold lease → ready (preserve_state, fresh workspace) | 3 | 243.78 | 246.00 |
+| cold first screenshot | 3 | 38.83 | 39.74 |
+| **recycle (export seat state)** | 3 | 921.23 | 962.52 |
+| **restore lease → ready (other worker)** | 3 | 270.11 | 311.38 |
+| restore first screenshot | 3 | 36.52 | 38.94 |
+| restore recycle (re-export) | 3 | 507.83 | 514.56 |
+
+- Seat-state snapshot p50: **3,268,028 bytes** (~3.1 MiB); every iteration `seat_state_exported: true`, `partial: false`, restore `seat_state_status` `restoring → ready`.
+- **Ready** = gateway `workspace_status` leaves `importing` after the prepare step (state import + worker `/session/begin` returns once the Firefox process is up). It does **not** wait for first paint: a usable window/tab UI still takes roughly the previously observed ~2–4 s (screenshots immediately after ready are cheap but may not show a loaded page yet).
+- Cost of `preserve_state`: export adds ~0.5–0.9 s to recycle (Firefox window close + tar ~3.1 MiB + workspace blob put); restore adds ~30 ms to ready vs a cold fresh lease; re-export from a just-restored seat is ~0.5 s.
+- Cookie round-trip sanity check (local workers, cookies cleared on both first): after visiting a site on `desk1`, `desk2` had no cookies; after recycle + restore lease on `desk2`, the site's cookies were present in its `cookies.sqlite` (WAL replayed from the snapshot).
+- Caveat found while testing: worker `/session/reset` clears sessionstore/work dir but **not** the rest of the Firefox profile — cookies/history can linger on the same worker across ordinary recycles (no `preserve_state`). Tracked as a follow-up (profile reset should clear them on hard recycle); `preserve_state` restoration onto another worker is unaffected because the tar replaces the profile.
