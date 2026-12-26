@@ -70,7 +70,7 @@ Cursor / Claude Desktop (`mcpServers`):
 
 **Releasing:** `apron_park` = pause (seat stays warm and holds a seat slot until `PARKED_TTL_SEC`; `apron_acquire` resumes); `apron_recycle` = done (wipes state and frees the seat now). Announce every release and prefer recycle when the user is finished.
 
-**Preserving browser state (`preserve_state`):** opt-in, desktop only, requires `workspace_id`. On recycle (and when a parked seat expires past `PARKED_TTL_SEC`) the gateway snapshots the Firefox profile (cookies, logins, open tabs) into the workspace's reserved `.seat-state/` blob and restores it on the next fresh lease of that workspace. Not exported on park. **Credentials warning:** browser cookies/logins are persisted (not encrypted at rest) for the workspace TTL — only enable when the user wants the session to survive. Fresh desktop claims start Firefox lazily after the gateway decides whether to restore (`seat_state_status` reports `none|restoring|ready|error`).
+**Preserving browser state (`preserve_state`):** opt-in, desktop only, requires `workspace_id`. On recycle (and when a parked seat expires past `PARKED_TTL_SEC`) the gateway snapshots the Firefox profile (cookies, logins, open tabs) into the workspace's reserved `seat-state/` blob and restores it on the next fresh lease of that workspace. Not exported on park. **Credentials warning:** browser cookies/logins are persisted (not encrypted at rest) for the workspace TTL — only enable when the user wants the session to survive. Fresh desktop claims start Firefox lazily after the gateway decides whether to restore (`seat_state_status` reports `none|restoring|ready|error`).
 
 ## Tools
 

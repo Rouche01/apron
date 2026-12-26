@@ -113,6 +113,11 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "_stop_firefox",
         lambda: state.__setitem__("running", False),
     )
+    monkeypatch.setattr(
+        worker_app,
+        "_close_firefox_windows",
+        lambda: (state.__setitem__("running", False), True)[1],
+    )
     monkeypatch.setattr(worker_app, "_run", fake_run)
     monkeypatch.setattr(worker_app, "_SEAT_PENDING", False)
     monkeypatch.setattr(worker_app, "_SEAT_RESTORE_PENDING", False)
@@ -198,30 +203,38 @@ def test_export_size_cap_413(worker, monkeypatch):
     assert resp.json()["detail"]["error"] == "seat_state_too_large"
 
 
-def test_export_graceful_stop_long_sigterm_wait(worker, monkeypatch):
+def test_export_graceful_close_stops_without_pkill(worker, monkeypatch):
     state = worker.state
     state["running"] = True
-    answers = iter([True, True, False])
-    monkeypatch.setattr(worker_app, "_firefox_running", lambda: next(answers, False))
+    closed = {"n": 0}
+
+    def fake_close():
+        closed["n"] += 1
+        state["running"] = False
+        return True
+
     calls: list[list[str]] = []
 
     def fake_run(cmd, timeout=5):
         calls.append(cmd)
         return _completed(0)
 
+    monkeypatch.setattr(worker_app, "_close_firefox_windows", fake_close)
     monkeypatch.setattr(worker_app, "_run", fake_run)
     monkeypatch.setattr(worker_app.time, "sleep", lambda _s: None)
     monkeypatch.setattr(worker_app, "FIREFOX_EXPORT_STOP_SEC", 10.0)
 
     worker_app._stop_firefox_graceful()
 
-    assert calls == [["pkill", "-TERM", "-f", "firefox-esr"]]
+    assert closed["n"] == 1
+    assert not any(c and c[0] == "pkill" for c in calls)
 
 
 def test_export_kills_after_grace_timeout(worker, monkeypatch):
     state = worker.state
     state["running"] = True
     monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
+    monkeypatch.setattr(worker_app, "_close_firefox_windows", lambda: False)
     calls: list[list[str]] = []
 
     def fake_run(cmd, timeout=5):
@@ -236,6 +249,40 @@ def test_export_kills_after_grace_timeout(worker, monkeypatch):
 
     assert calls[0][:2] == ["pkill", "-TERM"]
     assert calls[-1][:2] == ["pkill", "-KILL"]
+
+
+def test_close_firefox_windows_uses_xdotool_windowclose(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, timeout=5):
+        calls.append(cmd)
+        if cmd[:2] == ["ps", "-eo"]:
+            return _completed(0, "123 Sl firefox-esr\n")
+        if cmd[:2] == ["xdotool", "search"]:
+            return _completed(0, "456 789\n")
+        return _completed(0)
+
+    monkeypatch.setattr(worker_app, "_run", fake_run)
+
+    assert worker_app._close_firefox_windows() is True
+    assert ["xdotool", "windowclose", "456"] in calls
+    assert ["xdotool", "windowclose", "789"] in calls
+
+
+def test_firefox_running_ignores_zombies(monkeypatch):
+    monkeypatch.setattr(
+        worker_app,
+        "_run",
+        lambda cmd, timeout=5: _completed(0, "Z firefox-esr\n"),
+    )
+    assert worker_app._firefox_running() is False
+
+    monkeypatch.setattr(
+        worker_app,
+        "_run",
+        lambda cmd, timeout=5: _completed(0, "Sl firefox-esr\n"),
+    )
+    assert worker_app._firefox_running() is True
 
 
 def test_export_leaves_firefox_stopped_and_clears_restore(worker):
@@ -285,6 +332,27 @@ def test_import_replaces_profile_and_writes_restore_user_js(worker):
     )
     assert 'user_pref("browser.sessionstore.restore_hidden_tabs", false);' in user_js
     assert user_js.count(seat_state_mod.RESTORE_MARKER_BEGIN) == 1
+
+
+def test_import_handles_overlayfs_exdev_swap(worker, monkeypatch):
+    body = _export(worker)
+    (worker.profile / "stale.txt").write_text("old")
+    real_replace = seat_state_mod.os.replace
+
+    def flaky_replace(src, dst):
+        if Path(src) == worker.profile:
+            raise OSError(18, "Invalid cross-device link")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(seat_state_mod.os, "replace", flaky_replace)
+
+    resp = worker.client.post(
+        "/session/state/import", json={"tar_b64": body["tar_b64"]}
+    )
+    assert resp.status_code == 200, resp.text
+    assert not (worker.profile / "stale.txt").exists()
+    assert (worker.profile / "cookies.sqlite").read_bytes() == b"sqlite-main"
+    assert (worker.profile / "sessionstore.jsonlz4").exists()
 
 
 def test_write_restore_user_js_is_idempotent(worker):

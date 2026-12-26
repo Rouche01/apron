@@ -219,8 +219,48 @@ def _resize_png(raw: bytes, target_w: int, target_h: int) -> bytes:
 
 
 def _firefox_running() -> bool:
+    """True when a live (non-zombie) Firefox process exists."""
+    r = _run(["ps", "-eo", "stat=,comm="], timeout=5)
+    if r.returncode == 0:
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "firefox-esr":
+                if not parts[0].startswith("Z"):
+                    return True
+        return False
     r = _run(["pgrep", "-f", "firefox-esr"], timeout=5)
     return r.returncode == 0 and bool(r.stdout.strip())
+
+
+def _live_firefox_pids() -> list[str]:
+    r = _run(["ps", "-eo", "pid=,stat=,comm="], timeout=5)
+    if r.returncode != 0:
+        return []
+    pids: list[str] = []
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if (
+            len(parts) >= 3
+            and parts[2] == "firefox-esr"
+            and not parts[1].startswith("Z")
+        ):
+            pids.append(parts[0])
+    return pids
+
+
+def _close_firefox_windows() -> bool:
+    """Ask visible Firefox windows to close (WM_DELETE) for a clean shutdown."""
+    closed = False
+    for pid in _live_firefox_pids():
+        r = _run(
+            ["xdotool", "search", "--onlyvisible", "--pid", pid], timeout=5
+        )
+        if r.returncode != 0:
+            continue
+        for wid in r.stdout.split():
+            if _run(["xdotool", "windowclose", wid], timeout=5).returncode == 0:
+                closed = True
+    return closed
 
 
 def _stop_firefox() -> None:
@@ -236,12 +276,23 @@ def _stop_firefox() -> None:
 
 
 def _stop_firefox_graceful(timeout: float | None = None) -> None:
-    """Long SIGTERM wait so Firefox flushes sessionstore.jsonlz4 before export."""
+    """Close Firefox windows so it flushes sessionstore.jsonlz4 before export.
+
+    SIGTERM is treated as a crash by Firefox (no sessionstore.jsonlz4 is written);
+    a WM_DELETE window close shuts down cleanly. Fall back to TERM/KILL only if
+    the window close does not stop the browser within the bound.
+    """
     wait = FIREFOX_EXPORT_STOP_SEC if timeout is None else timeout
     if not _firefox_running():
         return
+    if _close_firefox_windows():
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not _firefox_running():
+                return
+            time.sleep(0.2)
     _run(["pkill", "-TERM", "-f", "firefox-esr"], timeout=10)
-    deadline = time.monotonic() + wait
+    deadline = time.monotonic() + min(wait, 3.0)
     while time.monotonic() < deadline:
         if not _firefox_running():
             return

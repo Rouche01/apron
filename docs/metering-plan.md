@@ -64,7 +64,7 @@ Update `docs/v1.md` with the endpoint (additive within `/v1` — no version bump
 
 ## 4. Pricing model — the warm-seat economics
 
-A warm seat costs **C** per hour whether leased or parked (Xvfb + XFCE + Firefox + noVNC hold RAM/CPU). Let **u** = leased time / wall time. Break-even active rate:
+A warm seat costs **C** per hour whether leased or parked (Xvfb + XFCE + noVNC hold RAM/CPU on a free seat; Firefox joins on lease and stays up through park). Let **u** = leased time / wall time. Break-even active rate:
 
 ```
 active_rate ≥ C / u

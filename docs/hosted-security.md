@@ -36,6 +36,7 @@ Hosted mode is **soft isolation** on one gateway process:
 | API | Per-tenant seat allowlist; cross-tenant session/recording → **404** | Separate VPC / network namespace per customer |
 | Seats | Customer can only lease their `seat_ids` | Hard guarantee workers cannot talk to each other on the bridge |
 | Recordings | Tenant-scoped list/get; S3 prefix `t/{tenant_id}/` | Crypto isolation between tenants on one disk |
+| Seat snapshots | Tenant-scoped workspace blob (`preserve_state`); never served by artifact routes | Encryption at rest (plaintext Firefox profile for the workspace TTL) |
 | Billing | Key issued per Stripe customer | Automatic purge of all worker state on key rotate |
 
 **Escape hatch:** run a dedicated Compose stack (or cluster namespace) per large customer — still the same `/v1` contract; ops wires a different `GATEWAY_PUBLIC_BASE` / inventory.
@@ -52,6 +53,18 @@ A leased seat is effectively customer-controlled code execution (the agent can o
 See [goal.md](goal.md) for the gap list this sits in.
 
 Assume a compromised worker or leaked Watch URL is a **customer-incident** for that seat, not full multi-tenant breach of API keys — but treat the Compose network as a single trust zone.
+
+## Seat state snapshots (`preserve_state`)
+
+`preserve_state: true` on a desktop lease (requires `workspace_id`) snapshots the worker's Firefox profile — **cookies, logins, and open tabs** — into the workspace so it survives recycle / parked-idle expiry.
+
+- **Opt-in only** (default off); desktop + workspace only; never bundled with `workspace_auto_export`.
+- **Unencrypted at rest:** the gzip tar sits in the workspace blob at `{prefix}seat-state/firefox.tar.gz` (same disk/volume as other workspace blobs — no crypto isolation, same as recordings) for the workspace lifetime (`WORKSPACE_TTL_SEC`, default 7 days). Treat the workspace volume as credential-bearing storage.
+- **Tenant-scoped:** cross-tenant reads/restores are refused; forks copy the snapshot inside the same tenant.
+- **Never served by HTTP:** it lives outside `artifacts/`; `.seat-state/…` artifact paths are reserved (write/mirror → **400**, artifact GET → **404**). Workspace `GET` exposes only metadata (`file`, `bytes`, `sha256`, `created_at`, `format_version`, `partial`).
+- **Removal:** `DELETE /v1/workspaces/{id}` and the workspace TTL sweep remove the blob with the workspace prefix.
+- **Size:** capped by `SEAT_STATE_MAX_BYTES` (default 128 MiB) and counts toward workspace / tenant byte quotas.
+- **Restore is fail-open** (bad blob → fresh profile, lease proceeds with `seat_state_status: "error"`), so a poisoned blob cannot deny service.
 
 ## No worker `:8000` on the public face
 
@@ -104,3 +117,4 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 - [ ] Ops + at least one tenant key rotated once in staging  
 - [ ] Watch URLs not posted in public channels; treat lease `vnc_url` as capability URLs  
 - [ ] `TENANTS_PATH` set; billing webhook secret set only if open signup is on  
+- [ ] Workspace volume treated as credential-bearing (plaintext `preserve_state` snapshots when tenants opt in)

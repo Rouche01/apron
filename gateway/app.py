@@ -1636,6 +1636,16 @@ def create_session(
         info.workspace_status = pool.get_workspace_status(info.session_id)
     if not info.reattached and info.kind == "desktop":
         # Lazy Firefox start + optional profile restore on every fresh desktop claim.
+        initial_state_status = "none"
+        if workspace_id:
+            try:
+                meta = workspaces.get(workspace_id) or {}
+                if meta.get("seat_state"):
+                    initial_state_status = "restoring"
+            except Exception:
+                pass
+        pool.set_seat_state_status(info.session_id, initial_state_status)
+        info.seat_state_status = initial_state_status
         _schedule_prepare_seat(info.session_id, workspace_id)
 
     logger.info(

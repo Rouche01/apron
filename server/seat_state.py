@@ -273,7 +273,13 @@ def import_profile(
 
         if profile.exists() or profile.is_symlink():
             backup = parent / f".seat-state-old-{uuid.uuid4().hex}"
-            os.replace(profile, backup)
+            try:
+                os.replace(profile, backup)
+            except OSError:
+                # Overlayfs refuses renaming a directory that lives in a lower
+                # image layer (EXDEV). Fall back to a copy-out backup + remove.
+                shutil.copytree(profile, backup, symlinks=True)
+                shutil.rmtree(profile)
         os.replace(staging, profile)
         staging = None  # renamed away; do not clean up the live profile
         if backup is not None:
