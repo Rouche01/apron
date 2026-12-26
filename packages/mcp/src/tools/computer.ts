@@ -231,9 +231,12 @@ export function registerComputerTools(
     {
       title: "Press a key or chord",
       description:
-        "Desktop: xdotool key/chord (e.g. Return, ctrl+l). Phone: Android key name (back, home, recents, enter, delete, escape) or numeric keycode. The gateway action payload carries the key in `text`.",
+        "Desktop: xdotool key/chord (e.g. Return, ctrl+l; common aliases accepted: enter, esc, tab, space, backspace, delete, up/down/left/right, home/end, pageup/pagedown). Phone: Android key name (back, home, recents, enter, delete, escape) or numeric keycode. The gateway action payload carries the key in `text`.",
       inputSchema: {
-        key: z.string().min(1).describe("Key name or chord, e.g. Return or ctrl+l."),
+        key: z
+          .string()
+          .min(1)
+          .describe("Key name or chord, e.g. Return, enter, ctrl+l (aliases normalized by the worker)."),
       },
       annotations: {
         readOnlyHint: false,

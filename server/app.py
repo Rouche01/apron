@@ -43,6 +43,38 @@ FIREFOX_PROFILE = os.environ.get(
 PROFILE_NAME = "relay-agent"
 
 
+# Common model-guessed key names → xdotool keysyms (chords split on '+').
+KEY_ALIASES = {
+    "enter": "Return",
+    "return": "Return",
+    "esc": "Escape",
+    "escape": "Escape",
+    "tab": "Tab",
+    "space": "space",
+    "backspace": "BackSpace",
+    "del": "Delete",
+    "delete": "Delete",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Prior",
+    "pagedown": "Next",
+}
+
+
+def normalize_key_chord(chord: str) -> str:
+    """Map common key-name aliases while preserving modifiers/chords."""
+    parts = chord.split("+")
+    normalized = [
+        KEY_ALIASES.get(part.strip().lower(), part.strip()) if part.strip() else part
+        for part in parts
+    ]
+    return "+".join(normalized)
+
+
 def xdo(*args):
     subprocess.run(
         ["xdotool", *map(str, args)],
@@ -305,7 +337,9 @@ def action(a: Action):
     elif a.type == "type":
         xdo("type", "--delay", 20, a.text)
     elif a.type == "key":
-        xdo("key", a.text)
+        if not a.text:
+            raise HTTPException(status_code=400, detail="key action requires text")
+        xdo("key", normalize_key_chord(a.text))
     elif a.type == "scroll":
         xdo("click", "--repeat", a.amount, 5 if a.direction == "down" else 4)
     else:

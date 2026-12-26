@@ -193,6 +193,8 @@ Example executor mapping (desktop + shared):
 | `computer_key` / `key` | `{ "type":"key", "text" }` |
 | `computer_scroll` / `scroll` | `{ "type":"scroll", "direction", "amount" }` |
 
+Desktop `key` `text` is an xdotool key/chord (`ctrl+l`, `alt+Left`); the worker normalizes common aliases (`enter`→`Return`, `esc`→`Escape`, `tab`, `space`, `backspace`, `delete`, arrows, `home`/`end`, `pageup`/`pagedown`), including inside chords (`ctrl+enter` → `ctrl+Return`).
+
 ### Phone actions (lease `kind: "phone"`)
 
 Coordinates are **screenshot pixels** (device-reported size, e.g. 1080×2340). Prefer phone tools when the seat is a phone; desktop chords like `ctrl+l` do not apply.
