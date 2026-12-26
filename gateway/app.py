@@ -53,6 +53,7 @@ from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
 from workspace import (
+    ReservedArtifactPath,
     WorkspaceNotFound,
     WorkspaceQuotaExceeded,
     WorkspaceStore,
@@ -1770,6 +1771,8 @@ def get_workspace_artifact(workspace_id: str, path: str, ctx: TenantDep):
     _require_workspace_access(ctx, workspace_id)
     try:
         got = workspaces.get_artifact(workspace_id, path)
+    except ReservedArtifactPath as e:
+        raise HTTPException(status_code=404, detail="artifact not found") from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if got is None:

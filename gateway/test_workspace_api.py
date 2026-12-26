@@ -70,3 +70,54 @@ def test_workspace_crud_and_fork(client: TestClient):
     d = client.delete(f"/v1/workspaces/{wid}")
     assert d.status_code == 200
     assert client.get(f"/v1/workspaces/{wid}").status_code == 404
+
+
+def test_workspace_seat_state_metadata_only_and_artifact_route_hidden(
+    client: TestClient,
+):
+    r = client.post("/v1/workspaces", json={"label": "seat-state"})
+    assert r.status_code == 200, r.text
+    wid = r.json()["id"]
+    assert r.json()["seat_state"] is None
+
+    app_mod.workspaces.put_seat_state(
+        wid, b"tar-bytes", format_version=1, partial=False
+    )
+    app_mod.workspaces.put_artifact(wid, "a.txt", b"hello")
+
+    g = client.get(f"/v1/workspaces/{wid}")
+    assert g.status_code == 200
+    body = g.json()
+    assert body["seat_state"] == app_mod.workspaces.get(wid)["seat_state"]
+    assert body["seat_state"]["bytes"] == len(b"tar-bytes")
+    assert body["seat_state"]["sha256"]
+    assert body["bytes"] == len(b"tar-bytes") + 5
+    assert body["artifact_count"] == 1
+
+    arts = client.get(f"/v1/workspaces/{wid}/artifacts")
+    assert arts.status_code == 200
+    paths = [a["path"] for a in arts.json()["artifacts"]]
+    assert paths == ["a.txt"]
+
+    for path in (
+        ".seat-state/firefox.tar.gz",
+        ".seat-state/nested/file.txt",
+        ".seat-state",
+    ):
+        hidden = client.get(f"/v1/workspaces/{wid}/artifacts/{path}")
+        assert hidden.status_code == 404, (path, hidden.status_code, hidden.text)
+
+    # Fork via HTTP carries the seat_state manifest + blob.
+    fork = client.post(f"/v1/workspaces/{wid}/fork", json={})
+    assert fork.status_code == 200
+    fork_id = fork.json()["id"]
+    assert fork.json()["seat_state"] == body["seat_state"]
+    got = app_mod.workspaces.get_seat_state(fork_id)
+    assert got is not None and got[0] == b"tar-bytes"
+
+    # Deleting the workspace removes the seat-state blob with the prefix.
+    prefix = app_mod.workspaces._resolve_prefix(wid)
+    assert prefix
+    d = client.delete(f"/v1/workspaces/{wid}")
+    assert d.status_code == 200
+    assert app_mod.workspaces.blob.get(f"{prefix}seat-state/firefox.tar.gz") is None
