@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- `@useapron/mcp` **0.2.0**: `APRON_ON_EXIT=park|recycle|none` (default `park`; phone seats always recycle) applied on signals, stdin EOF, and transport close; default `job_id` is now a random per-process id (`mcp-<16 hex>`) — conversations no longer share a seat or parked state; explicit `APRON_JOB_ID` / `job_id` restores cross-restart resume; prompts/descriptions carry the park-vs-recycle decision model and the workspace golden recipe; gateway reattach now yields to `seat_id` / `workspace_id` / `new_seat` and enforces strict tenant matching.
+## [v0.6.0] — Input ergonomics + session video
+
+- **Input ergonomics**: desktop `open_url` action (address bar → type → Return; MCP `computer_open_url`); optional `settle_ms` on every action payload (0–5000 ms, desktop + phone) so the next screenshot sees the settled UI; key alias normalization in the desktop worker (`enter`→`Return`, `esc`→`Escape`, `tab`, `space`, `backspace`, `delete`, arrows, `home`/`end`, `pageup`/`pagedown`, including chords); `/screenshot` returns `width`/`height` (MCP reports `screenshot_width`/`screenshot_height`) with an explicit 1:1 pixel coordinate contract.
+- **Gateway reattach fixes**: reattach yields to `seat_id` pin, a different `workspace_id`, or `new_seat: true`; strict tenant match (`slot.tenant_id == tenant_id`).
+- `@useapron/mcp` **0.2.0**: `APRON_ON_EXIT=park|recycle|none` (default `park`; phone seats always recycle) applied on signals, stdin EOF, and transport close; default `job_id` is now a random per-process id (`mcp-<16 hex>`) — conversations no longer share a seat or parked state; explicit `APRON_JOB_ID` / `job_id` restores cross-restart resume; prompts/descriptions carry the park-vs-recycle decision model and the workspace golden recipe.
+- **Benchmarks**: `scripts/bench-cua.py` plumbing + scripted e2e harness, baseline tracked in `docs/benchmarks.md` (open_url flow: 16 → 13 tool calls).
 - **Session video recording** (`record_video: true` on `POST /v1/sessions`; desktop): worker-side `ffmpeg -f x11grab` capture (10 fps default, `RECORD_VIDEO_MAX_SEC` 600, `RECORD_VIDEO_MAX_BYTES` 256 MiB) stored per leased interval under the existing recording id (shared with the journal when both are on). Manifest gains a `video` block; `GET /v1/recordings/{id}/video` serves the MP4 (tenant-scoped, TTL/quota covered). Failures are non-fatal.
 - Worker: `ffmpeg` in the desktop image; internal `/session/record/start|stop`, `GET /session/record/{id}`, `/session/record/discard`; temp files wiped on `/session/reset`.
 - `@useapron/client` **0.1.6**: additive `record_video?: boolean` lease param; `@useapron/mcp` `apron_lease` gains `record_video` and `apron_status` reports it.
