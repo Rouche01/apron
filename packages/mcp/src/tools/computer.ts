@@ -24,6 +24,7 @@ export const COMPUTER_TOOL_NAMES = [
   "computer_type",
   "computer_key",
   "computer_scroll",
+  "computer_open_url",
   "computer_utility",
 ] as const;
 
@@ -310,6 +311,31 @@ export function registerComputerTools(
       if (y !== undefined) payload.y = y;
       return runAction("computer_scroll", session, payload);
     }
+  );
+
+  server.registerTool(
+    "computer_open_url",
+    {
+      title: "Open a URL in the focused browser",
+      description:
+        "Desktop: focus the address bar, type the URL, press Return, and optionally wait settle_ms (default 0; max 5000) for the page to load. One call instead of key → type → key.",
+      inputSchema: {
+        url: z.string().trim().min(1).describe("URL to open (e.g. https://news.ycombinator.com)."),
+        settle_ms: settleSchema(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ url, settle_ms }): Promise<ComputerToolResult> =>
+      runAction("computer_open_url", session, {
+        type: "open_url",
+        text: url,
+        settle_ms,
+      })
   );
 
   server.registerTool(

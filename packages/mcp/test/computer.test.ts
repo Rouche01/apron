@@ -425,6 +425,38 @@ describe("desktop computer tools", () => {
     }
   });
 
+  it("computer_open_url forwards an open_url action with settle_ms", async () => {
+    const actionBodies: Array<Record<string, unknown>> = [];
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({ status: 200, json: leaseJson() }),
+      "POST /v1/sessions/sess-1/action": ({ body }) => {
+        actionBodies.push(body as Record<string, unknown>);
+        return { status: 200, json: { ok: true } };
+      },
+    });
+    const session = createSession(fetchImpl);
+    const { client, close } = await connectServer(session);
+    try {
+      await callJson(client, "apron_lease");
+      assert.deepEqual(
+        await callJson(client, "computer_open_url", {
+          url: "https://news.ycombinator.com",
+          settle_ms: 1500,
+        }),
+        { ok: true }
+      );
+      assert.deepEqual(actionBodies, [
+        {
+          type: "open_url",
+          text: "https://news.ycombinator.com",
+          settle_ms: 1500,
+        },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
   it("StickySession computer helpers fail clearly without an active lease", async () => {
     const session = createSession(mockGateway({}));
     for (const result of [

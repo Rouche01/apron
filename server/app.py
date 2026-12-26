@@ -352,6 +352,12 @@ def action(a: Action):
         xdo("key", normalize_key_chord(a.text))
     elif a.type == "scroll":
         xdo("click", "--repeat", a.amount, 5 if a.direction == "down" else 4)
+    elif a.type == "open_url":
+        if not a.text or not a.text.strip():
+            raise HTTPException(status_code=400, detail="open_url requires text (url)")
+        xdo("key", "ctrl+l")
+        xdo("type", "--delay", 20, a.text.strip())
+        xdo("key", "Return")
     else:
         raise HTTPException(status_code=400, detail=f"unknown action type: {a.type}")
     settle = _clamp_settle(a.settle_ms)
