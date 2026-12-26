@@ -434,6 +434,7 @@ describe("StickySession", () => {
       gatewayUrl: "http://gw",
       token: "super-secret-token",
       agentId: "agent-1",
+      jobId: "agent-1",
       stateDir,
       heartbeatIntervalMs: 60_000,
       fetch: fetchImpl,
@@ -466,6 +467,7 @@ describe("StickySession", () => {
       gatewayUrl: "http://gw",
       token: "super-secret-token",
       agentId: "agent-1",
+      jobId: "agent-1",
       stateDir,
       heartbeatIntervalMs: 60_000,
       fetch: fetchImpl,
@@ -488,7 +490,7 @@ describe("StickySession", () => {
     assert.equal(second.getParkedSessionId(), null);
   });
 
-  it("sends a stable default job_id across restarts and allows an explicit override", async () => {
+  it("uses a random per-process job_id by default and isolates processes", async () => {
     const stateDir = tempStateDir();
     const leaseBodies: Array<Record<string, unknown>> = [];
     const fetchImpl = mockGateway({
@@ -515,8 +517,11 @@ describe("StickySession", () => {
     });
     assert.equal((await first.lease()).success, true);
     assert.equal((await first.park()).success, true);
+    // Per-process ids are not persisted, so no shared state file is written.
+    assert.equal(existsSync(first.getStateFilePath()), false);
+    assert.deepEqual(readdirSync(stateDir), []);
 
-    // Restart with the same agent id → same job_id so the gateway can reattach.
+    // A fresh process gets its own id — no cross-conversation reattach/state.
     const second = new StickySession({
       gatewayUrl: "http://gw",
       agentId: "agent-1",
@@ -525,26 +530,218 @@ describe("StickySession", () => {
       fetch: fetchImpl,
       log: () => {},
     });
+    assert.equal(second.getParkedSessionId(), null);
     assert.equal((await second.lease()).success, true);
     second.stopHeartbeat();
 
+    const firstJob = String(leaseBodies[0]?.job_id);
+    const secondJob = String(leaseBodies[1]?.job_id);
+    assert.match(firstJob, /^mcp-[0-9a-f]{16}$/);
+    assert.match(secondJob, /^mcp-[0-9a-f]{16}$/);
+    assert.notEqual(firstJob, secondJob);
     assert.equal(leaseBodies[0]?.agent_id, "agent-1");
-    assert.equal(leaseBodies[0]?.job_id, "agent-1");
-    assert.equal(leaseBodies[1]?.job_id, leaseBodies[0]?.job_id);
     assert.equal(leaseBodies[0]?.ttl_sec, 600);
+  });
 
-    const third = new StickySession({
+  it("supports an explicit stable job_id across restarts (option, env, or tool arg)", async () => {
+    const stateDir = tempStateDir();
+    const leaseBodies: Array<Record<string, unknown>> = [];
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        leaseBodies.push(body as Record<string, unknown>);
+        return {
+          status: 200,
+          json: leaseJson(`sess-${leaseBodies.length}`),
+        };
+      },
+    });
+
+    const first = new StickySession({
       gatewayUrl: "http://gw",
       agentId: "agent-1",
       jobId: "stable-job",
-      stateDir: tempStateDir(),
+      stateDir,
       heartbeatIntervalMs: 60_000,
       fetch: fetchImpl,
       log: () => {},
     });
-    await third.lease({ jobId: "explicit-job" });
-    third.stopHeartbeat();
-    assert.equal(leaseBodies[2]?.job_id, "explicit-job");
+    await first.lease();
+    first.stopHeartbeat();
+    assert.equal(leaseBodies[0]?.job_id, "stable-job");
+
+    const second = new StickySession({
+      gatewayUrl: "http://gw",
+      agentId: "agent-1",
+      jobId: "stable-job",
+      stateDir,
+      heartbeatIntervalMs: 60_000,
+      fetch: fetchImpl,
+      log: () => {},
+    });
+    await second.lease({ jobId: "explicit-job" });
+    second.stopHeartbeat();
+    assert.equal(leaseBodies[1]?.job_id, "explicit-job");
+
+    const previous = process.env.APRON_JOB_ID;
+    process.env.APRON_JOB_ID = "env-job";
+    try {
+      const third = new StickySession({
+        gatewayUrl: "http://gw",
+        agentId: "agent-1",
+        stateDir: tempStateDir(),
+        heartbeatIntervalMs: 60_000,
+        fetch: fetchImpl,
+        log: () => {},
+      });
+      await third.lease();
+      third.stopHeartbeat();
+      assert.equal(leaseBodies[2]?.job_id, "env-job");
+    } finally {
+      if (previous === undefined) delete process.env.APRON_JOB_ID;
+      else process.env.APRON_JOB_ID = previous;
+    }
+  });
+
+  it("applies APRON_ON_EXIT: park (default), recycle, none; phone always recycles", async () => {
+    const makeEngine = (kind: "desktop" | "phone"): {
+      engine: StickySessionEngine;
+      calls: string[];
+    } => {
+      const calls: string[] = [];
+      const engine: StickySessionEngine = {
+        execute(action) {
+          if (action.type === "lease") {
+            return Promise.resolve({
+              success: true,
+              data: leaseData({ session_id: `${kind}-sess`, kind }),
+            });
+          }
+          calls.push(action.type);
+          if (action.type === "recycle") {
+            return Promise.resolve({
+              success: true,
+              data: { ok: true, session_id: `${kind}-sess`, recycled: true },
+            });
+          }
+          if (action.type === "release") {
+            return Promise.resolve({
+              success: true,
+              data: { ok: true, session_id: `${kind}-sess`, parked: true },
+            });
+          }
+          return Promise.resolve({ success: true, data: {} });
+        },
+      };
+      return { engine, calls };
+    };
+
+    // Default policy parks a desktop seat.
+    const parkCase = makeEngine("desktop");
+    const parkSession = new StickySession({
+      engine: parkCase.engine,
+      gatewayUrl: "http://gw",
+      stateDir: tempStateDir(),
+      heartbeatIntervalMs: 60_000,
+      log: () => {},
+    });
+    await parkSession.lease();
+    const parked = await parkSession.releaseOnExit(200);
+    assert.equal(parked.policy, "park");
+    assert.equal(parked.action, "park");
+    assert.equal(parked.released, true);
+    assert.deepEqual(parkCase.calls, ["release"]);
+    assert.equal(parkSession.getParkedSessionId(), "desktop-sess");
+
+    // Recycle policy recycles a desktop seat and frees it.
+    const recycleCase = makeEngine("desktop");
+    const recycleSession = new StickySession({
+      engine: recycleCase.engine,
+      gatewayUrl: "http://gw",
+      stateDir: tempStateDir(),
+      onExitPolicy: "recycle",
+      heartbeatIntervalMs: 60_000,
+      log: () => {},
+    });
+    await recycleSession.lease();
+    const recycled = await recycleSession.releaseOnExit(200);
+    assert.equal(recycled.action, "recycle");
+    assert.equal(recycled.released, true);
+    assert.deepEqual(recycleCase.calls, ["recycle"]);
+    assert.equal(recycleSession.getActiveSessionId(), null);
+    assert.equal(recycleSession.getParkedSessionId(), null);
+
+    // none is a true no-op for desktop.
+    const noneCase = makeEngine("desktop");
+    const noneSession = new StickySession({
+      engine: noneCase.engine,
+      gatewayUrl: "http://gw",
+      stateDir: tempStateDir(),
+      onExitPolicy: "none",
+      heartbeatIntervalMs: 60_000,
+      log: () => {},
+    });
+    await noneSession.lease();
+    const noneResult = await noneSession.releaseOnExit(200);
+    assert.equal(noneResult.action, "none");
+    assert.equal(noneResult.released, false);
+    assert.deepEqual(noneCase.calls, []);
+    assert.equal(noneSession.getActiveSessionId(), "desktop-sess");
+    noneSession.stopHeartbeat();
+
+    // Phone seats always recycle, even when the policy is none.
+    const phoneCase = makeEngine("phone");
+    const phoneSession = new StickySession({
+      engine: phoneCase.engine,
+      gatewayUrl: "http://gw",
+      stateDir: tempStateDir(),
+      onExitPolicy: "none",
+      heartbeatIntervalMs: 60_000,
+      log: () => {},
+    });
+    await phoneSession.lease({ kind: "phone" });
+    const phoneResult = await phoneSession.releaseOnExit(200);
+    assert.equal(phoneResult.policy, "none");
+    assert.equal(phoneResult.action, "recycle");
+    assert.equal(phoneResult.released, true);
+    assert.deepEqual(phoneCase.calls, ["recycle"]);
+  });
+
+  it("parses APRON_ON_EXIT and defaults to park", () => {
+    const previous = process.env.APRON_ON_EXIT;
+    try {
+      delete process.env.APRON_ON_EXIT;
+      const def = new StickySession({
+        engine: makeFakeEngine(),
+        gatewayUrl: "http://gw",
+        stateDir: tempStateDir(),
+        log: () => {},
+      });
+      assert.equal(def.getOnExitPolicy(), "park");
+
+      process.env.APRON_ON_EXIT = "recycle";
+      const envRecycle = new StickySession({
+        engine: makeFakeEngine(),
+        gatewayUrl: "http://gw",
+        stateDir: tempStateDir(),
+        log: () => {},
+      });
+      assert.equal(envRecycle.getOnExitPolicy(), "recycle");
+
+      process.env.APRON_ON_EXIT = "nonsense";
+      const fallback = new StickySession({
+        engine: makeFakeEngine(),
+        gatewayUrl: "http://gw",
+        stateDir: tempStateDir(),
+        log: () => {},
+      });
+      assert.equal(fallback.getOnExitPolicy(), "park");
+      fallback.stopHeartbeat();
+      envRecycle.stopHeartbeat();
+      def.stopHeartbeat();
+    } finally {
+      if (previous === undefined) delete process.env.APRON_ON_EXIT;
+      else process.env.APRON_ON_EXIT = previous;
+    }
   });
 
   it("parkOnExit resolves within the bound when park hangs and does not mutate late", async () => {
@@ -629,13 +826,14 @@ describe("StickySession", () => {
     assert.equal(session.getActiveSessionId(), "fake-sess");
   });
 
-  it("parkOnExit parks successfully and persists the parked id", async () => {
+  it("parkOnExit parks successfully and persists the parked id for an explicit stable job id", async () => {
     const stateDir = tempStateDir();
     const engine = makeFakeEngine();
     const session = new StickySession({
       engine,
       gatewayUrl: "http://gw",
       agentId: "agent-1",
+      jobId: "agent-1",
       stateDir,
       heartbeatIntervalMs: 60_000,
       log: () => {},
@@ -662,6 +860,7 @@ describe("StickySession", () => {
         engine: makeFakeEngine(),
         gatewayUrl: "http://gw",
         agentId: "agent-1",
+        jobId: "agent-1",
         heartbeatIntervalMs: 60_000,
         log: () => {},
       });

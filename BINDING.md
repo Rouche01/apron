@@ -495,7 +495,9 @@ Cursor / Claude Desktop (`mcpServers`):
 | `COMPUTER_GATEWAY_URL` | Required — gateway base URL (e.g. `http://localhost:9000`) |
 | `COMPUTER_API_TOKEN` | Bearer token — **env only**, never a CLI flag (visible in `ps`); never logged |
 | `APRON_AUTO_HEARTBEAT` | Auto-heartbeat while leased (default on); set `0` to disable |
-| `APRON_STATE_DIR` | Persisted parked-session state (default `~/.apron/mcp`) |
+| `APRON_ON_EXIT` | `park` (default) \| `recycle` \| `none` — exit policy on signals / stdin EOF / transport close (bounded ≤ 2s). Hosted templates set `recycle`; phone seats always recycle |
+| `APRON_JOB_ID` | Optional stable `job_id` for cross-restart reattach. Default is a random per-process id — two host processes never share a seat or parked state |
+| `APRON_STATE_DIR` | Persisted parked-session state with an explicit stable `job_id` (default `~/.apron/mcp`) |
 
 `kind` and `agent_id` are **per-lease tool parameters** on `apron_lease`, not env vars — defaults are `desktop` and `apron-mcp`.
 
@@ -512,12 +514,14 @@ Cursor / Claude Desktop (`mcpServers`):
 - `apron_reset` resets the active lease's browser/session state (`POST /v1/sessions/{id}/reset`) without releasing the lease; it requires an active lease and is annotated destructive.
 - `computer_screenshot` returns an **image content block** plus a short text block (session, kind, expires, workspace). Screenshot **sparingly** — 1280×800 PNGs are token-heavy; text-only hosts use `computer_utility`. `computer_observe` returns an image block plus the trimmed UIAutomator `elements` JSON (desktop → clear phone-only error).
 - Desktop-only (`computer_utility`) and phone-only (`computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch`) tools return a clear kind error on the wrong seat. Phone + `workspace_id` → **400**.
-- stdout is JSON-RPC only; the server logs to **stderr**. On SIGTERM/SIGINT the active lease is **parked** (bounded ≤ 2s) so warm seats survive a crashed host — call `apron_park` / `apron_recycle` explicitly.
+- stdout is JSON-RPC only; the server logs to **stderr**. On exit — SIGTERM/SIGINT, stdin EOF, or transport close — `APRON_ON_EXIT` applies (bounded ≤ 2s): `park` by default (seat stays warm), `recycle` in hosted templates, `none` for debugging; phone seats always recycle. Seat stickiness is per host process (random `job_id`); pin `seat_id` or pass a stable `job_id`/`APRON_JOB_ID` to resume across restarts. Call `apron_park` / `apron_recycle` explicitly when the job is done.
 - Host timeout: pi's default per-request timeout is 60s. Cloud provisioning, lease-burst spawn, and workspace import can exceed it — prefer `apron_wait_workspace` / `workspace_timeout_ms` rather than assuming a hang. `apron_wait_workspace` and `apron_lease` (while waiting on a workspace import) send MCP `notifications/progress` updates when the host supplies a `progressToken`; hosts without one simply see the final result.
 
 ### Resume after park (workspace round-trip)
 
 A durable workspace lets work outlive a lease: create one, lease with it attached, mirror it on park, then re-acquire the warm seat.
+
+**Releasing:** `apron_park` = pause (warm; still holds a seat slot until `PARKED_TTL_SEC`); `apron_recycle` = done (wipes state, frees the seat now). Announce which one you did; when in doubt, park and ask.
 
 ```text
 apron_workspace_create { "label": "research" }           → workspace_id

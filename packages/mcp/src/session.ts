@@ -40,6 +40,13 @@ export const DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS = 30_000;
 export const MAX_WORKSPACE_WAIT_TIMEOUT_MS = 120_000;
 export const DEFAULT_WORKSPACE_PROGRESS_SLICE_MS = 1_000;
 export const STATE_FILE_VERSION = 1;
+export type ExitPolicy = "park" | "recycle" | "none";
+export const DEFAULT_ON_EXIT_POLICY: ExitPolicy = "park";
+
+/** Random per-process job id (isolates this host process from other conversations). */
+export function generateProcessJobId(): string {
+  return `mcp-${randomBytes(8).toString("hex")}`;
+}
 
 /**
  * Structural subset of `ComputerEngine` used by `StickySession`, so tests can
@@ -71,7 +78,7 @@ export interface StickySessionOptions {
   token?: string;
   /** Default `agent_id` on lease; default `apron-mcp`. */
   agentId?: string;
-  /** Stable `job_id` used for reattach when lease params omit it (default: agentId). */
+  /** Stable `job_id` used for reattach when lease params omit it (default: random per-process id, or `APRON_JOB_ID`). */
   jobId?: string;
   /** Default lease TTL seconds (default 600). */
   defaultTtlSec?: number;
@@ -81,8 +88,10 @@ export interface StickySessionOptions {
   heartbeatIntervalMs?: number;
   /** Minimum derived heartbeat interval in ms (default 1000). */
   heartbeatFloorMs?: number;
-  /** Hard park-on-exit bound in ms (default/cap 2000). */
+  /** Hard exit-release bound in ms (default/cap 2000). */
   parkOnExitTimeoutMs?: number;
+  /** Exit policy (`APRON_ON_EXIT`): park (default) | recycle | none. Phone seats always recycle. */
+  onExitPolicy?: ExitPolicy;
   /** Directory for persisted parked state; defaults to `APRON_STATE_DIR` or `~/.apron/mcp`. */
   stateDir?: string;
   /** Explicit persisted state file path (overrides `stateDir`). */
@@ -203,6 +212,22 @@ export interface ParkOnExitResult {
   error?: string;
 }
 
+export interface ReleaseOnExitResult {
+  policy: ExitPolicy;
+  action: ExitPolicy;
+  released: boolean;
+  timedOut: boolean;
+  error?: string;
+}
+
+export function parseOnExitPolicy(value: string | undefined): ExitPolicy {
+  const normalized = (value ?? "").trim().toLowerCase();
+  if (normalized === "recycle" || normalized === "none" || normalized === "park") {
+    return normalized;
+  }
+  return DEFAULT_ON_EXIT_POLICY;
+}
+
 function normalizeGatewayUrl(value: string | undefined): string {
   return (value ?? "").trim().replace(/\/+$/, "");
 }
@@ -314,7 +339,10 @@ export class StickySession {
   private readonly heartbeatIntervalOverride?: number;
   private readonly heartbeatFloorMs: number;
   private readonly parkOnExitTimeoutMs: number;
-  private readonly stateFile: string;
+  private readonly onExitPolicy: ExitPolicy;
+  private readonly stableDefaultJobId: boolean;
+  private readonly stateDir: string;
+  private readonly explicitStateFile?: string;
   private readonly logger: (message: string) => void;
   private readonly now: () => number;
   private readonly fetchImpl?: typeof fetch;
@@ -335,7 +363,10 @@ export class StickySession {
     );
     this.token = options.token ?? process.env.COMPUTER_API_TOKEN;
     this.agentId = options.agentId?.trim() || DEFAULT_AGENT_ID;
-    this.defaultJobId = options.jobId?.trim() || this.agentId;
+    const explicitJobId =
+      options.jobId?.trim() || process.env.APRON_JOB_ID?.trim();
+    this.stableDefaultJobId = Boolean(explicitJobId);
+    this.defaultJobId = explicitJobId || generateProcessJobId();
     this.defaultTtlSec = normalizeTtl(options.defaultTtlSec, DEFAULT_TTL_SEC);
     this.activeTtlSec = this.defaultTtlSec;
     this.autoHeartbeatEnabled =
@@ -354,22 +385,40 @@ export class StickySession {
     this.parkOnExitTimeoutMs = clampParkOnExitTimeout(
       options.parkOnExitTimeoutMs ?? DEFAULT_PARK_ON_EXIT_TIMEOUT_MS
     );
+    this.onExitPolicy =
+      options.onExitPolicy ?? parseOnExitPolicy(process.env.APRON_ON_EXIT);
     this.logger = options.log ?? ((message) => console.error(message));
     this.now = options.now ?? (() => Date.now());
     this.fetchImpl = options.fetch;
     this.injectedEngine = options.engine ?? null;
 
-    const stateDir =
+    this.stateDir =
       options.stateDir?.trim() ||
       process.env.APRON_STATE_DIR?.trim() ||
       join(homedir(), ".apron", "mcp");
-    this.stateFile =
-      options.stateFile?.trim() ||
+    this.explicitStateFile = options.stateFile?.trim() || undefined;
+    // Per-process ids are not persisted; only an explicit stable job id resumes.
+    this.persisted = this.stableDefaultJobId
+      ? this.readPersistedState(this.stateFileFor(this.defaultJobId))
+      : null;
+  }
+
+  private stateFileFor(jobId: string): string {
+    return (
+      this.explicitStateFile ??
       join(
-        stateDir,
-        `session-${stateFileKey(this.gatewayUrl, this.defaultJobId)}.json`
-      );
-    this.persisted = this.readPersistedState();
+        this.stateDir,
+        `session-${stateFileKey(this.gatewayUrl, jobId)}.json`
+      )
+    );
+  }
+
+  private shouldPersistJobId(jobId: string): boolean {
+    return this.stableDefaultJobId || jobId !== this.defaultJobId;
+  }
+
+  getOnExitPolicy(): ExitPolicy {
+    return this.onExitPolicy;
   }
 
   getGatewayUrl(): string {
@@ -385,7 +434,12 @@ export class StickySession {
   }
 
   getStateFilePath(): string {
-    return this.stateFile;
+    const jobId =
+      this.active?.job_id ??
+      this.parked?.job_id ??
+      this.persisted?.job_id ??
+      this.defaultJobId;
+    return this.stateFileFor(jobId);
   }
 
   isAutoHeartbeatEnabled(): boolean {
@@ -469,7 +523,7 @@ export class StickySession {
     };
   }
 
-  /** Lease a seat; sends a stable default `job_id` so a parked seat reattaches. */
+  /** Lease a seat; `job_id` defaults to this process's random id (or explicit stable id). */
   async lease(options: StickyLeaseOptions = {}): Promise<ComputerResult> {
     if (this.active) {
       return {
@@ -550,7 +604,10 @@ export class StickySession {
       };
     }
     this.stopHeartbeat();
-    const persisted = this.readPersistedState() ?? this.persisted;
+    const persisted =
+      (this.stableDefaultJobId
+        ? this.readPersistedState(this.stateFileFor(this.defaultJobId))
+        : null) ?? this.persisted;
     const sessionId =
       options.sessionId?.trim() ||
       this.parked?.session_id ||
@@ -899,7 +956,7 @@ export class StickySession {
   async recycle(options: StickyRecycleOptions = {}): Promise<ComputerResult> {
     this.stopHeartbeat();
     const active = this.active;
-    const persisted = this.readPersistedState() ?? this.persisted;
+    const persisted = this.persisted;
     const sessionId =
       active?.session_id ??
       options.sessionId?.trim() ??
@@ -910,9 +967,10 @@ export class StickySession {
     if (sessionId) params.session_id = sessionId;
     const result = await this.execute({ type: "recycle", params });
     if (result.success) {
+      const jobId = active?.job_id ?? this.parked?.job_id;
       this.active = null;
       this.parked = null;
-      this.clearPersistedState();
+      this.clearPersistedState(jobId);
     } else if (active && this.autoHeartbeatEnabled) {
       this.startHeartbeat();
     }
@@ -920,8 +978,38 @@ export class StickySession {
   }
 
   /**
-   * Best-effort park for process exit, bounded to ≤ 2s. Never throws or waits
-   * on an unreachable gateway; a late park response cannot mutate state.
+   * Apply the exit policy (park | recycle | none), bounded to ≤ 2s. Phone
+   * seats always recycle. Never throws or waits on an unreachable gateway; a
+   * late response cannot mutate state.
+   */
+  async releaseOnExit(
+    timeoutMs: number = this.parkOnExitTimeoutMs
+  ): Promise<ReleaseOnExitResult> {
+    const bound = clampParkOnExitTimeout(timeoutMs);
+    this.stopHeartbeat();
+    const active = this.active;
+    const policy = this.onExitPolicy;
+    if (!active) {
+      return { policy, action: policy, released: false, timedOut: false };
+    }
+    const action: ExitPolicy =
+      active.kind === "phone" ? "recycle" : policy;
+    if (action === "none") {
+      return { policy, action: "none", released: false, timedOut: false };
+    }
+    const outcome = await this.runBoundedRelease(action, active, bound);
+    return {
+      policy,
+      action,
+      released: outcome.ok,
+      timedOut: outcome.timedOut,
+      ...(outcome.error ? { error: outcome.error } : {}),
+    };
+  }
+
+  /**
+   * Best-effort park for process exit, bounded to ≤ 2s. Kept for callers that
+   * explicitly want park regardless of `APRON_ON_EXIT`.
    */
   async parkOnExit(
     timeoutMs: number = this.parkOnExitTimeoutMs
@@ -930,7 +1018,20 @@ export class StickySession {
     this.stopHeartbeat();
     const active = this.active;
     if (!active) return { parked: false, timedOut: false };
+    const outcome = await this.runBoundedRelease("park", active, bound);
+    return {
+      parked: outcome.ok,
+      timedOut: outcome.timedOut,
+      ...(outcome.error ? { error: outcome.error } : {}),
+    };
+  }
 
+  private async runBoundedRelease(
+    action: "park" | "recycle",
+    active: StickyLeaseRecord,
+    bound: number
+  ): Promise<{ ok: boolean; timedOut: boolean; error?: string }> {
+    const label = action === "park" ? "park-on-exit" : "recycle-on-exit";
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
@@ -940,50 +1041,64 @@ export class StickySession {
       }, bound);
     });
 
-    const parkPromise = this.execute({ type: "release", params: {} })
-      .then(
-        (result) => {
-          if (timedOut) return { result, skipped: true };
-          if (result.success) this.markParked(active, result);
-          return { result, skipped: false };
+    const params: ComputerActionParams =
+      action === "recycle" ? { session_id: active.session_id } : {};
+    const releasePromise = this.execute({
+      type: action === "recycle" ? "recycle" : "release",
+      params,
+    }).then(
+      (result) => {
+        if (timedOut) return { result, skipped: true };
+        if (result.success) {
+          if (action === "park") {
+            this.markParked(active, result);
+          } else {
+            this.active = null;
+            this.parked = null;
+            this.clearPersistedState(active.job_id);
+          }
+        }
+        return { result, skipped: false };
+      },
+      (error: unknown) => ({
+        result: {
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
         },
-        (error: unknown) => ({
-          result: {
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          skipped: timedOut,
-        })
-      );
+        skipped: timedOut,
+      })
+    );
 
     try {
       const outcome = await Promise.race([
-        parkPromise.then((value) => ({ kind: "result" as const, value })),
+        releasePromise.then((value) => ({ kind: "result" as const, value })),
         timeoutPromise.then((value) => ({ kind: "timeout" as const, value })),
       ]);
       if (outcome.kind === "timeout") {
         this.log(
-          `[apron-mcp] park-on-exit timed out after ${bound}ms for session ${active.session_id}`
+          `[apron-mcp] ${label} timed out after ${bound}ms for session ${active.session_id}`
         );
-        return { parked: false, timedOut: true };
+        return { ok: false, timedOut: true };
       }
       if (outcome.value.skipped) {
-        return { parked: false, timedOut: true };
+        return { ok: false, timedOut: true };
       }
       if (!outcome.value.result.success) {
-        const error = outcome.value.result.error ?? "park failed";
+        const error =
+          outcome.value.result.error ??
+          (action === "park" ? "park failed" : "recycle failed");
         this.log(
-          `[apron-mcp] park-on-exit failed for session ${active.session_id}: ${error}`
+          `[apron-mcp] ${label} failed for session ${active.session_id}: ${error}`
         );
-        return { parked: false, timedOut: false, error };
+        return { ok: false, timedOut: false, error };
       }
-      return { parked: true, timedOut: false };
+      return { ok: true, timedOut: false };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log(
-        `[apron-mcp] park-on-exit failed for session ${active.session_id}: ${message}`
+        `[apron-mcp] ${label} failed for session ${active.session_id}: ${message}`
       );
-      return { parked: false, timedOut: false, error: message };
+      return { ok: false, timedOut: false, error: message };
     } finally {
       timedOut = true;
       if (timer !== undefined) clearTimeout(timer);
@@ -1244,6 +1359,8 @@ export class StickySession {
   }
 
   private persistParked(parked: StickyParkedRecord): void {
+    if (!this.shouldPersistJobId(parked.job_id)) return;
+    const file = this.stateFileFor(parked.job_id);
     const state: PersistedSessionState = {
       version: STATE_FILE_VERSION,
       gateway_url: this.gatewayUrl,
@@ -1256,24 +1373,26 @@ export class StickySession {
     };
     this.persisted = state;
     try {
-      writeJsonAtomic(this.stateFile, state);
+      writeJsonAtomic(file, state);
     } catch (error) {
       this.log(
-        `[apron-mcp] could not persist parked session state to ${
-          this.stateFile
-        }: ${error instanceof Error ? error.message : String(error)}`
+        `[apron-mcp] could not persist parked session state to ${file}: ${
+          error instanceof Error ? error.message : String(error)
+        }`
       );
     }
   }
 
-  private clearPersistedState(): void {
+  private clearPersistedState(jobId?: string): void {
+    const targetJob = this.persisted?.job_id ?? jobId ?? this.defaultJobId;
+    const file = this.stateFileFor(targetJob);
     this.persisted = null;
     try {
-      unlinkSync(this.stateFile);
+      unlinkSync(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         this.log(
-          `[apron-mcp] could not clear persisted state ${this.stateFile}: ${
+          `[apron-mcp] could not clear persisted state ${file}: ${
             error instanceof Error ? error.message : String(error)
           }`
         );
@@ -1281,14 +1400,14 @@ export class StickySession {
     }
   }
 
-  private readPersistedState(): PersistedSessionState | null {
+  private readPersistedState(file: string): PersistedSessionState | null {
     let raw: string;
     try {
-      raw = readFileSync(this.stateFile, "utf8");
+      raw = readFileSync(file, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         this.log(
-          `[apron-mcp] could not read persisted state ${this.stateFile}: ${
+          `[apron-mcp] could not read persisted state ${file}: ${
             error instanceof Error ? error.message : String(error)
           }`
         );
@@ -1321,7 +1440,7 @@ export class StickySession {
       };
     } catch (error) {
       this.log(
-        `[apron-mcp] ignoring invalid persisted state ${this.stateFile}: ${
+        `[apron-mcp] ignoring invalid persisted state ${file}: ${
           error instanceof Error ? error.message : String(error)
         }`
       );

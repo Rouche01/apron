@@ -939,6 +939,8 @@ class SessionPool:
         allowed_seat_ids: set[str] | None = None,
         tenant_id: str | None = None,
         seat_work_max_bytes: int | None = None,
+        workspace_id: str | None = None,
+        new_seat: bool = False,
     ) -> LeaseInfo | None:
         """Reattach a parked seat for job_id if present; else claim a free worker of kind.
 
@@ -981,17 +983,19 @@ class SessionPool:
         with self._lock:
             self._park_expired_leases_locked(now)
 
-            if job_id:
+            # Reattach only when the caller did not ask for something specific:
+            # an explicit pin, new_seat, or a different workspace must win.
+            if job_id and not new_seat and not pin:
                 for slot in self._slots:
                     if (
                         slot.state == "parked"
                         and slot.job_id == job_id
                         and slot.kind == kind
                         and self._seat_allowed_locked(slot.seat_id, allowed_seat_ids)
+                        and (tenant_id is None or slot.tenant_id == tenant_id)
                         and (
-                            tenant_id is None
-                            or slot.tenant_id is None
-                            or slot.tenant_id == tenant_id
+                            workspace_id is None
+                            or slot.attached_workspace_id == workspace_id
                         )
                     ):
                         slot.state = "leased"

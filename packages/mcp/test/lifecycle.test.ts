@@ -338,7 +338,7 @@ describe("apron lifecycle tools", () => {
       assert.equal(leased.session_id, "sess-1");
       assert.equal(leaseBodies.length, 1);
       assert.equal(leaseBodies[0]?.agent_id, "agent-1");
-      assert.equal(leaseBodies[0]?.job_id, "agent-1");
+      assert.match(String(leaseBodies[0]?.job_id), /^mcp-[0-9a-f]{16}$/);
       assert.equal(leaseBodies[0]?.ttl_sec, 600);
       assert.equal(leaseBodies[0]?.workspace_id, undefined);
 

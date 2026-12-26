@@ -200,14 +200,11 @@ describe("apron workspace tools", () => {
         workspace_timeout_ms: 2000,
       });
       assert.equal(heartbeatCalls, 1);
-      assert.deepEqual(leaseBodies, [
-        {
-          agent_id: "agent-1",
-          job_id: "agent-1",
-          ttl_sec: 600,
-          workspace_id: "ws-1",
-        },
-      ]);
+      assert.equal(leaseBodies.length, 1);
+      assert.equal(leaseBodies[0]?.agent_id, "agent-1");
+      assert.match(String(leaseBodies[0]?.job_id), /^mcp-[0-9a-f]{16}$/);
+      assert.equal(leaseBodies[0]?.ttl_sec, 600);
+      assert.equal(leaseBodies[0]?.workspace_id, "ws-1");
       assert.equal(payload.workspace_id, "ws-1");
       assert.equal(payload.workspace_status, "ready");
       assert.equal(payload.hint, undefined);

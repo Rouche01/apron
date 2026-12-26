@@ -449,6 +449,13 @@ class LeaseRequest(BaseModel):
             "Reattach (job_id / parked pin) skips import."
         ),
     )
+    new_seat: bool = Field(
+        default=False,
+        description=(
+            "Skip parked-seat reattach for job_id and claim a fresh seat "
+            "(use with seat_id overrides or to force a clean seat)."
+        ),
+    )
     workspace_auto_export: bool = Field(
         default=False,
         description=(
@@ -1317,6 +1324,8 @@ def create_session(
             allowed_seat_ids=allowed,
             tenant_id=tenant_id,
             seat_work_max_bytes=body.seat_work_max_bytes,
+            workspace_id=workspace_id,
+            new_seat=bool(body.new_seat),
         )
     except SeatPinError as e:
         status = {

@@ -60,9 +60,15 @@ Cursor / Claude Desktop (`mcpServers`):
 | `COMPUTER_GATEWAY_URL` | Gateway base URL (e.g. `http://localhost:9000`) |
 | `COMPUTER_API_TOKEN` | Bearer token — env only, never a CLI flag; never logged |
 | `APRON_AUTO_HEARTBEAT` | Auto-heartbeat while leased (default on); set `0` to disable |
-| `APRON_STATE_DIR` | Directory for persisted parked-session state (default `~/.apron/mcp`) |
+| `APRON_ON_EXIT` | `park` (default) \| `recycle` \| `none` — what runs when the host exits (signals, stdin EOF, transport close), bounded ≤ 2s. Hosted templates should set `recycle`. `none` is a true no-op for desktop; **phone seats always recycle** |
+| `APRON_JOB_ID` | Optional stable `job_id`. Default is a random per-process id (two host processes never share a seat). Set this or pass `job_id` on `apron_lease` to resume a parked seat across restarts |
+| `APRON_STATE_DIR` | Directory for persisted parked-session state (only used with an explicit stable `job_id`; default `~/.apron/mcp`) |
 
-`kind` and `agent_id` are per-lease parameters on `apron_lease`, not env vars (defaults `desktop` and `apron-mcp`). On SIGTERM/SIGINT the active lease is parked (bounded ≤ 2s) so warm seats survive a host crash — call `apron_park` / `apron_recycle` explicitly when the job is done.
+`kind` and `agent_id` are per-lease parameters on `apron_lease`, not env vars (defaults `desktop` and `apron-mcp`).
+
+**Golden recipe:** `apron_workspace_create` → `apron_lease { workspace_id, workspace_auto_export: true }` → work → `apron_recycle`. Attaching a workspace up front makes recycle-on-exit survive your files; autonomous exit (`APRON_ON_EXIT=recycle`, phone always) frees the seat when the host ends.
+
+**Releasing:** `apron_park` = pause (seat stays warm and holds a seat slot until `PARKED_TTL_SEC`; `apron_acquire` resumes); `apron_recycle` = done (wipes state and frees the seat now). Announce every release and prefer recycle when the user is finished.
 
 ## Tools
 
@@ -73,9 +79,9 @@ Lifecycle, desktop + phone computer, and workspace tools are implemented. Host s
 | `apron_version` | Available — reports server name/version and configured gateway URL (no network call) |
 | `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `record_video`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`); with `workspace_id`, waits bounded (`workspace_timeout_ms`, default 30s) for the async import and returns `importing` + a hint on timeout |
 | `apron_heartbeat` | Available — extend the active lease TTL (auto-heartbeat is on by default) |
-| `apron_park` | Available — soft-release the seat and remember the parked session id |
-| `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
-| `apron_recycle` | Available — hard wipe + free the seat; durable workspaces survive |
+| `apron_park` | Available — pause: soft-release the seat, keep it warm and remember the parked session id (holds a seat slot until `PARKED_TTL_SEC`) |
+| `apron_acquire` | Available — re-lease a parked seat (defaults to the parked id remembered by this process, or persisted state with an explicit stable `job_id`) |
+| `apron_recycle` | Available — done: hard wipe + free the seat now; durable workspaces survive |
 | `apron_reset` | Available — reset the active lease's browser/session state without releasing it (`POST /v1/sessions/{id}/reset`); requires an active lease |
 | `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, `recording` / `record_video`) |
 | `computer_screenshot` | Available — PNG image content block + short session-info text block (request sparingly: screenshots are token-heavy) |

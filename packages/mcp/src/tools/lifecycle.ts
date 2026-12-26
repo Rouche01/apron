@@ -73,7 +73,7 @@ export function registerLifecycleTools(
     "apron_lease",
     {
       title: "Lease an Apron seat",
-      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), start a recording journal (record), or record seat screen video (record_video; desktop). Keeps one sticky lease in this process with auto-heartbeat until park/recycle.`,
+      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Golden recipe: apron_workspace_create then lease with workspace_id + workspace_auto_export=true, work, then apron_recycle so artifacts survive exit. Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), start a recording journal (record), or record seat screen video (record_video; desktop). Keeps one sticky lease in this process with auto-heartbeat until park/recycle. job_id defaults to a random per-process id (isolated per host process); pass job_id (or set APRON_JOB_ID) for cross-restart reattach.`, 
       inputSchema: {
         kind: z
           .enum(["desktop", "phone"])
@@ -90,7 +90,7 @@ export function registerLifecycleTools(
           .trim()
           .min(1)
           .optional()
-          .describe("Stable job id for gateway reattach (defaults to the session agent id)."),
+          .describe("Stable job id for gateway reattach (defaults to a random per-process id; pass a stable value or set APRON_JOB_ID to resume across restarts)."),
         agent_id: z
           .string()
           .trim()
@@ -232,7 +232,7 @@ export function registerLifecycleTools(
     {
       title: "Park the Apron seat (soft release)",
       description:
-        "Soft-release the active lease: keeps the seat warm, stops auto-heartbeat, and remembers the parked session id for apron_acquire.",
+        "Pause the seat: soft-release the active lease, keep it warm, stop auto-heartbeat, and remember the parked session id for apron_acquire. It still holds a seat slot (and stays warm) until PARKED_TTL_SEC — use apron_recycle when the task is finished or the user is done. Announce the park and say the seat stays warm; ask before recycling if unsure.",
       inputSchema: {},
       annotations: {
         readOnlyHint: false,
@@ -305,7 +305,7 @@ export function registerLifecycleTools(
     {
       title: "Recycle the Apron seat (hard wipe)",
       description:
-        "Hard wipe and free the active or parked session (stops auto-heartbeat and clears persisted park state). Durable workspaces survive.",
+        "Done with this seat: hard wipe and free the active or parked session (stops auto-heartbeat, clears persisted park state, frees the seat now). Durable workspaces survive. Use when the user signals completion, the task is complete with no follow-up expected, or to stop holding a seat slot.",
       inputSchema: {},
       annotations: {
         readOnlyHint: false,
@@ -395,6 +395,9 @@ export function registerLifecycleTools(
       if (state === "idle") {
         payload.message =
           "No active or parked session. Call apron_lease to claim a seat.";
+      } else if (state === "parked") {
+        payload.message =
+          "Seat is parked: still warm and holding a seat slot until PARKED_TTL_SEC. Call apron_acquire to resume or apron_recycle to free it now.";
       }
       return jsonResult(payload);
     }
