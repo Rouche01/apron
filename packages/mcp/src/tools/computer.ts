@@ -58,8 +58,8 @@ function coordinateSchema(axis: "x" | "y") {
     .min(0)
     .describe(
       axis === "x"
-        ? "Horizontal pixel from the left of the screenshot."
-        : "Vertical pixel from the top of the screenshot."
+        ? "Horizontal pixel in the last screenshot (origin top-left, 0..screenshot_width-1; 1:1 with the screenshot image)."
+        : "Vertical pixel in the last screenshot (origin top-left, 0..screenshot_height-1; 1:1 with the screenshot image)."
     );
 }
 
@@ -137,7 +137,7 @@ export function registerComputerTools(
     {
       title: "Click a desktop coordinate",
       description:
-        "Move to (x, y) and left-click (phone: tap). Coordinates are screenshot pixels from the top-left.",
+        "Move to (x, y) and left-click (phone: tap). x/y are pixels in the last computer_screenshot (origin top-left, 1:1 with its reported screenshot_width/screenshot_height).",
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
@@ -158,7 +158,7 @@ export function registerComputerTools(
     "computer_double_click",
     {
       title: "Double-click a desktop coordinate",
-      description: "Move to (x, y) and double left-click.",
+      description: "Move to (x, y) and double left-click; x/y are screenshot pixels (origin top-left).",
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
@@ -184,7 +184,7 @@ export function registerComputerTools(
     "computer_right_click",
     {
       title: "Right-click a desktop coordinate",
-      description: "Move to (x, y) and right-click.",
+      description: "Move to (x, y) and right-click; x/y are screenshot pixels (origin top-left).",
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
@@ -210,7 +210,7 @@ export function registerComputerTools(
     "computer_move",
     {
       title: "Move the mouse pointer",
-      description: "Move the mouse pointer to (x, y) without clicking.",
+      description: "Move the mouse pointer to (x, y) without clicking; x/y are screenshot pixels (origin top-left).",
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
@@ -231,7 +231,8 @@ export function registerComputerTools(
     "computer_type",
     {
       title: "Type text into the focused window",
-      description: "Type text into the focused window (Unicode string).",
+      description:
+        "Type text into the focused window (Unicode string). Does not press Enter — follow with computer_key { key: 'Return' } (or pass settle_ms on either call).",
       inputSchema: {
         text: z.string().min(1).describe("Text to type."),
         settle_ms: settleSchema(),
@@ -257,7 +258,7 @@ export function registerComputerTools(
         key: z
           .string()
           .min(1)
-          .describe("Key name or chord, e.g. Return, enter, ctrl+l (aliases normalized by the worker)."),
+          .describe("The `key` parameter (not `text`) holds the key name or chord, e.g. Return, enter, ctrl+l; aliases are normalized by the worker."),
         settle_ms: settleSchema(),
       },
       annotations: {
