@@ -63,3 +63,16 @@ Run: `python3 scripts/bench-cua.py --iterations 1 --skip-e2e --screenshot-scales
 
 - Accuracy check: fixture page with a right-half click target; clicking using downscaled-image coordinates landed correctly at every scale (`click_landed: true`), confirming the worker maps back to display pixels.
 - Bytes drop to ~50% at 0.5×; the current ffmpeg subprocess downscale costs ~+80–90 ms per screenshot. Keep downscaling **opt-in** (no default change) until/unless encode cost is optimized (e.g. Pillow/ffmpeg tuning).
+
+## Loop-level A/B — 2026-12-26 (inconclusive)
+
+Same model (`openrouter/deepseek/deepseek-v4.1-flash-1214`), same single-screenshot task (workspace → lease → open HN → screenshot → scroll → terminal note → recycle), via pi with a local build of `@useapron/mcp` (downscale param available).
+
+| Variant | Wall | Turns | Total tokens | Cost |
+|---|---:|---:|---:|---:|
+| full-res screenshot | 28 s | 18 | 331,695 | $0.00362 |
+| `scale=0.5` screenshot | 40 s | 19 | 357,974 | $0.00263 |
+
+- Only **one screenshot per run** and one run each; model/agent variance dominates the measurement (the half-scale run took a different tool path/turn count).
+- Not enough evidence yet to default downscaling on or off. Need a multi-screenshot task and several repeats per variant, or an actual image-token estimate from the provider.
+- Plumbing delta measured separately: downscale adds ~80–90 ms per screenshot.
