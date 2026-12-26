@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `@useapron/mcp` **0.3.0**: desktop `computer_open_url` tool (address bar → type → Return, optional `settle_ms`); optional `settle_ms` (0–5000) on desktop action tools; screenshot info includes `screenshot_width`/`screenshot_height` with the 1:1 pixel coordinate contract; clearer input schemas (coordinates, key param/aliases, type-vs-Return). Worker/gateway support for `open_url`, `settle_ms`, key aliases, and screenshot dimensions ships in runtime `v0.6.0`.
+
 - `@useapron/client` **0.1.7**: additive `settle_ms?: number` on `ComputerActionPayload` (matches the `settle_ms` action delay on the gateway/worker).
 
 ## [v0.6.0] — Input ergonomics + session video
