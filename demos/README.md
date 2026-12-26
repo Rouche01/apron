@@ -10,6 +10,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 | [`seat-vision/`](seat-vision/) | `runSeatSession` + vision (or stub) → navigate → act → journal | — | — | Optional (`SEAT_VISION_STUB=1` or OpenAI/Anthropic) | `@useapron/seat` ≥0.1.5 |
 | [`seat-hybrid/`](seat-hybrid/) | Navigate + `image-resize` on `seeded.png` (scripted) → journal | **1** | **yes** | — (scripted) | `@useapron/seat` ≥0.1.5 |
 | [`utility-agent/`](utility-agent/) | NL → search → rank → describe → fill → run (no vision); `npm run stress` | **1** | only if resize goal | `JEV_API_KEY` (default); heuristic escapes | `@useapron/seat` ≥0.1.5 |
+| [`pi-mcp/`](pi-mcp/) | Two `@useapron/mcp` processes: Agent A GUI-writes + parks, Agent B resumes the durable workspace on another seat → fork → recycle | — | — | — | `@useapron/mcp` (built checkout) |
 | [`fixtures/seat-work-seed/`](fixtures/) | `seeded.png` bind → `/opt/apron-seed` → `SEAT_WORK_DIR` | — | source | — | Compose default mount |
 
 **Seed:** Compose mounts `demos/fixtures/seat-work-seed` into desktop workers; boot/hard-recycle re-copy into work. Helper: [`scripts/seed-seat-work.sh`](../scripts/seed-seat-work.sh). See [fixtures/README.md](fixtures/README.md).
@@ -22,6 +23,7 @@ Runnable **agent hosts** against a local Apron gateway. Inference stays outside 
 | **seat-vision** | Recording for `job_id`; loop `done`; journal screenshot + action |
 | **seat-hybrid** | Navigate actions + utility trio; run `files` includes `resized.png` |
 | **utility-agent** | Rank+fill pick tool/args; journal utility trio; kebab text or output file; stress matrix fail-closed |
+| **pi-mcp** | Agent A parks → manifest lists `note.txt` (19 B); fresh MCP process on desk2 imports it, GUI appends (38 B), forks, recycles; both workspaces survive |
 
 ## vs `scripts/` and `packages/`
 
@@ -79,3 +81,12 @@ npm install && npm start
 # resize: SEAT_UTILITY_GOAL='Resize seeded.png to width 32 as resized.png' npm start
 # stress: npm run stress
 ```
+
+### pi-mcp
+
+```bash
+cd demos/pi-mcp && cp -n .env.example .env
+npm install && npm run demo
+```
+
+Needs the built MCP server (`cd packages/mcp && npm install && npm run build`); pi walkthrough + assertions: [`pi-mcp/README.md`](pi-mcp/README.md).

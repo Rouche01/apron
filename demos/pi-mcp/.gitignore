@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# Demo artifacts: screenshots, per-agent MCP state dirs, run logs
+.out/
