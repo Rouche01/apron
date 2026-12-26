@@ -369,7 +369,7 @@ class RecordingStore:
         return events
 
     def get(self, session_id: str) -> dict[str, Any] | None:
-        """Manifest: meta + events (no embedded base64 frames)."""
+        """Manifest: meta + events + video block (no embedded base64 frames)."""
         with self._lock:
             prefix = self._resolve_prefix(session_id)
             if not prefix:
@@ -377,7 +377,116 @@ class RecordingStore:
             meta = self._read_meta_at(prefix)
             if not meta:
                 return None
-            return {"meta": meta, "events": self._load_events_at(prefix)}
+            video = meta.get("video")
+            return {
+                "meta": meta,
+                "events": self._load_events_at(prefix),
+                "video": video if isinstance(video, dict) else None,
+            }
+
+    def note_video_error(self, session_id: str, error: str) -> bool:
+        """Record a non-fatal video failure in meta (keeps earlier segments)."""
+        with self._lock:
+            prefix = self._resolve_prefix(session_id)
+            if not prefix:
+                return False
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                return False
+            block = meta.get("video")
+            if isinstance(block, dict) and block.get("available"):
+                block["last_error"] = error[:500]
+            else:
+                meta["video"] = {"available": False, "error": error[:500]}
+            self._write_meta_at(prefix, meta)
+            return True
+
+    def put_video(
+        self,
+        session_id: str,
+        data: bytes,
+        *,
+        duration_ms: int,
+        fps: int,
+    ) -> dict[str, Any]:
+        """Store one video segment (one per leased interval) under video/NNNNNN.mp4."""
+        with self._lock:
+            prefix = self._resolve_prefix(session_id)
+            if not prefix:
+                raise ValueError(f"recording not found: {session_id!r}")
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                raise ValueError(f"recording not found: {session_id!r}")
+            self._check_quota(meta.get("tenant_id"), extra=len(data))
+            existing = meta.get("video")
+            raw_segments = (
+                existing.get("segments") if isinstance(existing, dict) else None
+            )
+            segments: list[dict[str, Any]] = [
+                s for s in (raw_segments or []) if isinstance(s, dict)
+            ]
+            index = len(segments) + 1
+            rel = f"video/{index:06d}.mp4"
+            self.blob.put(f"{prefix}{rel}", data, content_type="video/mp4")
+            segment = {
+                "index": index,
+                "path": rel,
+                "bytes": len(data),
+                "duration_ms": int(duration_ms),
+                "fps": int(fps),
+            }
+            segments.append(segment)
+            block = {
+                "available": True,
+                "path": rel,
+                "bytes": len(data),
+                "duration_ms": int(duration_ms),
+                "fps": int(fps),
+                "segment": index,
+                "segments": segments,
+            }
+            meta["video"] = block
+            self._write_meta_at(prefix, meta)
+            logger.info(
+                "recording video stored session=%s segment=%s bytes=%s duration_ms=%s",
+                session_id,
+                index,
+                len(data),
+                int(duration_ms),
+            )
+            return block
+
+    def get_video(
+        self, session_id: str, *, segment: int | None = None
+    ) -> bytes | None:
+        """Load an MP4 segment (default: latest). None when absent."""
+        with self._lock:
+            prefix = self._resolve_prefix(session_id)
+            if not prefix:
+                return None
+            meta = self._read_meta_at(prefix)
+            if not meta:
+                return None
+            block = meta.get("video")
+            if not isinstance(block, dict):
+                return None
+            rel: Any = block.get("path")
+            if segment is not None:
+                rel = None
+                segments = block.get("segments")
+                if isinstance(segments, list):
+                    for item in segments:
+                        if (
+                            isinstance(item, dict)
+                            and int(item.get("index") or 0) == int(segment)
+                        ):
+                            rel = item.get("path")
+                            break
+            if not isinstance(rel, str) or not rel.startswith("video/"):
+                return None
+            if ".." in rel or not _SAFE_FRAME.match(rel.split("/", 1)[1]):
+                return None
+            return self.blob.get(f"{prefix}{rel}")
 
     def list(
         self,
@@ -429,6 +538,10 @@ class RecordingStore:
                             "ended_at": meta.get("ended_at"),
                             "expires_at": meta.get("expires_at"),
                             "event_count": int(meta.get("event_count") or 0),
+                            "has_video": bool(
+                                isinstance(meta.get("video"), dict)
+                                and meta["video"].get("available")
+                            ),
                         }
                     )
             # Legacy flat sessions (no t/ prefix)
@@ -463,6 +576,10 @@ class RecordingStore:
                             "ended_at": meta.get("ended_at"),
                             "expires_at": meta.get("expires_at"),
                             "event_count": int(meta.get("event_count") or 0),
+                            "has_video": bool(
+                                isinstance(meta.get("video"), dict)
+                                and meta["video"].get("available")
+                            ),
                         }
                     )
         rows.sort(key=lambda r: r.get("started_at") or "", reverse=True)

@@ -40,6 +40,7 @@ jobs:
             test_pool_register.py \
             test_recording.py \
             test_recording_api.py \
+            test_seat_video.py \
             test_workspace.py \
             test_workspace_api.py \
             test_workspace_session_io.py \
@@ -130,7 +131,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          # MCP locks @useapron/client as file:../client until 0.1.5 is on npm;
+          # MCP locks @useapron/client as file:../client until 0.1.6 is on npm;
           # build that sibling so types resolve under dist/.
           cache-dependency-path: |
             packages/mcp/package-lock.json

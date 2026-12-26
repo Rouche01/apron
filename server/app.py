@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+import record as record_mod
 import utility as utility_mod
 
 
@@ -96,6 +98,7 @@ def health():
         "checks": checks,
         "utility_tools": utility_mod.utilities_enabled(),
         "seat_work": utility_mod.seat_work_quota_snapshot(),
+        "record_video": {"ffmpeg": record_mod.ffmpeg_available()},
     }
     if geometry:
         body["geometry"] = geometry
@@ -144,6 +147,8 @@ class ResetBody(BaseModel):
 @app.post("/session/reset")
 def session_reset(_body: ResetBody = ResetBody()):
     """Recycle the browser session without restarting the whole container."""
+    # Drop any in-flight screen capture + temp MP4s before the wipe.
+    record_mod.wipe_recordings()
     _stop_firefox()
     profile = Path(FIREFOX_PROFILE)
     _clear_sessionstore(profile)
@@ -178,6 +183,75 @@ def session_reset(_body: ResetBody = ResetBody()):
     time.sleep(1.5)
     return {"ok": True, "reset": "firefox", "profile": PROFILE_NAME, "hard": True}
 
+
+
+class RecordStartBody(BaseModel):
+    """Internal gateway→worker capture start; caps default to env/constants."""
+
+    fps: int | None = Field(default=None, ge=1, le=30)
+    max_sec: float | None = Field(default=None, gt=0)
+    max_bytes: int | None = Field(default=None, ge=1)
+
+
+@app.post("/session/record/start")
+def session_record_start(body: RecordStartBody = RecordStartBody()):
+    """Start ffmpeg x11grab on the seat display (internal; gateway only)."""
+    try:
+        return record_mod.start_recording(
+            fps=body.fps, max_sec=body.max_sec, max_bytes=body.max_bytes
+        )
+    except record_mod.RecordingBusy as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": str(e), "code": "recording_busy"},
+        ) from e
+    except record_mod.FfmpegUnavailable as e:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": str(e), "code": "ffmpeg_unavailable"},
+        ) from e
+    except record_mod.RecordingStartFailed as e:
+        raise HTTPException(
+            status_code=500,
+            detail={"error": str(e), "code": "recording_start_failed"},
+        ) from e
+
+
+@app.post("/session/record/stop")
+def session_record_stop():
+    """Stop the active capture (SIGINT → finalized MP4) and return its stats."""
+    try:
+        return record_mod.stop_recording()
+    except record_mod.NotRecording as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": str(e), "code": "not_recording"},
+        ) from e
+
+
+@app.get("/session/record/{recording_id}")
+def session_record_get(recording_id: str):
+    """Stream a finalized MP4 so the gateway can pull it before the wipe."""
+    try:
+        path = record_mod.finalized_path(recording_id)
+    except record_mod.RecordingStillActive as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": str(e), "code": "recording_active"},
+        ) from e
+    if path is None:
+        raise HTTPException(status_code=404, detail="recording not found")
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=f"{recording_id}.mp4",
+    )
+
+
+@app.post("/session/record/discard")
+def session_record_discard():
+    """Stop if running and delete the temp recording file(s)."""
+    return record_mod.discard_recording()
 
 
 @app.get("/screenshot")

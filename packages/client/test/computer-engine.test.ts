@@ -502,6 +502,43 @@ describe("ComputerEngine", () => {
     assert.match(result.error ?? "", /no leased session/);
   });
 
+  it("leases with record_video=true and echoes the gateway flag", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        assert.deepEqual(body, {
+          agent_id: "ce",
+          job_id: "video-job",
+          ttl_sec: 600,
+          record_video: true,
+        });
+        return {
+          status: 200,
+          json: {
+            ...leaseJson(),
+            recording: false,
+            record_video: true,
+            kind: "desktop",
+            seat_id: "desk1",
+          },
+        };
+      },
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      agentId: "ce",
+      fetch: fetchImpl,
+    });
+
+    const lease = await engine.execute({
+      type: "lease",
+      params: { job_id: "video-job", record_video: true },
+    });
+    assert.equal(lease.success, true);
+    assert.equal(lease.data?.recording, false);
+    assert.equal(lease.data?.record_video, true);
+  });
+
   it("leases with record=true and posts utility search/run", async () => {
     const fetchImpl = mockGateway({
       "POST /v1/sessions": ({ body }) => {

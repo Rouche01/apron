@@ -54,6 +54,8 @@ const lease = await engine.execute({
   type: "lease",
   params: { job_id: "demo-job", ttl_sec: 600, record: true },
 });
+// Optional desktop screen video (worker ffmpeg): params { record_video: true }
+// → GET /v1/recordings/{session_id}/video after park/recycle.
 if (!lease.success) throw new Error(lease.error);
 
 console.log("Watch:", engine.getVncUrl());
