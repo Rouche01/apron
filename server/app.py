@@ -2,6 +2,7 @@ import base64
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import time
 from contextlib import asynccontextmanager
@@ -33,6 +34,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=_lifespan)
 
 DISPLAY = os.environ.get("DISPLAY", ":1")
+SCREENSHOT_PATH = "/tmp/screen.png"
 START_FIREFOX = os.environ.get("START_FIREFOX", "/opt/start-firefox.sh")
 FIREFOX_PROFILE = os.environ.get(
     "FIREFOX_PROFILE",
@@ -254,16 +256,31 @@ def session_record_discard():
     return record_mod.discard_recording()
 
 
+def _png_dimensions(raw: bytes) -> tuple[int, int] | None:
+    """Width/height from a PNG IHDR header (None when not a valid PNG)."""
+    if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    width, height = struct.unpack(">II", raw[16:24])
+    return int(width), int(height)
+
+
 @app.get("/screenshot")
 def screenshot():
-    r = _run(["scrot", "-o", "/tmp/screen.png"], timeout=15)
+    r = _run(["scrot", "-o", SCREENSHOT_PATH], timeout=15)
     if r.returncode != 0:
         raise HTTPException(
             status_code=500,
             detail=r.stderr.strip() or "scrot failed",
         )
-    with open("/tmp/screen.png", "rb") as f:
-        return {"image": base64.b64encode(f.read()).decode()}
+    with open(SCREENSHOT_PATH, "rb") as f:
+        raw = f.read()
+    body: dict[str, Any] = {"image": base64.b64encode(raw).decode()}
+    dims = _png_dimensions(raw)
+    if dims is not None:
+        # Coordinates sent to /action are in this same pixel space (1:1 with
+        # the X display; xdotool mousemove uses the same origin/dimensions).
+        body["width"], body["height"] = dims
+    return body
 
 
 class Action(BaseModel):

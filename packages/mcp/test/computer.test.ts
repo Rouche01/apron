@@ -170,7 +170,10 @@ describe("desktop computer tools", () => {
       "POST /v1/sessions": () => ({ status: 200, json: leaseJson() }),
       "GET /v1/sessions/sess-1/screenshot": () => {
         screenshotCalls += 1;
-        return { status: 200, json: { image: TINY_PNG_BASE64 } };
+        return {
+          status: 200,
+          json: { image: TINY_PNG_BASE64, width: 1280, height: 720 },
+        };
       },
     });
     const session = createSession(fetchImpl);
@@ -203,6 +206,8 @@ describe("desktop computer tools", () => {
       assert.equal(info.expires_at, "2099-01-01T00:00:00Z");
       assert.equal(info.workspace_id, "ws-1");
       assert.equal(info.workspace_status, "ready");
+      assert.equal(info.screenshot_width, 1280);
+      assert.equal(info.screenshot_height, 720);
     } finally {
       await close();
     }

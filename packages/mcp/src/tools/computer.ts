@@ -69,7 +69,7 @@ export function registerComputerTools(
     {
       title: "Screenshot the active seat",
       description:
-        "Capture the active lease's screen as a PNG image content block plus a short text block with session info (session_id, kind, seat_id, expires_at, workspace_id/workspace_status). Desktop default is 1280×800; request screenshots sparingly — they are token-heavy.",
+        "Capture the active lease's screen as a PNG image content block plus a short text block with session info (session_id, kind, seat_id, expires_at, workspace_id/workspace_status, screenshot_width/screenshot_height). Click/type coordinates use the screenshot's pixel space 1:1 (pixels from the top-left). Request screenshots sparingly — they are token-heavy.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -94,6 +94,10 @@ export function registerComputerTools(
         );
       }
       const status = session.getStatus();
+      const width =
+        typeof result.data?.width === "number" ? result.data.width : null;
+      const height =
+        typeof result.data?.height === "number" ? result.data.height : null;
       const info = {
         session_id: status.session_id,
         kind: status.kind,
@@ -101,6 +105,9 @@ export function registerComputerTools(
         expires_at: status.expires_at,
         workspace_id: status.workspace_id,
         workspace_status: status.workspace_status,
+        ...(width !== null && height !== null
+          ? { screenshot_width: width, screenshot_height: height }
+          : {}),
       };
       return {
         content: [
