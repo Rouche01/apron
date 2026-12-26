@@ -27,7 +27,7 @@ Seat **kind** (inventory JSON via `WORKER_INVENTORY_PATH`): `desktop` (default) 
 
 Lease TTL expiry **parks** (does not wipe). Use recycle when the job is truly finished so the next unrelated lease gets a clean browser.
 
-Workers use a dedicated `relay-agent` Firefox profile; recycle / `/session/reset` clears session-restore artifacts so “Restore Session” does not appear (a restored `preserve_state` snapshot reopens tabs via `startup.page=3` instead). Firefox starts **lazily on each fresh desktop lease** (`POST /session/begin`, ~2–4 s cold start): a free seat's Watch shows the bare desktop until someone leases it, and `/session/reset` leaves Firefox stopped.
+Workers use a dedicated `relay-agent` Firefox profile; hard `/session/reset` (recycle) wipes the whole profile (cookies, history, localStorage) and rewrites the bundled `user.js` so session-restore artifacts and prior-lease data do not leak, and “Restore Session” does not appear (a restored `preserve_state` snapshot reopens tabs via `startup.page=3` instead). Firefox starts **lazily on each fresh desktop lease** (`POST /session/begin`, ~2–4 s cold start): a free seat's Watch shows the bare desktop until someone leases it, and `/session/reset` leaves Firefox stopped.
 
 ## 1. Auth
 

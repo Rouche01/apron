@@ -116,6 +116,32 @@ def write_user_js(
     return dest
 
 
+def reset_profile(profile: Path, *, template: Path | None = None) -> dict[str, Any]:
+    """Hard reset: clear all profile data and restore the bundled user.js.
+
+    Used by hard /session/reset so cookies, history, localStorage and other
+    Firefox profile data do not leak across leases on the same worker. The
+    bundled user.js template is read *before* the wipe (in the image the only
+    copy lives inside the profile directory).
+    """
+    profile = Path(profile)
+    profile.mkdir(parents=True, exist_ok=True)
+    template_text = _template_text(profile, template)
+    removed = 0
+    for entry in list(profile.iterdir()):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            try:
+                entry.unlink()
+            except OSError:
+                continue
+        removed += 1
+    dest = profile / "user.js"
+    dest.write_text(template_text, encoding="utf-8")
+    return {"ok": True, "removed": removed, "user_js": str(dest)}
+
+
 def export_profile(
     profile: Path, *, max_bytes_limit: int | None = None
 ) -> dict[str, Any]:

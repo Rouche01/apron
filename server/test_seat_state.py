@@ -558,3 +558,44 @@ def test_reset_leaves_firefox_stopped_and_clears_restore(worker, monkeypatch):
     assert begin.status_code == 200
     assert begin.json()["restored"] is False
     assert worker.launches[-1]["keep_session"] is False
+
+
+def test_hard_reset_wipes_profile_data_and_keeps_bundled_user_js(
+    worker, monkeypatch
+):
+    profile = worker.profile
+    (profile / "places.sqlite").write_bytes(b"history")
+    (profile / "prefs.js").write_text("prefs\n", encoding="utf-8")
+    storage = profile / "storage" / "default"
+    storage.mkdir(parents=True)
+    (storage / "ls.data").write_text("localStorage", encoding="utf-8")
+    # Simulate the container: no repo template fallback, only profile/user.js.
+    monkeypatch.setattr(
+        seat_state_mod, "BUNDLED_USER_JS", worker.tmp / "missing-template.js"
+    )
+    # A restore user.js from a previous import must not survive the hard reset.
+    seat_state_mod.write_user_js(profile, restore=True)
+
+    resp = worker.client.post("/session/reset", json={"hard": True})
+    assert resp.status_code == 200, resp.text
+    assert not (profile / "cookies.sqlite").exists()
+    assert not (profile / "cookies.sqlite-wal").exists()
+    assert not (profile / "places.sqlite").exists()
+    assert not (profile / "prefs.js").exists()
+    assert not (profile / "storage").exists()
+    assert not (profile / "sessionstore.jsonlz4").exists()
+    user_js = (profile / "user.js").read_text(encoding="utf-8")
+    assert "browser.sessionstore.resume_from_crash" in user_js
+    assert "browser.startup.page" in user_js
+    assert '\nuser_pref("browser.startup.page", 3);' not in user_js
+    assert seat_state_mod.RESTORE_MARKER_BEGIN not in user_js
+
+
+def test_soft_reset_keeps_profile_data(worker):
+    profile = worker.profile
+    (profile / "places.sqlite").write_bytes(b"history")
+    resp = worker.client.post("/session/reset", json={"hard": False})
+    assert resp.status_code == 200, resp.text
+    assert (profile / "cookies.sqlite").read_bytes() == b"sqlite-main"
+    assert (profile / "places.sqlite").read_bytes() == b"history"
+    assert not (profile / "sessionstore.jsonlz4").exists()
