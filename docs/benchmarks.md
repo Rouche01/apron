@@ -28,3 +28,25 @@ Environment: local Compose stack on macOS dev host, warm desktop seat (`desk1`, 
 - Scripted end-to-end task (open URL → screenshot → scroll → terminal note → export → recycle): **9.59 s wall, 16 tool calls**
 
 Notes: `lease`, `first_screenshot`, and the end-to-end task are single-shot (`n=1`) per run. Timings include local Docker/loopback overhead. Compare runs on the same host/seat shape.
+
+## After input ergonomics — 2026-12-26 (same host/settings)
+
+Full JSON: [`benchmarks/after-input-ergonomics-2026-12-26.json`](benchmarks/after-input-ergonomics-2026-12-26.json).
+
+| Metric | p50 (ms) | p95 (ms) |
+|---|---:|---:|
+| lease | 7.87 | 7.87 |
+| first screenshot | 52.15 | 52.15 |
+| screenshot | 38.36 | 77.19 |
+| click | 116.28 | 125.82 |
+| type | 76.77 | 119.91 |
+| key | 29.86 | 51.06 |
+| scroll | 328.90 | 340.03 |
+| workspace export | 25.41 | 38.69 |
+| workspace import | 14.34 | 18.05 |
+
+- Screenshot: 1280×720, ~35.5 KB PNG (p50)
+- Scripted e2e `key_type_key`: **9.71 s, 16 tool calls** (baseline 9.59 s, 16 calls — unchanged as expected)
+- Scripted e2e `open_url`: **9.50 s, 13 tool calls** (saves the address-bar dance)
+
+Takeaway: plumbing latency is unchanged; the `open_url` action cuts the scripted flow from 16 to 13 tool calls with no wall-time regression.

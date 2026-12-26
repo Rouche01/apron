@@ -1,0 +1,104 @@
+{
+  "gateway": "http://localhost:9000",
+  "timestamp": "2026-12-26T14:00:15Z",
+  "plumbing": {
+    "iterations": 10,
+    "latency_ms": {
+      "lease": {
+        "n": 1,
+        "min_ms": 7.87,
+        "p50_ms": 7.87,
+        "p95_ms": 7.87,
+        "max_ms": 7.87
+      },
+      "first_screenshot": {
+        "n": 1,
+        "min_ms": 52.15,
+        "p50_ms": 52.15,
+        "p95_ms": 52.15,
+        "max_ms": 52.15
+      },
+      "screenshot": {
+        "n": 10,
+        "min_ms": 32.37,
+        "p50_ms": 38.36,
+        "p95_ms": 77.19,
+        "max_ms": 77.19
+      },
+      "click": {
+        "n": 10,
+        "min_ms": 112.28,
+        "p50_ms": 116.28,
+        "p95_ms": 125.82,
+        "max_ms": 125.82
+      },
+      "type": {
+        "n": 10,
+        "min_ms": 70.85,
+        "p50_ms": 76.77,
+        "p95_ms": 119.91,
+        "max_ms": 119.91
+      },
+      "key": {
+        "n": 10,
+        "min_ms": 24.41,
+        "p50_ms": 29.86,
+        "p95_ms": 51.06,
+        "max_ms": 51.06
+      },
+      "scroll": {
+        "n": 10,
+        "min_ms": 321.81,
+        "p50_ms": 328.9,
+        "p95_ms": 340.03,
+        "max_ms": 340.03
+      },
+      "workspace_export": {
+        "n": 10,
+        "min_ms": 9.83,
+        "p50_ms": 25.41,
+        "p95_ms": 38.69,
+        "max_ms": 38.69
+      },
+      "workspace_import": {
+        "n": 10,
+        "min_ms": 9.51,
+        "p50_ms": 14.34,
+        "p95_ms": 18.05,
+        "max_ms": 18.05
+      }
+    },
+    "screenshot": {
+      "dimensions": [
+        [
+          1280,
+          720
+        ]
+      ],
+      "bytes": {
+        "n": 11,
+        "min_bytes": 35472.0,
+        "p50_bytes": 35472.0,
+        "p95_bytes": 36269.0,
+        "max_bytes": 36269.0
+      }
+    },
+    "workspace_id": "96c3d3fe0cc44faa960be2dbeb56ccf7"
+  },
+  "e2e": {
+    "wall_ms": 9712.16,
+    "tool_calls": 16,
+    "settle_ms": 1500,
+    "url": "https://news.ycombinator.com",
+    "mode": "key_type_key",
+    "workspace_id": "0ff5665fc8c946359c04c8d72d2184ad"
+  },
+  "e2e_open_url": {
+    "wall_ms": 9497.97,
+    "tool_calls": 13,
+    "settle_ms": 1500,
+    "url": "https://news.ycombinator.com",
+    "mode": "open_url",
+    "workspace_id": "fe9881fd26284f4f916a070b99f6342d"
+  }
+}
