@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.7.1] — Worker hard reset wipes Firefox profile
+
+- **Worker hard reset / recycle now clears the whole Firefox profile**: `POST /session/reset` (`hard: true`, the default used by recycle and the parked-idle sweep) wipes cookies, history, localStorage, prefs and the rest of the profile, then rewrites the bundled `user.js` (restore prefs stripped). Previously only sessionstore + seat work dir were cleared, so cookies/history could linger on the same worker across ordinary recycles without `preserve_state`. Soft reset (`hard: false`) keeps the sessionstore-only behavior.
+- `preserve_state` export/restore is unchanged: snapshots still capture the profile before the wipe and restore it on a fresh lease of the workspace.
+- npm unchanged: `@useapron/client` **0.1.8**, `@useapron/mcp` **0.4.0**.
+
 ## [v0.7.0] — Seat state preservation + lazy Firefox start
 
 - **`preserve_state: true`** (desktop lease with `workspace_id`, opt-in): snapshot the Firefox profile (cookies, logins, open tabs, history) into the workspace at `seat-state/firefox.tar.gz` and restore it on a later fresh lease of that workspace, on any worker. Export runs only on **wipe** paths — explicit recycle and the parked-idle sweep (ephemeral destroy deferred until export completes) — **not** on park or park→acquire; `_abort_fresh_lease` (failed attach/import) never exports. Restore is fail-open (`seat_state_status: "error"`), `begin` failure fails the lease closed. Credentials are stored unencrypted in the workspace blob for `WORKSPACE_TTL_SEC` and are never served via artifact routes (`.seat-state/...` reserved: 400 write / 404 GET). New env `SEAT_STATE_MAX_BYTES` (default 128 MiB).
