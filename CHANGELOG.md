@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `@useapron/client` **0.1.7**: additive `settle_ms?: number` on `ComputerActionPayload` (matches the `settle_ms` action delay on the gateway/worker).
+
 ## [v0.6.0] — Input ergonomics + session video
 
 - **Input ergonomics**: desktop `open_url` action (address bar → type → Return; MCP `computer_open_url`); optional `settle_ms` on every action payload (0–5000 ms, desktop + phone) so the next screenshot sees the settled UI; key alias normalization in the desktop worker (`enter`→`Return`, `esc`→`Escape`, `tab`, `space`, `backspace`, `delete`, arrows, `home`/`end`, `pageup`/`pagedown`, including chords); `/screenshot` returns `width`/`height` (MCP reports `screenshot_width`/`screenshot_height`) with an explicit 1:1 pixel coordinate contract.
