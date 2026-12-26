@@ -5,7 +5,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 | | |
 |--|--|
 | **Status** | v0.1 — stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
-| **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.6 is on npm) + `@modelcontextprotocol/sdk` `^1` |
+| **Depends on** | [`@useapron/client`](../client) `^0.1.6` + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) (gateway `/v1` stays the source of truth) · host setup: [`BINDING.md`](../../BINDING.md) §8 |
@@ -15,7 +15,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 Node 22+ recommended (package `engines`: Node 18+).
 
-Registry install via `npx` (once published):
+Run the published server with `npx`:
 
 ```bash
 COMPUTER_GATEWAY_URL=http://localhost:9000 \
@@ -23,11 +23,10 @@ COMPUTER_API_TOKEN=dev-token \
   npx -y @useapron/mcp
 ```
 
-Until it is published, build a checkout and point hosts at the built binary:
+From a checkout (development), build and point hosts at the built binary:
 
 ```bash
-cd packages/client && npm install && npm run build
-cd ../mcp && npm install && npm run build
+cd packages/mcp && npm install && npm run build
 node /path/to/apron/packages/mcp/dist/index.js
 ```
 
@@ -77,6 +76,7 @@ Lifecycle, desktop + phone computer, and workspace tools are implemented. Host s
 | `apron_park` | Available — soft-release the seat and remember the parked session id |
 | `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
 | `apron_recycle` | Available — hard wipe + free the seat; durable workspaces survive |
+| `apron_reset` | Available — reset the active lease's browser/session state without releasing it (`POST /v1/sessions/{id}/reset`); requires an active lease |
 | `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, `recording` / `record_video`) |
 | `computer_screenshot` | Available — PNG image content block + short session-info text block (request sparingly: screenshots are token-heavy) |
 | `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move` | Available — pointer actions at screenshot pixel coordinates `(x, y)` |
@@ -92,12 +92,13 @@ Lifecycle, desktop + phone computer, and workspace tools are implemented. Host s
 | `computer_observe` | Available — phone only: PNG image content block + text JSON with the trimmed UIAutomator `elements` / `geometry` (base64 image omitted from text); desktop seats return a clear phone-only error. Optional `max_elements` (1..500) |
 | `computer_long_press`, `computer_swipe`, `computer_launch` | Available — phone actions: long-press at `(x, y)`, swipe `(x1, y1)` → `(x2, y2)` with optional `duration_ms` (1..10000), launch by `package` and/or `uri` |
 
+Long waits (`apron_wait_workspace`, and `apron_lease` while it waits on a workspace import) emit MCP `notifications/progress` updates when the host sends a `progressToken`; without one they are skipped. `apron_reset` requires an active lease and keeps it held.
+
 ## Development
 
 ```bash
-cd packages/client && npm install && npm run build   # types for the local file: dependency
-cd ../mcp && npm install
+cd packages/mcp && npm install
 npm test && npm run typecheck && npm run build
 ```
 
-Before publishing, switch `@useapron/client` to `^0.1.6` from npm (see [`docs/release.md`](../../docs/release.md)).
+The package depends on the published `@useapron/client` `^0.1.6`; release steps: [`docs/release.md`](../../docs/release.md).

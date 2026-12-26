@@ -69,6 +69,9 @@ describe("apron MCP server scaffold", () => {
       assert.equal(status?.annotations?.readOnlyHint, true);
       const recycle = byName.get("apron_recycle");
       assert.equal(recycle?.annotations?.destructiveHint, true);
+      const reset = byName.get("apron_reset");
+      assert.equal(reset?.annotations?.readOnlyHint, false);
+      assert.equal(reset?.annotations?.destructiveHint, true);
       const screenshot = byName.get("computer_screenshot");
       assert.equal(screenshot?.annotations?.readOnlyHint, true);
       assert.equal(screenshot?.annotations?.destructiveHint, false);

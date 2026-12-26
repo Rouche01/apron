@@ -1,6 +1,6 @@
 /**
  * Lifecycle tools: `apron_lease`, `apron_heartbeat`, `apron_park`,
- * `apron_acquire`, `apron_recycle`, `apron_status`.
+ * `apron_acquire`, `apron_recycle`, `apron_reset`, `apron_status`.
  *
  * Thin wrappers over `StickySession`; gateway failures map through
  * `mapClientError`, local preconditions return `toolError`. stdout stays
@@ -10,6 +10,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { mapClientError, toolError } from "../errors.js";
+import { createWorkspaceWaitProgress } from "../progress.js";
 import {
   DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS,
   MAX_WORKSPACE_WAIT_TIMEOUT_MS,
@@ -23,6 +24,7 @@ export const LIFECYCLE_TOOL_NAMES = [
   "apron_park",
   "apron_acquire",
   "apron_recycle",
+  "apron_reset",
   "apron_status",
 ] as const;
 
@@ -143,19 +145,22 @@ export function registerLifecycleTools(
         openWorldHint: true,
       },
     },
-    async ({
-      kind,
-      seat_id,
-      job_id,
-      agent_id,
-      ttl_sec,
-      record,
-      record_video,
-      workspace_id,
-      workspace_auto_export,
-      seat_work_max_bytes,
-      workspace_timeout_ms,
-    }): Promise<LifecycleToolResult> => {
+    async (
+      {
+        kind,
+        seat_id,
+        job_id,
+        agent_id,
+        ttl_sec,
+        record,
+        record_video,
+        workspace_id,
+        workspace_auto_export,
+        seat_work_max_bytes,
+        workspace_timeout_ms,
+      },
+      extra
+    ): Promise<LifecycleToolResult> => {
       if (session.hasActiveLease()) {
         return toolError(activeLeaseMessage("apron_lease", session));
       }
@@ -177,7 +182,11 @@ export function registerLifecycleTools(
       if (session.getLeaseInfo()?.workspace_status === "importing") {
         // Bounded wait; a timeout or wait failure never fails the lease — the
         // payload keeps workspace_status=importing plus the apron_wait_workspace hint.
-        await session.waitWorkspace({ timeoutMs: workspace_timeout_ms });
+        const onProgress = createWorkspaceWaitProgress(extra);
+        await session.waitWorkspace({
+          timeoutMs: workspace_timeout_ms,
+          ...(onProgress ? { onProgress } : {}),
+        });
       }
       return jsonResult(leasePayload(session.getLeaseInfo()));
     }
@@ -324,6 +333,39 @@ export function registerLifecycleTools(
           typeof returnedId === "string" && returnedId.trim()
             ? returnedId
             : sessionId,
+      });
+    }
+  );
+
+  server.registerTool(
+    "apron_reset",
+    {
+      title: "Reset the active Apron seat",
+      description:
+        "Reset the active seat's browser/session state without releasing the lease (POST /v1/sessions/{id}/reset). Requires an active lease. Desktop: clears the XFCE/Firefox session; the seat stays leased and the workspace stays attached.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (): Promise<LifecycleToolResult> => {
+      if (!session.hasActiveLease()) {
+        return toolError(
+          "apron_reset: no active lease; call apron_lease first."
+        );
+      }
+      const result = await session.reset();
+      if (!result.success) {
+        return mapClientError(result, { tool: "apron_reset" });
+      }
+      const sessionId = session.getActiveSessionId();
+      return jsonResult({
+        ...(result.data ?? {}),
+        reset: true,
+        session_id: sessionId,
       });
     }
   );

@@ -38,6 +38,7 @@ export const DEFAULT_PARK_ON_EXIT_TIMEOUT_MS = 2_000;
 export const MAX_PARK_ON_EXIT_TIMEOUT_MS = 2_000;
 export const DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS = 30_000;
 export const MAX_WORKSPACE_WAIT_TIMEOUT_MS = 120_000;
+export const DEFAULT_WORKSPACE_PROGRESS_SLICE_MS = 1_000;
 export const STATE_FILE_VERSION = 1;
 
 /**
@@ -123,9 +124,18 @@ export interface StickyRecycleOptions {
   sessionId?: string;
 }
 
+export interface WorkspaceWaitProgress {
+  session_id: string;
+  elapsed_ms: number;
+  timeout_ms: number;
+  workspace_status: ComputerWorkspaceStatus | null;
+}
+
 export interface StickyWorkspaceWaitOptions {
   timeoutMs?: number;
   pollMs?: number;
+  /** Best-effort progress callback; when set, waits in bounded slices. */
+  onProgress?: (update: WorkspaceWaitProgress) => void | Promise<void>;
 }
 
 export interface StickyWorkspaceLabelOptions {
@@ -653,7 +663,8 @@ export class StickySession {
 
   /**
    * Poll the active lease until `workspace_status` leaves `importing` (bounded).
-   * Keeps the sticky lease record in sync with the gateway response.
+   * Keeps the sticky lease record in sync with the gateway response. With
+   * `onProgress`, runs the wait in bounded slices and reports each slice.
    */
   async waitWorkspace(
     options: StickyWorkspaceWaitOptions = {}
@@ -666,7 +677,82 @@ export class StickySession {
     }
     const timeoutMs = resolveWorkspaceWaitTimeout(options.timeoutMs);
     const pollMs = resolveWorkspacePollMs(timeoutMs, options.pollMs);
+    const onProgress = options.onProgress;
+    if (!onProgress) {
+      return this.waitWorkspaceSlice(timeoutMs, pollMs);
+    }
+
     const current = this.active;
+    const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
+    const emit = async (
+      status: ComputerWorkspaceStatus | null
+    ): Promise<void> => {
+      try {
+        await onProgress({
+          session_id: current.session_id,
+          elapsed_ms: Math.max(0, Date.now() - startedAt),
+          timeout_ms: timeoutMs,
+          workspace_status: status,
+        });
+      } catch {
+        /* progress is advisory; keep waiting */
+      }
+    };
+
+    await emit(current.workspace_status);
+    let last: ComputerResult | null = null;
+    while (Date.now() < deadline) {
+      const remaining = deadline - Date.now();
+      const sliceMs = Math.min(
+        remaining,
+        Math.max(pollMs, DEFAULT_WORKSPACE_PROGRESS_SLICE_MS)
+      );
+      last = await this.waitWorkspaceSlice(sliceMs, pollMs);
+      const status = this.active?.workspace_status ?? null;
+      await emit(status);
+      if (last.success) return last;
+      // Only a slice timeout while still importing keeps the overall wait alive;
+      // heartbeat/transport failures and `failed` return immediately.
+      if (
+        status !== "importing" ||
+        asRecord(last.data)?.workspace_status !== "importing"
+      ) {
+        return last;
+      }
+    }
+
+    if (
+      last &&
+      !last.success &&
+      asRecord(last.data)?.workspace_status === "importing"
+    ) {
+      return {
+        success: false,
+        error: `wait_workspace timed out after ${timeoutMs}ms (still importing)`,
+        data: last.data,
+      };
+    }
+    return (
+      last ?? {
+        success: false,
+        error: `wait_workspace timed out after ${timeoutMs}ms (still importing)`,
+      }
+    );
+  }
+
+  /** One bounded `wait_workspace` engine call, merging the lease record. */
+  private async waitWorkspaceSlice(
+    timeoutMs: number,
+    pollMs: number
+  ): Promise<ComputerResult> {
+    const current = this.active;
+    if (!current) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
     const result = await this.execute({
       type: "wait_workspace",
       params: { timeout_ms: timeoutMs, poll_ms: pollMs },
@@ -687,6 +773,17 @@ export class StickySession {
       this.lastLease = updated;
     }
     return result;
+  }
+
+  /** Reset the active seat's browser/session state (lease stays held). */
+  async reset(): Promise<ComputerResult> {
+    if (!this.active) {
+      return {
+        success: false,
+        error: "no active lease; call apron_lease first",
+      };
+    }
+    return this.execute({ type: "reset", params: {} });
   }
 
   /** Create a durable workspace (`POST /v1/workspaces`); no lease required. */

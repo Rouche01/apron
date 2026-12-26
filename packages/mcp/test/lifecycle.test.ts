@@ -396,6 +396,43 @@ describe("apron lifecycle tools", () => {
     }
   });
 
+  it("apron_reset resets the active lease without releasing it and requires a lease", async () => {
+    const resetCalls: Array<{ body: unknown; headers: Headers }> = [];
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({ status: 200, json: leaseJson("sess-1") }),
+      "POST /v1/sessions/sess-1/reset": ({ body, headers }) => {
+        resetCalls.push({ body, headers });
+        return {
+          status: 200,
+          json: { ok: true, reset: true, worker: "desk1" },
+        };
+      },
+    });
+    const session = createSession(fetchImpl);
+    const { client, close } = await connectServer(session);
+    try {
+      const idle = await callError(client, "apron_reset");
+      assert.match(idle, /no active lease/i);
+      assert.match(idle, /apron_lease/);
+      assert.equal(resetCalls.length, 0);
+
+      await callJson(client, "apron_lease");
+      const payload = await callJson(client, "apron_reset");
+      assert.equal(resetCalls.length, 1);
+      assert.equal(payload.reset, true);
+      assert.equal(payload.session_id, "sess-1");
+      assert.equal(payload.ok, true);
+      assert.equal(payload.worker, "desk1");
+
+      // The lease stays held after a reset.
+      const status = await callJson(client, "apron_status");
+      assert.equal(status.state, "leased");
+      assert.equal(status.session_id, "sess-1");
+    } finally {
+      await close();
+    }
+  });
+
   it("acquire honors an explicit session_id without a parked session", async () => {
     const actions: ComputerEngineAction[] = [];
     const engine: StickySessionEngine = {

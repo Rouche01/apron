@@ -542,4 +542,116 @@ describe("apron workspace tools", () => {
     assert.equal(waits[0]?.params.timeout_ms, DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS);
     assert.equal(waits[1]?.params.timeout_ms, MAX_WORKSPACE_WAIT_TIMEOUT_MS);
   });
+
+  it("apron_wait_workspace emits progress notifications when the host provides a token", async () => {
+    let heartbeats = 0;
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: leaseJson("sess-1", {
+          workspace_id: "ws-1",
+          workspace_status: "importing",
+        }),
+      }),
+      "POST /v1/sessions/sess-1/heartbeat": () => {
+        heartbeats += 1;
+        return {
+          status: 200,
+          json: leaseJson("sess-1", {
+            workspace_id: "ws-1",
+            workspace_status: heartbeats >= 2 ? "ready" : "importing",
+          }),
+        };
+      },
+    });
+    const session = createSession(fetchImpl);
+    const leased = await session.lease({ workspaceId: "ws-1" });
+    assert.equal(leased.success, true);
+    const { client, close } = await connectServer(session);
+    try {
+      const progress: Array<{
+        progress: number;
+        total?: number;
+        message?: string;
+      }> = [];
+      const result = (await client.callTool(
+        { name: "apron_wait_workspace", arguments: { timeout_ms: 400 } },
+        undefined,
+        { onprogress: (update) => progress.push(update) }
+      )) as CallToolResult;
+      assert.notEqual(result.isError, true);
+      const block = result.content[0];
+      assert.equal(block?.type, "text");
+      if (block?.type !== "text") throw new Error("expected text content");
+      assert.equal(JSON.parse(block.text).workspace_status, "ready");
+
+      assert.ok(progress.length >= 2, `expected >= 2 progress updates, got ${progress.length}`);
+      assert.match(String(progress[0]?.message ?? ""), /importing/);
+      assert.match(
+        String(progress[progress.length - 1]?.message ?? ""),
+        /ready/
+      );
+      for (let i = 1; i < progress.length; i += 1) {
+        assert.ok(
+          progress[i]!.progress > progress[i - 1]!.progress,
+          "progress values must strictly increase"
+        );
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it("apron_lease emits progress notifications while waiting on workspace import", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: leaseJson("sess-1", {
+          workspace_id: "ws-1",
+          workspace_status: "importing",
+        }),
+      }),
+      "POST /v1/sessions/sess-1/heartbeat": () => ({
+        status: 200,
+        json: leaseJson("sess-1", {
+          workspace_id: "ws-1",
+          workspace_status: "ready",
+        }),
+      }),
+    });
+    const session = createSession(fetchImpl);
+    const { client, close } = await connectServer(session);
+    try {
+      const progress: Array<{
+        progress: number;
+        total?: number;
+        message?: string;
+      }> = [];
+      const result = (await client.callTool(
+        {
+          name: "apron_lease",
+          arguments: { workspace_id: "ws-1", workspace_timeout_ms: 500 },
+        },
+        undefined,
+        { onprogress: (update) => progress.push(update) }
+      )) as CallToolResult;
+      assert.notEqual(result.isError, true);
+      const block = result.content[0];
+      assert.equal(block?.type, "text");
+      if (block?.type !== "text") throw new Error("expected text content");
+      assert.equal(JSON.parse(block.text).workspace_status, "ready");
+
+      assert.ok(progress.length >= 2, `expected >= 2 progress updates, got ${progress.length}`);
+      assert.match(String(progress[0]?.message ?? ""), /importing/);
+      assert.match(
+        String(progress[progress.length - 1]?.message ?? ""),
+        /ready/
+      );
+      for (let i = 1; i < progress.length; i += 1) {
+        assert.ok(progress[i]!.progress > progress[i - 1]!.progress);
+      }
+    } finally {
+      await close();
+    }
+  });
 });

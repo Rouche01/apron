@@ -503,16 +503,17 @@ Cursor / Claude Desktop (`mcpServers`):
 
 | Group | Tools |
 |-------|-------|
-| Lifecycle | `apron_version`, `apron_lease`, `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`, `apron_status` |
+| Lifecycle | `apron_version`, `apron_lease`, `apron_heartbeat`, `apron_park`, `apron_acquire`, `apron_recycle`, `apron_reset`, `apron_status` |
 | Desktop observe / act | `computer_screenshot`, `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move`, `computer_type`, `computer_key`, `computer_scroll`, `computer_utility` |
 | Phone observe / act | `computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch` (plus the shared `computer_*` tools above) |
 | Workspaces | `apron_wait_workspace`, `apron_workspace_create`, `apron_workspace_list`, `apron_workspace_get`, `apron_workspace_fork`, `apron_workspace_export`, `apron_workspace_import` |
 
 - `apron_lease` accepts `kind?`, `seat_id?`, `job_id?`, `agent_id?`, `ttl_sec?`, `record?`, `record_video?`, `workspace_id?`, `workspace_auto_export?`, `seat_work_max_bytes?`, `workspace_timeout_ms?`. `record_video: true` (desktop) records the seat screen (worker ffmpeg) for each leased interval; fetch it from the gateway at `GET /v1/recordings/{id}/video` after park/recycle (`apron_status` reports `recording` / `record_video`). With `workspace_id` it waits **bounded** (default 30s, max 120s) for the async import and returns the resulting `workspace_status`; on timeout it returns `importing` plus a hint to call `apron_wait_workspace`.
+- `apron_reset` resets the active lease's browser/session state (`POST /v1/sessions/{id}/reset`) without releasing the lease; it requires an active lease and is annotated destructive.
 - `computer_screenshot` returns an **image content block** plus a short text block (session, kind, expires, workspace). Screenshot **sparingly** — 1280×800 PNGs are token-heavy; text-only hosts use `computer_utility`. `computer_observe` returns an image block plus the trimmed UIAutomator `elements` JSON (desktop → clear phone-only error).
 - Desktop-only (`computer_utility`) and phone-only (`computer_observe`, `computer_long_press`, `computer_swipe`, `computer_launch`) tools return a clear kind error on the wrong seat. Phone + `workspace_id` → **400**.
 - stdout is JSON-RPC only; the server logs to **stderr**. On SIGTERM/SIGINT the active lease is **parked** (bounded ≤ 2s) so warm seats survive a crashed host — call `apron_park` / `apron_recycle` explicitly.
-- Host timeout: pi's default per-request timeout is 60s. Cloud provisioning, lease-burst spawn, and workspace import can exceed it — prefer `apron_wait_workspace` / `workspace_timeout_ms` rather than assuming a hang.
+- Host timeout: pi's default per-request timeout is 60s. Cloud provisioning, lease-burst spawn, and workspace import can exceed it — prefer `apron_wait_workspace` / `workspace_timeout_ms` rather than assuming a hang. `apron_wait_workspace` and `apron_lease` (while waiting on a workspace import) send MCP `notifications/progress` updates when the host supplies a `progressToken`; hosts without one simply see the final result.
 
 ### Resume after park (workspace round-trip)
 
