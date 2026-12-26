@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Cut an npm package release: tag client-vX.Y.Z or seat-vX.Y.Z on origin/main.
-# Triggers publish-client.yml / publish-seat.yml (npm + non-Latest GitHub Release).
-# See docs/release.md — publish client before seat when both bump.
+# Cut an npm package release: tag client-vX.Y.Z, seat-vX.Y.Z, or mcp-vX.Y.Z on origin/main.
+# Triggers publish-client.yml / publish-seat.yml / publish-mcp.yml (npm + non-Latest GitHub Release).
+# See docs/release.md — publish client before seat/mcp when its API changed.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/release-npm.sh <client|seat> <X.Y.Z> [--dry-run] [--skip-tests] [--yes]
+Usage: scripts/release-npm.sh <client|seat|mcp> <X.Y.Z> [--dry-run] [--skip-tests] [--yes]
 
-Creates tag client-vX.Y.Z or seat-vX.Y.Z on origin/main and pushes it.
+Creates tag client-vX.Y.Z, seat-vX.Y.Z, or mcp-vX.Y.Z on origin/main and pushes it.
 package.json "version" must already equal X.Y.Z on HEAD.
 
-For seat: dependency @useapron/client must be a registry range (not file:../client),
+For seat and mcp: dependency @useapron/client must be a registry range (not file:../client),
 and that client version should already be on npm.
 
 Options:
@@ -23,6 +23,7 @@ Examples:
   scripts/release-npm.sh client 0.1.3 --dry-run
   scripts/release-npm.sh client 0.1.3
   scripts/release-npm.sh seat 0.1.3
+  scripts/release-npm.sh mcp 0.4.0
 EOF
 }
 
@@ -66,9 +67,9 @@ if [[ -z "$PKG_KIND" || -z "$VERSION" ]]; then
 fi
 
 case "$PKG_KIND" in
-  client|seat) ;;
+  client|seat|mcp) ;;
   *)
-    echo "package must be client or seat (got: $PKG_KIND)" >&2
+    echo "package must be client, seat, or mcp (got: $PKG_KIND)" >&2
     usage >&2
     exit 2
     ;;
@@ -109,16 +110,22 @@ fi
 
 NPM_NAME="$(node -p "require('$PKG_DIR/package.json').name")"
 
-if [[ "$PKG_KIND" == "seat" ]]; then
+case "$PKG_KIND" in
+  client) ACTION_NAME="Client" ;;
+  seat) ACTION_NAME="Seat" ;;
+  mcp) ACTION_NAME="MCP" ;;
+esac
+
+if [[ "$PKG_KIND" == "seat" || "$PKG_KIND" == "mcp" ]]; then
   CLIENT_DEP="$(node -p "require('$PKG_DIR/package.json').dependencies['@useapron/client'] || ''")"
   case "$CLIENT_DEP" in
     file:*)
-      echo "packages/seat still depends on $CLIENT_DEP" >&2
+      echo "packages/$PKG_KIND still depends on $CLIENT_DEP" >&2
       echo "Switch to ^X.Y.Z from npm, refresh the lock, merge, then re-run." >&2
       exit 1
       ;;
     "")
-      echo "packages/seat missing @useapron/client dependency" >&2
+      echo "packages/$PKG_KIND missing @useapron/client dependency" >&2
       exit 1
       ;;
   esac
@@ -171,9 +178,9 @@ fi
 echo
 echo "Ready to release $NPM_NAME@$VERSION (tag $TAG) from origin/main"
 echo "  commit: $(git rev-parse --short HEAD) $(git log -1 --pretty=%s)"
-echo "  action: tag + push → Publish $PKG_KIND (npm + GitHub Release, not Latest)"
-if [[ "$PKG_KIND" == "seat" ]]; then
-  echo "  note:   ensure @useapron/client matching the seat range is already on npm"
+echo "  action: tag + push → Publish $ACTION_NAME (npm + GitHub Release, not Latest)"
+if [[ "$PKG_KIND" == "seat" || "$PKG_KIND" == "mcp" ]]; then
+  echo "  note:   ensure @useapron/client matching the $PKG_KIND range is already on npm"
 fi
 echo
 
@@ -199,6 +206,6 @@ git tag "$TAG"
 git push origin "$TAG"
 
 echo
-echo "Pushed $TAG. Watch Actions → Publish $PKG_KIND."
+echo "Pushed $TAG. Watch Actions → Publish $ACTION_NAME."
 echo "After green: npm view $NPM_NAME version"
 echo "Checklist: docs/release.md"
