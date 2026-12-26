@@ -136,6 +136,10 @@ export interface ComputerActionParams {
   utility?: ComputerUtilityPayload;
   /** observe — cap on UIAutomator elements (gateway default 200, max 500) */
   max_elements?: number;
+  /** screenshot — optional downscale (worker returns image dims + display dims) */
+  max_width?: number;
+  /** screenshot — optional scale factor (0 < scale <= 1) */
+  scale?: number;
   /** wait_workspace — max wait ms (default 120_000) */
   timeout_ms?: number;
   /** wait_workspace — poll interval ms (default 500) */

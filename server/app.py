@@ -4,12 +4,14 @@ import shutil
 import socket
 import struct
 import subprocess
+import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -141,6 +143,69 @@ def health():
     return body
 
 
+# Last screenshot geometry: (image_w, image_h, display_w, display_h).
+# When a screenshot is downscaled, incoming click coordinates are in the
+# returned image's pixel space and are mapped back to display pixels here.
+_SCREENSHOT_GEOMETRY_LOCK = threading.Lock()
+_LAST_SCREENSHOT_GEOMETRY: tuple[int, int, int, int] | None = None
+
+
+def _set_screenshot_geometry(image_w: int, image_h: int, display_w: int, display_h: int) -> None:
+    global _LAST_SCREENSHOT_GEOMETRY
+    with _SCREENSHOT_GEOMETRY_LOCK:
+        _LAST_SCREENSHOT_GEOMETRY = (image_w, image_h, display_w, display_h)
+
+
+def _clear_screenshot_geometry() -> None:
+    global _LAST_SCREENSHOT_GEOMETRY
+    with _SCREENSHOT_GEOMETRY_LOCK:
+        _LAST_SCREENSHOT_GEOMETRY = None
+
+
+def _map_screenshot_coords(x: int, y: int) -> tuple[int, int]:
+    with _SCREENSHOT_GEOMETRY_LOCK:
+        geometry = _LAST_SCREENSHOT_GEOMETRY
+    if geometry is None:
+        return x, y
+    image_w, image_h, display_w, display_h = geometry
+    if image_w <= 0 or image_h <= 0 or (image_w == display_w and image_h == display_h):
+        return x, y
+    return (
+        max(0, min(display_w - 1, round(x * display_w / image_w))),
+        max(0, min(display_h - 1, round(y * display_h / image_h))),
+    )
+
+
+def _resize_png(raw: bytes, target_w: int, target_h: int) -> bytes:
+    ffmpeg = record_mod.ffmpeg_bin()
+    if not ffmpeg:
+        raise HTTPException(status_code=500, detail="ffmpeg unavailable for screenshot downscale")
+    with tempfile.TemporaryDirectory(prefix="apron-shot-") as tmp:
+        src = Path(tmp) / "in.png"
+        dst = Path(tmp) / "out.png"
+        src.write_bytes(raw)
+        r = _run(
+            [
+                ffmpeg,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-vf",
+                f"scale={target_w}:{target_h}:flags=lanczos",
+                str(dst),
+            ],
+            timeout=15,
+        )
+        if r.returncode != 0 or not dst.exists():
+            raise HTTPException(
+                status_code=500,
+                detail=r.stderr.strip() or "ffmpeg screenshot downscale failed",
+            )
+        return dst.read_bytes()
+
+
 def _firefox_running() -> bool:
     r = _run(["pgrep", "-f", "firefox-esr"], timeout=5)
     return r.returncode == 0 and bool(r.stdout.strip())
@@ -183,6 +248,7 @@ def session_reset(_body: ResetBody = ResetBody()):
     """Recycle the browser session without restarting the whole container."""
     # Drop any in-flight screen capture + temp MP4s before the wipe.
     record_mod.wipe_recordings()
+    _clear_screenshot_geometry()
     _stop_firefox()
     profile = Path(FIREFOX_PROFILE)
     _clear_sessionstore(profile)
@@ -297,7 +363,10 @@ def _png_dimensions(raw: bytes) -> tuple[int, int] | None:
 
 
 @app.get("/screenshot")
-def screenshot():
+def screenshot(
+    max_width: int | None = Query(default=None, ge=1, le=8192),
+    scale: float | None = Query(default=None, gt=0, le=1),
+):
     r = _run(["scrot", "-o", SCREENSHOT_PATH], timeout=15)
     if r.returncode != 0:
         raise HTTPException(
@@ -306,13 +375,32 @@ def screenshot():
         )
     with open(SCREENSHOT_PATH, "rb") as f:
         raw = f.read()
-    body: dict[str, Any] = {"image": base64.b64encode(raw).decode()}
     dims = _png_dimensions(raw)
     if dims is not None:
-        # Coordinates sent to /action are in this same pixel space (1:1 with
-        # the X display; xdotool mousemove uses the same origin/dimensions).
-        body["width"], body["height"] = dims
-    return body
+        display_w, display_h = dims
+        target_w = display_w
+        if scale is not None:
+            target_w = int(round(display_w * scale))
+        if max_width is not None:
+            target_w = min(target_w, max_width)
+        target_w = max(1, min(display_w, target_w))
+        if target_w < display_w:
+            target_h = max(1, int(round(display_h * target_w / display_w)))
+            raw = _resize_png(raw, target_w, target_h)
+            dims = _png_dimensions(raw) or (target_w, target_h)
+        image_w, image_h = dims
+        # Coordinates sent to /action are in the returned image's pixel space;
+        # map them back to the X display (1:1 when not downscaled).
+        _set_screenshot_geometry(image_w, image_h, display_w, display_h)
+        body: dict[str, Any] = {
+            "image": base64.b64encode(raw).decode(),
+            "width": image_w,
+            "height": image_h,
+            "display_width": display_w,
+            "display_height": display_h,
+        }
+        return body
+    return {"image": base64.b64encode(raw).decode()}
 
 
 MAX_SETTLE_MS = 5000
@@ -337,7 +425,11 @@ def _clamp_settle(value: int | None) -> int:
 @app.post("/action")
 def action(a: Action):
     if a.type in ("click", "double_click", "right_click", "move"):
-        xdo("mousemove", a.x, a.y)
+        if a.x is not None and a.y is not None:
+            mx, my = _map_screenshot_coords(a.x, a.y)
+            xdo("mousemove", mx, my)
+        else:
+            xdo("mousemove", a.x, a.y)
     if a.type == "click":
         xdo("click", 1)
     elif a.type == "double_click":

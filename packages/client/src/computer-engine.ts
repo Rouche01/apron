@@ -315,7 +315,7 @@ export class ComputerEngine {
         case "acquire":
           return await this.acquire(action);
         case "screenshot":
-          return await this.screenshot();
+          return await this.screenshot(action);
         case "observe":
           return await this.observe(action);
         case "action":
@@ -460,11 +460,22 @@ export class ComputerEngine {
     };
   }
 
-  private async screenshot(): Promise<ComputerResult> {
+  private async screenshot(action: ComputerEngineAction): Promise<ComputerResult> {
     const sid = this.requireSession();
+    const query: Record<string, string> = {};
+    const maxWidth = action.params.max_width;
+    if (maxWidth != null && Number.isFinite(maxWidth)) {
+      query.max_width = String(Math.max(1, Math.min(8192, Math.trunc(maxWidth))));
+    }
+    const scale = action.params.scale;
+    if (scale != null && Number.isFinite(scale) && scale > 0 && scale <= 1) {
+      query.scale = String(scale);
+    }
     const res = await this.request(
       "GET",
-      `/v1/sessions/${sid}/screenshot`
+      `/v1/sessions/${sid}/screenshot`,
+      undefined,
+      { query: Object.keys(query).length > 0 ? query : undefined }
     );
     if (!res.ok) {
       return await this.errorResult(res, "screenshot");

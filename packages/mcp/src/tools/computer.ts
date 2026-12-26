@@ -83,8 +83,11 @@ export function registerComputerTools(
     {
       title: "Screenshot the active seat",
       description:
-        "Capture the active lease's screen as a PNG image content block plus a short text block with session info (session_id, kind, seat_id, expires_at, workspace_id/workspace_status, screenshot_width/screenshot_height). Click/type coordinates use the screenshot's pixel space 1:1 (pixels from the top-left). Request screenshots sparingly — they are token-heavy.",
-      inputSchema: {},
+        "Capture the active lease's screen as a PNG image content block plus a short text block with session info (session_id, kind, seat_id, expires_at, workspace_id/workspace_status, screenshot_width/screenshot_height, display_width/display_height). Optional max_width or scale downscales the image; click/type coordinates are always in the returned screenshot's pixel space (the worker maps them back to display pixels). Request screenshots sparingly — they are token-heavy.",
+      inputSchema: {
+        max_width: z.number().int().min(1).max(8192).optional().describe("Downscale the screenshot to at most this width in pixels (opt-in)."),
+        scale: z.number().min(0.05).max(1).optional().describe("Downscale factor 0.05..1 (e.g. 0.5 = half size)."),
+      },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -92,11 +95,11 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async (): Promise<ComputerToolResult> => {
+    async ({ max_width, scale }): Promise<ComputerToolResult> => {
       if (!session.hasActiveLease()) {
         return noActiveLeaseError("computer_screenshot");
       }
-      const result = await session.screenshot();
+      const result = await session.screenshot({ maxWidth: max_width, scale });
       if (!result.success) {
         return mapClientError(result, { tool: "computer_screenshot" });
       }
@@ -121,6 +124,13 @@ export function registerComputerTools(
         workspace_status: status.workspace_status,
         ...(width !== null && height !== null
           ? { screenshot_width: width, screenshot_height: height }
+          : {}),
+        ...(typeof result.data?.display_width === "number" &&
+        typeof result.data?.display_height === "number"
+          ? {
+              display_width: result.data.display_width,
+              display_height: result.data.display_height,
+            }
           : {}),
       };
       return {
