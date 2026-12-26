@@ -12,6 +12,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { mapClientError, toolError } from "../errors.js";
+import { createWorkspaceWaitProgress } from "../progress.js";
 import {
   DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS,
   MAX_WORKSPACE_WAIT_TIMEOUT_MS,
@@ -235,11 +236,15 @@ export function registerWorkspaceTools(
         openWorldHint: true,
       },
     },
-    async ({ timeout_ms }): Promise<WorkspaceToolResult> => {
+    async ({ timeout_ms }, extra): Promise<WorkspaceToolResult> => {
       if (!session.hasActiveLease()) {
         return noActiveLeaseError("apron_wait_workspace");
       }
-      const result = await session.waitWorkspace({ timeoutMs: timeout_ms });
+      const onProgress = createWorkspaceWaitProgress(extra);
+      const result = await session.waitWorkspace({
+        timeoutMs: timeout_ms,
+        ...(onProgress ? { onProgress } : {}),
+      });
       if (!result.success) {
         return mapClientError(result, { tool: "apron_wait_workspace" });
       }

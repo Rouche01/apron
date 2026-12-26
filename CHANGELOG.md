@@ -5,6 +5,7 @@
 - **Session video recording** (`record_video: true` on `POST /v1/sessions`; desktop): worker-side `ffmpeg -f x11grab` capture (10 fps default, `RECORD_VIDEO_MAX_SEC` 600, `RECORD_VIDEO_MAX_BYTES` 256 MiB) stored per leased interval under the existing recording id (shared with the journal when both are on). Manifest gains a `video` block; `GET /v1/recordings/{id}/video` serves the MP4 (tenant-scoped, TTL/quota covered). Failures are non-fatal.
 - Worker: `ffmpeg` in the desktop image; internal `/session/record/start|stop`, `GET /session/record/{id}`, `/session/record/discard`; temp files wiped on `/session/reset`.
 - `@useapron/client` **0.1.6**: additive `record_video?: boolean` lease param; `@useapron/mcp` `apron_lease` gains `record_video` and `apron_status` reports it.
+- `@useapron/mcp` **0.1.0**: first published stdio MCP server over `@useapron/client` `^0.1.6` — sticky lease with auto-heartbeat + bounded park-on-exit, lifecycle (`apron_lease`/`heartbeat`/`park`/`acquire`/`recycle`/`reset`/`status`), desktop + phone observe/act (`computer_*`), durable workspace tools + bounded `apron_wait_workspace`, MCP progress notifications for workspace waits, stderr-only logging with read-only/destructive tool annotations.
 - Demo (`demos/pi-mcp`): records both agents' seats and downloads `.out/agentA.mp4` / `agentB.mp4`.
 
 ## [v0.5.0] — Workspace follow-ons (mirror, async attach, desk size)

@@ -131,17 +131,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          # MCP locks @useapron/client as file:../client until 0.1.6 is on npm;
-          # build that sibling so types resolve under dist/.
-          cache-dependency-path: |
-            packages/mcp/package-lock.json
-            packages/client/package-lock.json
-
-      - name: Build local @useapron/client
-        working-directory: packages/client
-        run: |
-          npm ci
-          npm run build
+          cache-dependency-path: packages/mcp/package-lock.json
 
       - name: Install
         run: npm ci
