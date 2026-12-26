@@ -1,0 +1,177 @@
+{
+  "gateway": "http://localhost:9000",
+  "timestamp": "2026-12-26T15:02:39Z",
+  "plumbing": {
+    "iterations": 1,
+    "latency_ms": {
+      "lease": {
+        "n": 1,
+        "min_ms": 6.48,
+        "p50_ms": 6.48,
+        "p95_ms": 6.48,
+        "max_ms": 6.48
+      },
+      "first_screenshot": {
+        "n": 1,
+        "min_ms": 59.88,
+        "p50_ms": 59.88,
+        "p95_ms": 59.88,
+        "max_ms": 59.88
+      },
+      "screenshot": {
+        "n": 1,
+        "min_ms": 33.56,
+        "p50_ms": 33.56,
+        "p95_ms": 33.56,
+        "max_ms": 33.56
+      },
+      "click": {
+        "n": 1,
+        "min_ms": 115.03,
+        "p50_ms": 115.03,
+        "p95_ms": 115.03,
+        "max_ms": 115.03
+      },
+      "type": {
+        "n": 1,
+        "min_ms": 77.89,
+        "p50_ms": 77.89,
+        "p95_ms": 77.89,
+        "max_ms": 77.89
+      },
+      "key": {
+        "n": 1,
+        "min_ms": 28.54,
+        "p50_ms": 28.54,
+        "p95_ms": 28.54,
+        "max_ms": 28.54
+      },
+      "scroll": {
+        "n": 1,
+        "min_ms": 321.38,
+        "p50_ms": 321.38,
+        "p95_ms": 321.38,
+        "max_ms": 321.38
+      },
+      "workspace_export": {
+        "n": 1,
+        "min_ms": 24.22,
+        "p50_ms": 24.22,
+        "p95_ms": 24.22,
+        "max_ms": 24.22
+      },
+      "workspace_import": {
+        "n": 1,
+        "min_ms": 16.63,
+        "p50_ms": 16.63,
+        "p95_ms": 16.63,
+        "max_ms": 16.63
+      }
+    },
+    "screenshot": {
+      "dimensions": [
+        [
+          1280,
+          720
+        ]
+      ],
+      "bytes": {
+        "n": 2,
+        "min_bytes": 36368.0,
+        "p50_bytes": 36368.0,
+        "p95_bytes": 36368.0,
+        "max_bytes": 36368.0
+      }
+    },
+    "workspace_id": "f03948a9611544e9ba8f848e4fb91371"
+  },
+  "screenshot_sweep": [
+    {
+      "scale": 1.0,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "display_dimensions": [
+        1280,
+        720
+      ],
+      "latency_ms": {
+        "n": 3,
+        "min_ms": 31.71,
+        "p50_ms": 44.62,
+        "p95_ms": 61.31,
+        "max_ms": 61.31
+      },
+      "bytes_p50": 46396.0,
+      "click_image_coords": [
+        900,
+        450
+      ],
+      "click_landed": true,
+      "verification_pixel": [
+        0,
+        255,
+        0
+      ]
+    },
+    {
+      "scale": 0.75,
+      "dimensions": [
+        960,
+        540
+      ],
+      "display_dimensions": [
+        1280,
+        720
+      ],
+      "latency_ms": {
+        "n": 3,
+        "min_ms": 128.04,
+        "p50_ms": 135.52,
+        "p95_ms": 165.25,
+        "max_ms": 165.25
+      },
+      "bytes_p50": 39616.0,
+      "click_image_coords": [
+        675,
+        338
+      ],
+      "click_landed": true,
+      "verification_pixel": [
+        0,
+        255,
+        0
+      ]
+    },
+    {
+      "scale": 0.5,
+      "dimensions": [
+        640,
+        360
+      ],
+      "display_dimensions": [
+        1280,
+        720
+      ],
+      "latency_ms": {
+        "n": 3,
+        "min_ms": 121.94,
+        "p50_ms": 125.85,
+        "p95_ms": 134.03,
+        "max_ms": 134.03
+      },
+      "bytes_p50": 22336.0,
+      "click_image_coords": [
+        450,
+        225
+      ],
+      "click_landed": true,
+      "verification_pixel": [
+        0,
+        255,
+        0
+      ]
+    }
+  ]
+}

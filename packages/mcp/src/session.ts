@@ -668,14 +668,26 @@ export class StickySession {
   }
 
   /** Screenshot the active seat (`GET …/screenshot`); data carries base64 `image`. */
-  async screenshot(): Promise<ComputerResult> {
+  async screenshot(options: { maxWidth?: number; scale?: number } = {}): Promise<ComputerResult> {
     if (!this.active) {
       return {
         success: false,
         error: "no active lease; call apron_lease first",
       };
     }
-    return this.execute({ type: "screenshot", params: {} });
+    const params: Record<string, unknown> = {};
+    if (options.maxWidth != null && Number.isFinite(options.maxWidth)) {
+      params.max_width = Math.max(1, Math.min(8192, Math.trunc(options.maxWidth)));
+    }
+    if (
+      options.scale != null &&
+      Number.isFinite(options.scale) &&
+      options.scale > 0 &&
+      options.scale <= 1
+    ) {
+      params.scale = options.scale;
+    }
+    return this.execute({ type: "screenshot", params: params as never });
   }
 
   /**

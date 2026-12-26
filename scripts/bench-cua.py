@@ -23,6 +23,7 @@ import json
 import os
 import statistics
 import struct
+import zlib
 import sys
 import time
 import urllib.error
@@ -102,6 +103,61 @@ def png_size(b64: str) -> tuple[int, int, int]:
         return 0, 0, len(raw)
     width, height = struct.unpack(">II", raw[16:24])
     return width, height, len(raw)
+
+
+def png_pixel(b64: str, x: int, y: int) -> tuple[int, int, int]:
+    """Decode one RGB pixel from an 8-bit PNG (color type 2 or 6)."""
+    raw = base64.b64decode(b64)
+    pos = 8
+    width = height = color_type = bit_depth = 0
+    idat = bytearray()
+    while pos < len(raw):
+        length = struct.unpack(">I", raw[pos : pos + 4])[0]
+        ctype = raw[pos + 4 : pos + 8]
+        data = raw[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", data[:10])
+        elif ctype == b"IDAT":
+            idat.extend(data)
+        elif ctype == b"IEND":
+            break
+    if bit_depth != 8 or color_type not in (2, 6):
+        raise ValueError(f"unsupported PNG color type {color_type} bit depth {bit_depth}")
+    bpp = 3 if color_type == 2 else 4
+    stride = width * bpp
+    data = zlib.decompress(bytes(idat))
+    prev = bytearray(stride)
+    out = bytearray()
+    i = 0
+    for _ in range(height):
+        ftype = data[i]
+        i += 1
+        line = bytearray(data[i : i + stride])
+        i += stride
+        if ftype == 1:
+            for j in range(bpp, stride):
+                line[j] = (line[j] + line[j - bpp]) & 255
+        elif ftype == 2:
+            for j in range(stride):
+                line[j] = (line[j] + prev[j]) & 255
+        elif ftype == 3:
+            for j in range(stride):
+                a = line[j - bpp] if j >= bpp else 0
+                line[j] = (line[j] + ((a + prev[j]) >> 1)) & 255
+        elif ftype == 4:
+            for j in range(stride):
+                a = line[j - bpp] if j >= bpp else 0
+                b = prev[j]
+                c = prev[j - bpp] if j >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[j] = (line[j] + pr) & 255
+        out.extend(line)
+        prev = line
+    idx = y * stride + x * bpp
+    return out[idx], out[idx + 1], out[idx + 2]
 
 
 def stats(values: list[float], unit: str = "ms") -> dict:
@@ -190,6 +246,76 @@ def run_plumbing(gw: Gateway, iterations: int) -> dict:
     }
 
 
+def _fixture_url() -> str:
+    from urllib.parse import quote
+
+    html = (
+        '<body style="margin:0;height:100vh;background:#ffffff">'
+        '<div onclick="this.style.background=\'#00ff00\'" '
+        'style="position:fixed;left:50%;top:0;width:50%;height:100%;background:#0000ff"></div>'
+        "</body>"
+    )
+    return "data:text/html," + quote(html)
+
+
+def _open_fixture(gw: Gateway, session_id: str, url: str, settle_ms: int) -> None:
+    gw.request("POST", f"/v1/sessions/{session_id}/action",
+               {"type": "open_url", "text": url, "settle_ms": min(settle_ms, 1200)})
+
+
+def run_screenshot_sweep(gw: Gateway, settle_ms: int, scales: list[float], repeats: int = 3) -> list[dict]:
+    workspace_id = gw.create_workspace("bench-sweep")
+    lease, _ = gw.lease("bench-sweep-job", workspace_id, True)
+    session_id = lease["session_id"]
+    results: list[dict] = []
+    try:
+        gw.wait_workspace_ready(session_id)
+        fixture_url = _fixture_url()
+        _open_fixture(gw, session_id, fixture_url, settle_ms)
+        for scale in scales:
+            latencies: list[float] = []
+            sizes: list[int] = []
+            dims: tuple[int, int] | None = None
+            display_dims: tuple[int, int] | None = None
+            shot = None
+            for _ in range(max(1, repeats)):
+                path = f"/v1/sessions/{session_id}/screenshot" + (f"?scale={scale}" if scale < 1 else "")
+                shot, ms = gw.request("GET", path)
+                latencies.append(ms)
+                w, h, size = png_size(shot.get("image", ""))
+                dims = (w, h)
+                display_dims = (int(shot.get("display_width", w)), int(shot.get("display_height", h)))
+                sizes.append(size)
+            # Coordinate accuracy: target display point (900, 450) is in the right half.
+            assert dims and display_dims
+            img_x = round(900 * dims[0] / display_dims[0])
+            img_y = round(450 * dims[1] / display_dims[1])
+            # Reset page (reload fixture) before clicking.
+            _open_fixture(gw, session_id, fixture_url, 800)
+            gw.request("POST", f"/v1/sessions/{session_id}/action",
+                       {"type": "click", "x": img_x, "y": img_y, "settle_ms": 250})
+            verify_path = f"/v1/sessions/{session_id}/screenshot" + (f"?scale={scale}" if scale < 1 else "")
+            verify, _ = gw.request("GET", verify_path)
+            vr, vg, vb = png_pixel(verify["image"], img_x, img_y)
+            accuracy = vg > 150 and vr < 100 and vb < 100
+            results.append({
+                "scale": scale,
+                "dimensions": list(dims),
+                "display_dimensions": list(display_dims),
+                "latency_ms": stats(latencies),
+                "bytes_p50": stats([float(b) for b in sizes], unit="bytes").get("p50_bytes"),
+                "click_image_coords": [img_x, img_y],
+                "click_landed": accuracy,
+                "verification_pixel": [vr, vg, vb],
+            })
+    finally:
+        try:
+            gw.recycle(session_id)
+        finally:
+            gw.delete_workspace(workspace_id)
+    return results
+
+
 def run_e2e(gw: Gateway, settle_ms: int, url: str, *, use_open_url: bool = False) -> dict:
     """Scripted HN-style task: open URL, screenshot, scroll, write file, recycle."""
     start = time.perf_counter()
@@ -244,6 +370,8 @@ def main() -> int:
     parser.add_argument("--skip-e2e", action="store_true")
     parser.add_argument("--settle-ms", type=int, default=2000)
     parser.add_argument("--url", default="https://news.ycombinator.com")
+    parser.add_argument("--screenshot-scales", default="", help="Comma list e.g. 1,0.75,0.5 (enables sweep)")
+    parser.add_argument("--screenshot-repeats", type=int, default=3)
     parser.add_argument("--json", dest="json_path", default="")
     args = parser.parse_args()
 
@@ -259,6 +387,16 @@ def main() -> int:
             print(f"  {name:20s} n={s['n']:<3d} p50={s['p50_ms']:<8} p95={s['p95_ms']:<8} min={s['min_ms']:<8} max={s['max_ms']}")
     scr = result["plumbing"]["screenshot"]
     print(f"  screenshot dims={scr['dimensions']} bytes p50={scr['bytes'].get('p50_bytes')}")
+
+    if args.screenshot_scales.strip():
+        scales = [float(x) for x in args.screenshot_scales.split(",") if x.strip()]
+        result["screenshot_sweep"] = run_screenshot_sweep(gw, args.settle_ms, scales, args.screenshot_repeats)
+        print("\n== screenshot downscale sweep ==")
+        for row in result["screenshot_sweep"]:
+            print(
+                f"  scale={row['scale']:<4} dims={row['dimensions']} bytes={row['bytes_p50']} "
+                f"p50_ms={row['latency_ms'].get('p50_ms')} accuracy={row['click_landed']} pixel={row['verification_pixel']}"
+            )
 
     if not args.skip_e2e:
         result["e2e"] = run_e2e(gw, args.settle_ms, args.url)

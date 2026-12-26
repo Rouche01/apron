@@ -1528,9 +1528,20 @@ def recycle_session(session_id: str, ctx: TenantDep):
 
 
 @app.get("/v1/sessions/{session_id}/screenshot", tags=["observe"])
-def screenshot(session_id: str, ctx: TenantDep):
+def screenshot(
+    session_id: str,
+    ctx: TenantDep,
+    max_width: int | None = Query(default=None, ge=1, le=8192),
+    scale: float | None = Query(default=None, gt=0, le=1),
+):
     _require_session_access(ctx, session_id)
-    status, data = pool.proxy_get(session_id, "/screenshot")
+    query = []
+    if max_width is not None:
+        query.append(f"max_width={max_width}")
+    if scale is not None:
+        query.append(f"scale={scale}")
+    worker_path = "/screenshot" + ("?" + "&".join(query) if query else "")
+    status, data = pool.proxy_get(session_id, worker_path)
     if status >= 400:
         raise HTTPException(status_code=status, detail=data)
     if pool.is_recording(session_id):
