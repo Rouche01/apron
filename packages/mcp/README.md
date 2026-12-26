@@ -5,7 +5,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 | | |
 |--|--|
 | **Status** | v0.1 — stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
-| **Depends on** | [`@useapron/client`](../client) `^0.1.6` + `@modelcontextprotocol/sdk` `^1` |
+| **Depends on** | [`@useapron/client`](../client) `^0.1.8` + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
 | **Contract** | [`docs/v1.md`](../../docs/v1.md) (gateway `/v1` stays the source of truth) · host setup: [`BINDING.md`](../../BINDING.md) §8 |
@@ -109,4 +109,4 @@ cd packages/mcp && npm install
 npm test && npm run typecheck && npm run build
 ```
 
-The package depends on the published `@useapron/client` `^0.1.6`; release steps: [`docs/release.md`](../../docs/release.md).
+The package depends on the published `@useapron/client` `^0.1.8`; release steps: [`docs/release.md`](../../docs/release.md).

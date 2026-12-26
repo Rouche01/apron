@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@useapron/client": "^0.1.6",
+    "@useapron/client": "^0.1.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
