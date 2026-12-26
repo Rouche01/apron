@@ -138,7 +138,7 @@ sleep "${BOOT_GRACE_SEC:-3}"
 
 dbus-launch startxfce4 &
 sleep 2
-/opt/start-firefox.sh &
+# Firefox is lazy-started per lease via POST /session/begin (restored profile or fresh).
 
 supervise_x11vnc &
 

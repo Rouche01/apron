@@ -56,6 +56,7 @@ def test_screenshot_scale_returns_downscaled_dims(monkeypatch, tmp_path):
         return FakeRun()
 
     monkeypatch.setattr(worker_app, "_run", fake_run)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
     monkeypatch.setattr(worker_app, "SCREENSHOT_PATH", str(target))
     monkeypatch.setattr(
         worker_app, "_resize_png", lambda _raw, w, h: _png_bytes(w, h)
@@ -85,6 +86,7 @@ def test_screenshot_returns_width_and_height(monkeypatch, tmp_path):
         return FakeRun()
 
     monkeypatch.setattr(worker_app, "_run", fake_run)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
     monkeypatch.setattr(worker_app, "SCREENSHOT_PATH", str(target))
 
     client = TestClient(worker_app.app)

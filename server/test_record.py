@@ -121,6 +121,11 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     import app as worker_app
 
+    # Lazy Firefox start: recording/reset must not launch or touch a real Firefox.
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
+    monkeypatch.setattr(worker_app, "FIREFOX_PROFILE", str(tmp_path / "profile"))
+    (tmp_path / "profile").mkdir()
+
     client = TestClient(worker_app.app)
     yield client, rec_dir, real_mp4
     try:
@@ -311,12 +316,14 @@ def test_reset_wipes_recording(worker, monkeypatch: pytest.MonkeyPatch):
     client, rec_dir, _real = worker
     import app as worker_app
 
-    # Avoid touching the desktop Firefox / 1.5s settle on the dev host.
-    monkeypatch.setattr(
-        worker_app, "START_FIREFOX", shutil.which("true") or "/usr/bin/true"
-    )
+    # Reset stops Firefox and leaves it stopped (no eager relaunch).
     monkeypatch.setattr(worker_app, "_stop_firefox", lambda: None)
-    monkeypatch.setattr(worker_app.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(worker_app, "_firefox_running", lambda: True)
+
+    def _no_launch(**_kwargs):
+        raise AssertionError("reset must not relaunch Firefox")
+
+    monkeypatch.setattr(worker_app, "_launch_firefox", _no_launch)
 
     start = client.post("/session/record/start", json={"max_sec": 30})
     assert start.status_code == 200

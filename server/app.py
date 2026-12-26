@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 import record as record_mod
+import seat_state as seat_state_mod
 import utility as utility_mod
 
 
@@ -43,6 +44,17 @@ FIREFOX_PROFILE = os.environ.get(
     "/home/agent/.mozilla/firefox/relay-agent",
 )
 PROFILE_NAME = "relay-agent"
+# Bounded waits (tests monkeypatch these directly).
+FIREFOX_START_WAIT_SEC = float(os.environ.get("SEAT_FIREFOX_START_WAIT_SEC", "20"))
+FIREFOX_EXPORT_STOP_SEC = float(os.environ.get("SEAT_FIREFOX_EXPORT_STOP_SEC", "15"))
+BEGIN_PENDING_WAIT_SEC = float(os.environ.get("SEAT_BEGIN_WAIT_SEC", "15"))
+
+# Lazy-start coordination: while a begin / state import is pending, requests wait
+# briefly instead of starting a blank Firefox over a pending restore.
+_SEAT_OP_LOCK = threading.Lock()
+_SEAT_STATE_COND = threading.Condition()
+_SEAT_PENDING = False
+_SEAT_RESTORE_PENDING = False
 
 
 # Common model-guessed key names → xdotool keysyms (chords split on '+').
@@ -223,6 +235,113 @@ def _stop_firefox() -> None:
         time.sleep(0.3)
 
 
+def _stop_firefox_graceful(timeout: float | None = None) -> None:
+    """Long SIGTERM wait so Firefox flushes sessionstore.jsonlz4 before export."""
+    wait = FIREFOX_EXPORT_STOP_SEC if timeout is None else timeout
+    if not _firefox_running():
+        return
+    _run(["pkill", "-TERM", "-f", "firefox-esr"], timeout=10)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if not _firefox_running():
+            return
+        time.sleep(0.2)
+    if _firefox_running():
+        _run(["pkill", "-KILL", "-f", "firefox-esr"], timeout=10)
+        time.sleep(0.3)
+
+
+def _set_seat_pending(pending: bool) -> None:
+    global _SEAT_PENDING
+    with _SEAT_STATE_COND:
+        _SEAT_PENDING = pending
+        _SEAT_STATE_COND.notify_all()
+
+
+def _wait_for_pending_begin(timeout: float | None = None) -> None:
+    """Wait briefly while a begin/state-import is pending (never race a restore)."""
+    wait = BEGIN_PENDING_WAIT_SEC if timeout is None else timeout
+    deadline = time.monotonic() + wait
+    with _SEAT_STATE_COND:
+        while _SEAT_PENDING:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            _SEAT_STATE_COND.wait(remaining)
+
+
+def _launch_firefox(*, keep_session: bool) -> subprocess.Popen:
+    env = {**os.environ, "DISPLAY": DISPLAY}
+    if keep_session:
+        env["FIREFOX_KEEP_SESSION"] = "1"
+    else:
+        env.pop("FIREFOX_KEEP_SESSION", None)
+    return subprocess.Popen(
+        [START_FIREFOX],
+        env=env,
+        start_new_session=True,
+    )
+
+
+def _wait_firefox_up() -> bool:
+    deadline = time.monotonic() + FIREFOX_START_WAIT_SEC
+    while time.monotonic() < deadline:
+        if _firefox_running():
+            return True
+        time.sleep(0.2)
+    return _firefox_running()
+
+
+def _start_firefox_for_begin() -> bool:
+    """Launch Firefox fresh or restored (caller holds _SEAT_OP_LOCK).
+
+    Returns True when launched, False when already running (idempotent begin).
+    """
+    global _SEAT_RESTORE_PENDING
+    with _SEAT_STATE_COND:
+        restore = _SEAT_RESTORE_PENDING
+    if _firefox_running():
+        if not restore:
+            _set_seat_pending(False)
+            return False
+        _stop_firefox()
+    profile = Path(FIREFOX_PROFILE)
+    if restore:
+        seat_state_mod.write_user_js(profile, restore=True)
+    else:
+        _clear_sessionstore(profile)
+    try:
+        _launch_firefox(keep_session=restore)
+    except FileNotFoundError as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"{START_FIREFOX} not found",
+        ) from e
+    with _SEAT_STATE_COND:
+        _SEAT_RESTORE_PENDING = False
+    up = _wait_firefox_up()
+    _set_seat_pending(False)
+    if not up:
+        raise HTTPException(
+            status_code=503,
+            detail=f"firefox did not start within {FIREFOX_START_WAIT_SEC:g}s",
+        )
+    return True
+
+
+def ensure_firefox() -> None:
+    """Safety net: early screenshot/action starts Firefox if nothing is pending."""
+    if _firefox_running():
+        return
+    with _SEAT_OP_LOCK:
+        if _firefox_running():
+            return
+        _set_seat_pending(True)
+        try:
+            _start_firefox_for_begin()
+        finally:
+            _set_seat_pending(False)
+
 def _clear_sessionstore(profile: Path) -> None:
     """Idempotent wipe of crash/session restore artifacts."""
     if not profile.is_dir():
@@ -245,24 +364,24 @@ class ResetBody(BaseModel):
 
 @app.post("/session/reset")
 def session_reset(_body: ResetBody = ResetBody()):
-    """Recycle the browser session without restarting the whole container."""
+    """Recycle the browser session without restarting the whole container.
+
+    Leaves Firefox stopped: the next fresh claim's /session/begin starts it
+    (fresh or restored from imported state).
+    """
+    global _SEAT_RESTORE_PENDING
     # Drop any in-flight screen capture + temp MP4s before the wipe.
     record_mod.wipe_recordings()
     _clear_screenshot_geometry()
-    _stop_firefox()
-    profile = Path(FIREFOX_PROFILE)
-    _clear_sessionstore(profile)
-    try:
-        subprocess.Popen(
-            [START_FIREFOX],
-            env={**os.environ, "DISPLAY": DISPLAY},
-            start_new_session=True,
-        )
-    except FileNotFoundError as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"{START_FIREFOX} not found",
-        ) from e
+    with _SEAT_OP_LOCK:
+        _stop_firefox()
+        profile = Path(FIREFOX_PROFILE)
+        _clear_sessionstore(profile)
+        # Drop any restore user.js so the next begin uses bundled prefs.
+        seat_state_mod.write_user_js(profile, restore=False)
+        with _SEAT_STATE_COND:
+            _SEAT_RESTORE_PENDING = False
+        _set_seat_pending(False)
     # Drop seat work dir (utility I/O) on hard wipe.
     if _body.hard:
         try:
@@ -279,10 +398,98 @@ def session_reset(_body: ResetBody = ResetBody()):
             ) from e
         except OSError:
             pass
-    # Brief settle so the first screenshot/action is not mid-startup.
-    time.sleep(1.5)
     return {"ok": True, "reset": "firefox", "profile": PROFILE_NAME, "hard": True}
 
+
+@app.post("/session/begin")
+def session_begin():
+    """Idempotently start Firefox for a fresh lease (fresh or restored profile)."""
+    with _SEAT_OP_LOCK:
+        with _SEAT_STATE_COND:
+            restore = _SEAT_RESTORE_PENDING
+        _set_seat_pending(True)
+        try:
+            started = _start_firefox_for_begin()
+        except Exception:
+            _set_seat_pending(False)
+            raise
+        return {
+            "ok": True,
+            "started": started,
+            "restored": restore if started else False,
+            "profile": PROFILE_NAME,
+        }
+
+
+class StateImportBody(BaseModel):
+    """Gateway → worker: base64 tar of a Firefox profile snapshot."""
+
+    tar_b64: str
+
+
+@app.post("/session/state/export")
+def session_state_export():
+    """Gracefully stop Firefox, tar the profile (caches excluded), stay stopped."""
+    global _SEAT_RESTORE_PENDING
+    with _SEAT_OP_LOCK:
+        _set_seat_pending(True)
+        try:
+            _stop_firefox_graceful()
+            try:
+                bundle = seat_state_mod.export_profile(Path(FIREFOX_PROFILE))
+            except seat_state_mod.SeatStateTooLarge as e:
+                raise HTTPException(
+                    status_code=413,
+                    detail={
+                        "error": "seat_state_too_large",
+                        "message": str(e),
+                        "size": e.size,
+                        "max_bytes": e.limit,
+                    },
+                ) from e
+            with _SEAT_STATE_COND:
+                _SEAT_RESTORE_PENDING = False
+            return {"ok": True, **bundle}
+        finally:
+            _set_seat_pending(False)
+
+
+@app.post("/session/state/import")
+def session_state_import(body: StateImportBody):
+    """Atomically replace the profile from a snapshot; next begin restores it."""
+    global _SEAT_RESTORE_PENDING
+    with _SEAT_OP_LOCK:
+        if _firefox_running():
+            _stop_firefox()
+        _set_seat_pending(True)
+        try:
+            result = seat_state_mod.import_profile(
+                Path(FIREFOX_PROFILE), body.tar_b64
+            )
+        except seat_state_mod.SeatStateTooLarge as e:
+            _set_seat_pending(False)
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "error": "seat_state_too_large",
+                    "message": str(e),
+                    "size": e.size,
+                    "max_bytes": e.limit,
+                },
+            ) from e
+        except seat_state_mod.SeatStateInvalid as e:
+            _set_seat_pending(False)
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "seat_state_invalid", "message": str(e)},
+            ) from e
+        except Exception:
+            _set_seat_pending(False)
+            raise
+        with _SEAT_STATE_COND:
+            _SEAT_RESTORE_PENDING = True
+            # Keep _SEAT_PENDING high until /session/begin consumes the restore.
+        return {"ok": True, "profile": PROFILE_NAME, **result}
 
 
 class RecordStartBody(BaseModel):
@@ -296,6 +503,8 @@ class RecordStartBody(BaseModel):
 @app.post("/session/record/start")
 def session_record_start(body: RecordStartBody = RecordStartBody()):
     """Start ffmpeg x11grab on the seat display (internal; gateway only)."""
+    _wait_for_pending_begin()
+    ensure_firefox()
     try:
         return record_mod.start_recording(
             fps=body.fps, max_sec=body.max_sec, max_bytes=body.max_bytes
@@ -367,6 +576,8 @@ def screenshot(
     max_width: int | None = Query(default=None, ge=1, le=8192),
     scale: float | None = Query(default=None, gt=0, le=1),
 ):
+    _wait_for_pending_begin()
+    ensure_firefox()
     r = _run(["scrot", "-o", SCREENSHOT_PATH], timeout=15)
     if r.returncode != 0:
         raise HTTPException(
@@ -424,6 +635,8 @@ def _clamp_settle(value: int | None) -> int:
 
 @app.post("/action")
 def action(a: Action):
+    _wait_for_pending_begin()
+    ensure_firefox()
     if a.type in ("click", "double_click", "right_click", "move"):
         if a.x is not None and a.y is not None:
             mx, my = _map_screenshot_coords(a.x, a.y)
