@@ -28,6 +28,19 @@ export const COMPUTER_TOOL_NAMES = [
 ] as const;
 
 type ComputerToolResult = CallToolResult;
+type ActionPayload = ComputerActionPayload & { settle_ms?: number };
+
+function settleSchema() {
+  return z
+    .number()
+    .int()
+    .min(0)
+    .max(5000)
+    .optional()
+    .describe(
+      "Optional wait after the action in ms (max 5000) so the GUI settles before the next screenshot."
+    );
+}
 
 function jsonResult(payload: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(payload) }] };
@@ -52,7 +65,7 @@ function coordinateSchema(axis: "x" | "y") {
 async function runAction(
   tool: string,
   session: StickySession,
-  payload: ComputerActionPayload
+  payload: ActionPayload
 ): Promise<ComputerToolResult> {
   if (!session.hasActiveLease()) return noActiveLeaseError(tool);
   const result = await session.action(payload);
@@ -127,6 +140,7 @@ export function registerComputerTools(
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -135,8 +149,8 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ x, y }): Promise<ComputerToolResult> =>
-      runAction("computer_click", session, { type: "click", x, y })
+    async ({ x, y, settle_ms }): Promise<ComputerToolResult> =>
+      runAction("computer_click", session, { type: "click", x, y, settle_ms })
   );
 
   server.registerTool(
@@ -147,6 +161,7 @@ export function registerComputerTools(
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -155,11 +170,12 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ x, y }): Promise<ComputerToolResult> =>
+    async ({ x, y, settle_ms }): Promise<ComputerToolResult> =>
       runAction("computer_double_click", session, {
         type: "double_click",
         x,
         y,
+        settle_ms,
       })
   );
 
@@ -171,6 +187,7 @@ export function registerComputerTools(
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -179,11 +196,12 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ x, y }): Promise<ComputerToolResult> =>
+    async ({ x, y, settle_ms }): Promise<ComputerToolResult> =>
       runAction("computer_right_click", session, {
         type: "right_click",
         x,
         y,
+        settle_ms,
       })
   );
 
@@ -195,6 +213,7 @@ export function registerComputerTools(
       inputSchema: {
         x: coordinateSchema("x"),
         y: coordinateSchema("y"),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -203,8 +222,8 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ x, y }): Promise<ComputerToolResult> =>
-      runAction("computer_move", session, { type: "move", x, y })
+    async ({ x, y, settle_ms }): Promise<ComputerToolResult> =>
+      runAction("computer_move", session, { type: "move", x, y, settle_ms })
   );
 
   server.registerTool(
@@ -214,6 +233,7 @@ export function registerComputerTools(
       description: "Type text into the focused window (Unicode string).",
       inputSchema: {
         text: z.string().min(1).describe("Text to type."),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -222,8 +242,8 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ text }): Promise<ComputerToolResult> =>
-      runAction("computer_type", session, { type: "type", text })
+    async ({ text, settle_ms }): Promise<ComputerToolResult> =>
+      runAction("computer_type", session, { type: "type", text, settle_ms })
   );
 
   server.registerTool(
@@ -237,6 +257,7 @@ export function registerComputerTools(
           .string()
           .min(1)
           .describe("Key name or chord, e.g. Return, enter, ctrl+l (aliases normalized by the worker)."),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -245,8 +266,8 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ key }): Promise<ComputerToolResult> =>
-      runAction("computer_key", session, { type: "key", text: key })
+    async ({ key, settle_ms }): Promise<ComputerToolResult> =>
+      runAction("computer_key", session, { type: "key", text: key, settle_ms })
   );
 
   server.registerTool(
@@ -269,6 +290,7 @@ export function registerComputerTools(
           .describe("Wheel repeats / swipe scale, 1..50 (default 3)."),
         x: coordinateSchema("x").optional(),
         y: coordinateSchema("y").optional(),
+        settle_ms: settleSchema(),
       },
       annotations: {
         readOnlyHint: false,
@@ -277,11 +299,12 @@ export function registerComputerTools(
         openWorldHint: true,
       },
     },
-    async ({ direction, amount, x, y }): Promise<ComputerToolResult> => {
-      const payload: ComputerActionPayload = {
+    async ({ direction, amount, x, y, settle_ms }): Promise<ComputerToolResult> => {
+      const payload: ActionPayload = {
         type: "scroll",
         direction,
         amount,
+        settle_ms,
       };
       if (x !== undefined) payload.x = x;
       if (y !== undefined) payload.y = y;

@@ -315,6 +315,9 @@ def screenshot():
     return body
 
 
+MAX_SETTLE_MS = 5000
+
+
 class Action(BaseModel):
     type: str
     x: int | None = None
@@ -322,6 +325,13 @@ class Action(BaseModel):
     text: str | None = None
     direction: str = "down"
     amount: int = 3
+    settle_ms: int | None = None
+
+
+def _clamp_settle(value: int | None) -> int:
+    if value is None:
+        return 0
+    return max(0, min(int(value), MAX_SETTLE_MS))
 
 
 @app.post("/action")
@@ -344,6 +354,9 @@ def action(a: Action):
         xdo("click", "--repeat", a.amount, 5 if a.direction == "down" else 4)
     else:
         raise HTTPException(status_code=400, detail=f"unknown action type: {a.type}")
+    settle = _clamp_settle(a.settle_ms)
+    if settle:
+        time.sleep(settle / 1000.0)
     return {"ok": True}
 
 

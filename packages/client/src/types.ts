@@ -26,6 +26,8 @@ export interface ComputerActionPayload {
   amount?: number;
   /** swipe / long_press duration (phone) */
   duration_ms?: number;
+  /** Optional wait after the action (ms, capped at 5000 by the worker) */
+  settle_ms?: number;
   /** launch — Android package name */
   package?: string;
   /** launch — optional am-start uri (http(s) or intent) */

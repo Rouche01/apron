@@ -293,6 +293,7 @@ class Action(BaseModel):
     direction: str = "down"
     amount: int = 3
     duration_ms: int | None = None
+    settle_ms: int | None = None
     package: str | None = None
     uri: str | None = None
     ref: str | None = None
@@ -361,6 +362,10 @@ def action(a: Action):
             raise HTTPException(status_code=400, detail=f"unknown action type: {a.type}")
     except adbutil.AdbError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
+    if a.settle_ms:
+        import time as _time
+
+        _time.sleep(max(0, min(int(a.settle_ms), 5000)) / 1000.0)
     return {"ok": True, "type": a.type}
 
 

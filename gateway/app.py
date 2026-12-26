@@ -511,6 +511,7 @@ class ActionBody(BaseModel):
     direction: str = "down"
     amount: int = 3
     duration_ms: int | None = None
+    settle_ms: int | None = None
     package: str | None = None
     uri: str | None = None
     ref: str | None = None

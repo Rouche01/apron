@@ -193,7 +193,7 @@ Example executor mapping (desktop + shared):
 | `computer_key` / `key` | `{ "type":"key", "text" }` |
 | `computer_scroll` / `scroll` | `{ "type":"scroll", "direction", "amount" }` |
 
-Desktop `key` `text` is an xdotool key/chord (`ctrl+l`, `alt+Left`); the worker normalizes common aliases (`enter`→`Return`, `esc`→`Escape`, `tab`, `space`, `backspace`, `delete`, arrows, `home`/`end`, `pageup`/`pagedown`), including inside chords (`ctrl+enter` → `ctrl+Return`).
+Desktop `key` `text` is an xdotool key/chord (`ctrl+l`, `alt+Left`); the worker normalizes common aliases (`enter`→`Return`, `esc`→`Escape`, `tab`, `space`, `backspace`, `delete`, arrows, `home`/`end`, `pageup`/`pagedown`), including inside chords (`ctrl+enter` → `ctrl+Return`). All action payloads accept an optional `settle_ms` (0–5000) — the worker waits that long before returning so the next screenshot sees the settled UI.
 
 ### Phone actions (lease `kind: "phone"`)
 
