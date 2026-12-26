@@ -219,13 +219,20 @@ def _finish_video(
 
 
 def _finish_pending_videos() -> None:
-    """Drain captures queued by lease-TTL park / sweep-expire (pull before reset)."""
+    """Drain captures queued by lease-TTL park / sweep-expire (pull before reset).
+
+    An ephemeral seat's factory handle rides on its finalize item: the pod is
+    destroyed only after the pull has finished (and even if the pull failed).
+    """
     for item in pool.drain_video_finalizes():
-        _finish_video(
-            item.session_id,
-            worker_url=item.worker_url,
-            handle=(item.recording_id, item.fps) if item.recording_id else None,
-        )
+        try:
+            _finish_video(
+                item.session_id,
+                worker_url=item.worker_url,
+                handle=(item.recording_id, item.fps) if item.recording_id else None,
+            )
+        finally:
+            pool.destroy_ephemeral(item.destroy_handle)
 
 
 def _reap_cycle() -> None:
@@ -605,8 +612,11 @@ def _abort_fresh_lease(session_id: str) -> None:
     video = pool.take_video_recording(session_id) if held else None
     worker_url = pool.recycle(session_id)
     if worker_url:
-        _finish_video(session_id, worker_url=worker_url, handle=video)
-        _finish_pending_videos()
+        try:
+            _finish_video(session_id, worker_url=worker_url, handle=video)
+            _finish_pending_videos()
+        finally:
+            pool.flush_pending_destroys()
     try:
         _finalize_recording(session_id)
     except Exception:
@@ -1487,9 +1497,13 @@ def _recycle_session(session_id: str) -> dict:
     worker_url = pool.recycle(session_id)
     if not worker_url:
         raise HTTPException(status_code=404, detail="session not found or expired")
-    # Pull the MP4 before the hard reset wipes worker temp files.
-    _finish_video(session_id, worker_url=worker_url, handle=video)
-    _finish_pending_videos()
+    try:
+        # Pull the MP4 before the hard reset wipes worker temp files.
+        _finish_video(session_id, worker_url=worker_url, handle=video)
+        _finish_pending_videos()
+    finally:
+        # Ephemeral pods deferred by pool.recycle wait for the pull above.
+        pool.flush_pending_destroys()
     _finalize_recording(session_id)
     pool.reset_worker(worker_url, hard=True)
     logger.info("recycled session=%s worker=%s", session_id, worker_url)

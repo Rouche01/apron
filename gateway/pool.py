@@ -121,12 +121,17 @@ class LeaseInfo:
 
 @dataclass
 class VideoFinalize:
-    """A worker capture queued for stop+pull (lease-TTL park / sweep-expire)."""
+    """A worker capture queued for stop+pull (lease-TTL park / sweep-expire).
+
+    `destroy_handle` (optional, opaque) is an ephemeral (burst) factory handle
+    to destroy **after** the caller has pulled the video off that worker.
+    """
 
     session_id: str
     worker_url: str
     recording_id: str | None = None
     fps: int | None = None
+    destroy_handle: str | None = None
 
 
 @dataclass
@@ -175,6 +180,8 @@ class SessionPool:
         self._slots: list[WorkerSlot] = []
         self._pending_recording_finalize: list[str] = []
         self._pending_video_finalize: list[VideoFinalize] = []
+        # Ephemeral factory handles waiting for an app-driven video pull.
+        self._pending_destroys: list[str] = []
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
@@ -527,7 +534,10 @@ class SessionPool:
             self._pending_recording_finalize.append(slot.session_id)
             slot.recording = False
 
-    def _queue_video_finalize_locked(self, slot: WorkerSlot) -> None:
+    def _queue_video_finalize_locked(
+        self, slot: WorkerSlot, *, destroy_handle: str | None = None
+    ) -> bool:
+        """Queue a stop+pull for this slot. Returns True when one was queued."""
         if slot.video_recording_id and slot.session_id:
             self._pending_video_finalize.append(
                 VideoFinalize(
@@ -535,10 +545,27 @@ class SessionPool:
                     worker_url=slot.base_url,
                     recording_id=slot.video_recording_id,
                     fps=slot.video_fps,
+                    destroy_handle=destroy_handle,
                 )
             )
             slot.video_recording_id = None
             slot.video_fps = None
+            return True
+        return False
+
+    def destroy_ephemeral(self, handle: str | None) -> None:
+        """Destroy a deferred ephemeral factory handle (after its video pull)."""
+        if handle:
+            self._destroy_factory_handle(handle)
+
+    def flush_pending_destroys(self) -> int:
+        """Destroy ephemeral handles deferred by app-driven recycle paths."""
+        with self._lock:
+            handles = list(self._pending_destroys)
+            self._pending_destroys.clear()
+        for handle in handles:
+            self._destroy_factory_handle(handle)
+        return len(handles)
 
     def set_video_requested(self, session_id: str, value: bool) -> bool:
         """Remember record_video opt-in for this session (survives park → acquire)."""
@@ -776,8 +803,11 @@ class SessionPool:
                 teardowns.append(td)
             if slot.ephemeral:
                 self._queue_recording_finalize_locked(slot)
-                self._queue_video_finalize_locked(slot)
-                if slot.factory_handle:
+                # A pending video pulls from the pod first, then destroys it.
+                deferred = self._queue_video_finalize_locked(
+                    slot, destroy_handle=slot.factory_handle
+                )
+                if slot.factory_handle and not deferred:
                     destroy_handles.append(slot.factory_handle)
                 self._slots.remove(slot)
             else:
@@ -1241,6 +1271,11 @@ class SessionPool:
                 teardown = self._cloud_teardown_payload_locked(slot)
                 if slot.ephemeral:
                     destroy_handle = slot.factory_handle
+                    if destroy_handle and slot.video_requested:
+                        # App-driven recycle pulls the video after this returns;
+                        # keep the pod alive until then (caller flushes).
+                        self._pending_destroys.append(destroy_handle)
+                        destroy_handle = None
                     self._slots.remove(slot)
                 else:
                     # App-driven recycle takes the video handle first (sync pull).

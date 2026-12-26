@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from inventory import WorkerSpec
 from pool import SessionPool
 from workers.base import SpawnedWorker, WorkerFactoryError
@@ -219,3 +221,70 @@ def test_phone_burst_provision_failure_destroys_ephemeral():
         assert e.code == "quota"
     assert factory.destroyed == [f"job-{factory.spawned[0]}"]
     assert pool.burst_count_for("phone") == 0
+
+
+# --- ephemeral seats with session video -------------------------------------
+
+
+def _burst_lease(pool: SessionPool):
+    pool.lease(kind="desktop")
+    pool.lease(kind="desktop")
+    third = pool.lease(kind="desktop")
+    assert third is not None
+    assert third.seat_id.startswith("desk-burst-")
+    return third
+
+
+def _park_past_idle(pool: SessionPool, session_id: str, slot) -> None:
+    pool.release(session_id)
+    slot.parked_at = slot.parked_at - timedelta(seconds=9999)
+    pool._parked_ttl = 1
+
+
+def test_ephemeral_sweep_defers_destroy_until_video_drained():
+    factory = FakeWorkerFactory()
+    pool = _pool(burst_max=1, factory=factory)
+    lease = _burst_lease(pool)
+    slot = pool.worker_for(lease.session_id)
+    assert slot is not None
+    slot.video_recording_id = "rec-1"
+    slot.video_fps = 10
+    slot.video_requested = True
+    _park_past_idle(pool, lease.session_id, slot)
+
+    assert pool.sweep_expired() == []
+    # Pod survives the sweep; the destroy handle rides on the video finalize.
+    assert factory.destroyed == []
+    items = pool.drain_video_finalizes()
+    assert len(items) == 1
+    assert items[0].recording_id == "rec-1"
+    assert items[0].destroy_handle == f"job-{lease.seat_id}"
+    # Pull happens, then the caller destroys the pod.
+    pool.destroy_ephemeral(items[0].destroy_handle)
+    assert factory.destroyed == [f"job-{lease.seat_id}"]
+
+
+def test_ephemeral_sweep_without_video_destroys_immediately():
+    factory = FakeWorkerFactory()
+    pool = _pool(burst_max=1, factory=factory)
+    lease = _burst_lease(pool)
+    slot = pool.worker_for(lease.session_id)
+    assert slot is not None
+    _park_past_idle(pool, lease.session_id, slot)
+
+    pool.sweep_expired()
+    assert factory.destroyed == [f"job-{lease.seat_id}"]
+    assert pool.drain_video_finalizes() == []
+
+
+def test_ephemeral_recycle_defers_destroy_when_video_requested():
+    factory = FakeWorkerFactory()
+    pool = _pool(burst_max=1, factory=factory)
+    lease = _burst_lease(pool)
+    pool.set_video_requested(lease.session_id, True)
+
+    url = pool.recycle(lease.session_id)
+    assert url == lease.worker_base_url
+    assert factory.destroyed == []
+    assert pool.flush_pending_destroys() == 1
+    assert factory.destroyed == [f"job-{lease.seat_id}"]
