@@ -1,0 +1,23 @@
+{
+  "name": "apron-demo-pi-mcp",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Apron demo: pi + MCP shift handoff — Agent A parks, a fresh MCP process (Agent B) resumes the durable workspace on another seat",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "demo": "npm run build && node dist/run-demo.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "~5.8.0"
+  }
+}

@@ -28,6 +28,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `docker-compose.yml` | `gateway` + `worker-1` + `worker-2`; optional `phone` / `phone-cloud` profiles |
 | `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps (incl. `computer_utility`) for any agent host |
 | `packages/client` · `packages/seat` | `@useapron/client` / `@useapron/seat` — typed HTTP + policy loop (utility from 0.1.3) |
+| `packages/mcp` | `@useapron/mcp` — stdio MCP server over `@useapron/client` (lifecycle, desktop + phone observe/act, workspaces; inference stays in the host) |
 | `profile/` + `scripts/` | Firefox profile / launch helpers |
 
 ## Run (local)
@@ -111,6 +112,8 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `POST` | `/v1/seats/{id}/bind` | Phone (physical): runtime bind (`serial` / `connect` / optional `unlock`) — refused while leased or on cloud seats |
 | `POST` | `/v1/seats/{id}/unbind` | Phone (physical): clear runtime bind — refused on cloud seats |
 | `GET` | `/health` · `/ready` | Ops aggregates |
+
+MCP hosts (pi, Cursor, Claude Desktop) can skip the HTTP table: the stdio adapter `@useapron/mcp` wraps the same `/v1` routes as `apron_*` (lease/park/acquire/recycle, workspaces) + `computer_*` tools — [BINDING.md](BINDING.md) §8, [`packages/mcp/README.md`](packages/mcp/README.md).
 
 Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/reset`.
 
@@ -274,4 +277,4 @@ Phone HITL Watch contract (this runtime): Compose `scrcpy-web` on `:6083` is **r
 POST /v1/sessions → screenshot → model → POST .../action → … → DELETE /v1/sessions/{id}
 ```
 
-See `BINDING.md` for curl / Python / fetch examples and tool JSON.
+See `BINDING.md` for curl / Python / fetch examples and tool JSON; MCP hosts lease/drive the same loop via `@useapron/mcp` (`pi mcp add apron -- npx -y @useapron/mcp`, BINDING.md §8).

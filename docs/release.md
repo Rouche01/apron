@@ -1,6 +1,6 @@
 # Release checklist
 
-Maintainer steps for cutting **runtime** (`v*`), **client** (`client-v*`), or **seat** (`seat-v*`) releases. Versions on different tracks may diverge; that is fine. Do not rely on memory for tag ↔ `package.json` pins.
+Maintainer steps for cutting **runtime** (`v*`), **client** (`client-v*`), **seat** (`seat-v*`), or **MCP** (`mcp-v*`) releases. Versions on different tracks may diverge; that is fine. Do not rely on memory for tag ↔ `package.json` pins.
 
 Public OSS hygiene (secrets, first public tag): [oss-launch.md](oss-launch.md). Narrative source of truth: [CHANGELOG.md](../CHANGELOG.md). Gateway contract freeze: [v1.md](v1.md).
 
@@ -11,15 +11,16 @@ Public OSS hygiene (secrets, first public tag): [oss-launch.md](oss-launch.md). 
 | Runtime / OSS | `vX.Y.Z` (e.g. `v0.1.0`) | Annotated tag → [`.github/workflows/release.yml`](../.github/workflows/release.yml) GitHub Release (**Latest**). Requires [`docs/releases/vX.Y.Z.md`](releases/) on the tagged commit | **Yes** — newest runtime `v*` |
 | Client | `client-vX.Y.Z` | [`.github/workflows/publish-client.yml`](../.github/workflows/publish-client.yml) → npm Trusted Publisher for `@useapron/client` **and** a GitHub Release (**not** Latest) | No |
 | Seat | `seat-vX.Y.Z` | [`.github/workflows/publish-seat.yml`](../.github/workflows/publish-seat.yml) → npm Trusted Publisher for `@useapron/seat` **and** a GitHub Release (**not** Latest) | No |
-| MCP (future) | `mcp-vX.Y.Z` | Not shipped yet — [mcp_server.plan.md](../.cursor/plans/mcp_server.plan.md) | No |
+| MCP | `mcp-vX.Y.Z` | [`.github/workflows/publish-mcp.yml`](../.github/workflows/publish-mcp.yml) → npm Trusted Publisher for `@useapron/mcp` **and** a GitHub Release (**not** Latest) | No |
 
-**Order when client and seat both bump:** merge bumps on `main` → tag **`client-v*`** → wait for npm → point seat at the published `^X.Y.Z` (not `file:../client`) → tag **`seat-v*`**.
+**Order when client and seat both bump:** merge bumps on `main` → tag **`client-v*`** → wait for npm → point seat at the published `^X.Y.Z` (not `file:../client`) → tag **`seat-v*`**. When the MCP package ships the same round, tag **`mcp-v*`** last — it also consumes a published `@useapron/client`.
 
 ```text
 main (green)
   ├─ tag vX.Y.Z              → pin runtime / Compose / docs
   ├─ tag client-vX.Y.Z       → npm @useapron/client
-  └─ tag seat-vX.Y.Z         → npm @useapron/seat  (after client when both change)
+  ├─ tag seat-vX.Y.Z         → npm @useapron/seat  (after client when both change)
+  └─ tag mcp-vX.Y.Z          → npm @useapron/mcp   (after client when its API changed)
 ```
 
 ---
@@ -31,7 +32,7 @@ main (green)
 - [ ] No secrets in the commit (`.env`, live tokens, private inventory)
 - [ ] Tag from a commit that is on `origin/main` (or will be after you push)
 
-One-time npm Trusted Publisher setup is documented in the headers of `publish-client.yml` / `publish-seat.yml` (OIDC; no long-lived `NPM_TOKEN`).
+One-time npm Trusted Publisher setup is documented in the headers of `publish-client.yml` / `publish-seat.yml` / `publish-mcp.yml` (OIDC; no long-lived `NPM_TOKEN`).
 
 ---
 
@@ -158,4 +159,41 @@ scripts/release-npm.sh seat 0.1.4
 
 Ensure `@useapron/seat` Trusted Publisher points at `publish-seat.yml` and is validated within 48h of creating the config.
 
-Helper scripts: [`scripts/release-runtime.sh`](../scripts/release-runtime.sh), [`scripts/release-npm.sh`](../scripts/release-npm.sh).
+---
+
+## MCP (`@useapron/mcp`)
+
+Tag form: **`mcp-vX.Y.Z`** — must equal `packages/mcp/package.json` `"version"`.
+
+MCP depends on `@useapron/client` and `@modelcontextprotocol/sdk` (`^1`). **Never publish** with `"@useapron/client": "file:../client"` (the publish workflow refuses that). CI may use `file:../client` while dogfooding an unpublished client; switch to a registry range before tagging MCP. Package docs: [`packages/mcp/README.md`](../packages/mcp/README.md).
+
+### Checklist
+
+- [ ] Publish `@useapron/client` first **if its API changed** (see Client above) — the MCP range must resolve on npm
+- [ ] In [`packages/mcp/package.json`](../packages/mcp/package.json): `"@useapron/client": "^X.Y.Z"` (not `file:../client`)
+- [ ] Refresh lock from the registry: `cd packages/mcp && rm -rf node_modules && npm install`
+- [ ] Set MCP `version` if needed; update package README pins
+- [ ] Merge to `main` and wait for CI (`mcp-tests` builds the sibling client while the lock still uses `file:`)
+- [ ] Tag and push (manual — `scripts/release-npm.sh` currently accepts `client` or `seat` only):
+
+```bash
+git checkout main && git pull --ff-only origin main
+git tag mcp-vX.Y.Z
+git push origin mcp-vX.Y.Z
+```
+
+- [ ] Confirm Actions: **Publish MCP** succeeded (npm **and** GitHub Release `MCP X.Y.Z`, not Latest)
+- [ ] Confirm npm: `npm view @useapron/mcp version` → `X.Y.Z`
+- [ ] Confirm dependency: `npm view @useapron/mcp@X.Y.Z dependencies`
+- [ ] Confirm GitHub: Releases lists **MCP X.Y.Z**; Latest badge stays on the newest runtime `v*`
+
+One-time setup: add a Trusted Publisher for `@useapron/mcp` on npm pointing at `publish-mcp.yml` (repo `Rouche01/apron`), validated within 48h of creating the config.
+
+### Verify
+
+```bash
+npm view @useapron/mcp version
+npm view @useapron/mcp@X.Y.Z dist-tags
+```
+
+Helper scripts: [`scripts/release-runtime.sh`](../scripts/release-runtime.sh), [`scripts/release-npm.sh`](../scripts/release-npm.sh) (`client` / `seat` only).

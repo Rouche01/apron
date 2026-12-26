@@ -1,0 +1,351 @@
+/**
+ * Lifecycle tools: `apron_lease`, `apron_heartbeat`, `apron_park`,
+ * `apron_acquire`, `apron_recycle`, `apron_status`.
+ *
+ * Thin wrappers over `StickySession`; gateway failures map through
+ * `mapClientError`, local preconditions return `toolError`. stdout stays
+ * JSON-RPC, nothing here logs.
+ */
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { mapClientError, toolError } from "../errors.js";
+import {
+  DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS,
+  MAX_WORKSPACE_WAIT_TIMEOUT_MS,
+  type StickyLeaseRecord,
+  type StickySession,
+} from "../session.js";
+
+export const LIFECYCLE_TOOL_NAMES = [
+  "apron_lease",
+  "apron_heartbeat",
+  "apron_park",
+  "apron_acquire",
+  "apron_recycle",
+  "apron_status",
+] as const;
+
+type LifecycleToolResult = CallToolResult;
+
+function jsonResult(payload: Record<string, unknown>): CallToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+}
+
+function leasePayload(
+  record: StickyLeaseRecord | null
+): Record<string, unknown> {
+  if (!record) return { session_id: null };
+  const payload: Record<string, unknown> = {
+    session_id: record.session_id,
+    kind: record.kind,
+    seat_id: record.seat_id,
+    vnc_url: record.vnc_url,
+    expires_at: record.expires_at,
+    recording: record.recording,
+    workspace_id: record.workspace_id,
+    workspace_status: record.workspace_status,
+    seat_work_max_bytes: record.seat_work_max_bytes,
+    agent_id: record.agent_id,
+    job_id: record.job_id,
+  };
+  if (record.workspace_status === "importing") {
+    payload.hint =
+      "workspace import is still in progress; call apron_wait_workspace until workspace_status is ready before acting.";
+  }
+  return payload;
+}
+
+function activeLeaseMessage(tool: string, session: StickySession): string {
+  return `${tool}: already leased session ${
+    session.getActiveSessionId() ?? "unknown"
+  }; call apron_park or apron_recycle before leasing another seat.`;
+}
+
+export function registerLifecycleTools(
+  server: McpServer,
+  session: StickySession
+): void {
+  server.registerTool(
+    "apron_lease",
+    {
+      title: "Lease an Apron seat",
+      description: `Lease an exclusive Apron seat (desktop by default; kind=phone for phone; pin a physical phone with seat_id). Optionally attach a workspace (workspace_id; async import — waits up to workspace_timeout_ms for workspace_status=ready, otherwise returns importing with a hint), auto-export it on park (workspace_auto_export), require seat work capacity (seat_work_max_bytes), or start a recording journal (record). Keeps one sticky lease in this process with auto-heartbeat until park/recycle.`,
+      inputSchema: {
+        kind: z
+          .enum(["desktop", "phone"])
+          .optional()
+          .describe("Seat kind; omit for desktop. kind=phone without seat_id is cloud-only."),
+        seat_id: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Pin an exact seat id (required for a physical phone)."),
+        job_id: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Stable job id for gateway reattach (defaults to the session agent id)."),
+        agent_id: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Agent id recorded on the lease (defaults to apron-mcp)."),
+        ttl_sec: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Lease TTL in seconds (default 600)."),
+        record: z
+          .boolean()
+          .optional()
+          .describe("Start a recording journal for this lease."),
+        workspace_id: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Desktop only: durable workspace id to attach (async import)."),
+        workspace_auto_export: z
+          .boolean()
+          .optional()
+          .describe("With workspace_id: mirror-export it on park/recycle."),
+        seat_work_max_bytes: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Desktop: require at least this many bytes of seat work capacity."),
+        workspace_timeout_ms: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            `With workspace_id: max ms to wait for the import before returning workspace_status=importing (default ${DEFAULT_WORKSPACE_WAIT_TIMEOUT_MS}, capped at ${MAX_WORKSPACE_WAIT_TIMEOUT_MS}).`
+          ),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({
+      kind,
+      seat_id,
+      job_id,
+      agent_id,
+      ttl_sec,
+      record,
+      workspace_id,
+      workspace_auto_export,
+      seat_work_max_bytes,
+      workspace_timeout_ms,
+    }): Promise<LifecycleToolResult> => {
+      if (session.hasActiveLease()) {
+        return toolError(activeLeaseMessage("apron_lease", session));
+      }
+      const result = await session.lease({
+        kind,
+        seatId: seat_id,
+        jobId: job_id,
+        agentId: agent_id,
+        ttlSec: ttl_sec,
+        record,
+        workspaceId: workspace_id,
+        workspaceAutoExport: workspace_auto_export,
+        seatWorkMaxBytes: seat_work_max_bytes,
+      });
+      if (!result.success) {
+        return mapClientError(result, { tool: "apron_lease" });
+      }
+      if (session.getLeaseInfo()?.workspace_status === "importing") {
+        // Bounded wait; a timeout or wait failure never fails the lease — the
+        // payload keeps workspace_status=importing plus the apron_wait_workspace hint.
+        await session.waitWorkspace({ timeoutMs: workspace_timeout_ms });
+      }
+      return jsonResult(leasePayload(session.getLeaseInfo()));
+    }
+  );
+
+  server.registerTool(
+    "apron_heartbeat",
+    {
+      title: "Extend the Apron lease",
+      description:
+        "Extend the active lease TTL by ttl_sec (default: current TTL). Auto-heartbeat already runs while leased; use this for manual control.",
+      inputSchema: {
+        ttl_sec: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("New lease TTL in seconds."),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ ttl_sec }): Promise<LifecycleToolResult> => {
+      if (!session.hasActiveLease()) {
+        return toolError(
+          "apron_heartbeat: no active lease; call apron_lease first."
+        );
+      }
+      const result = await session.heartbeat({ ttlSec: ttl_sec });
+      if (!result.success) {
+        return mapClientError(result, { tool: "apron_heartbeat" });
+      }
+      return jsonResult(leasePayload(session.getLeaseInfo()));
+    }
+  );
+
+  server.registerTool(
+    "apron_park",
+    {
+      title: "Park the Apron seat (soft release)",
+      description:
+        "Soft-release the active lease: keeps the seat warm, stops auto-heartbeat, and remembers the parked session id for apron_acquire.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (): Promise<LifecycleToolResult> => {
+      if (!session.hasActiveLease()) {
+        return toolError(
+          "apron_park: no active lease to park; call apron_lease first."
+        );
+      }
+      const result = await session.park();
+      if (!result.success) {
+        return mapClientError(result, { tool: "apron_park" });
+      }
+      const status = session.getStatus();
+      return jsonResult({
+        parked: true,
+        session_id: status.parked_session_id,
+        kind: status.kind,
+        seat_id: status.seat_id,
+        vnc_url: status.vnc_url,
+      });
+    }
+  );
+
+  server.registerTool(
+    "apron_acquire",
+    {
+      title: "Acquire a parked Apron seat",
+      description:
+        "Re-lease a parked seat. Defaults to the parked session id remembered by this process (or persisted state); pass session_id to target another parked session. Re-attaches the seat's workspace when still attached.",
+      inputSchema: {
+        session_id: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Parked session id to acquire (defaults to the persisted parked id)."),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ session_id }): Promise<LifecycleToolResult> => {
+      if (session.hasActiveLease()) {
+        return toolError(activeLeaseMessage("apron_acquire", session));
+      }
+      if (!session_id && !session.getParkedSessionId()) {
+        return toolError(
+          "apron_acquire: no parked session to acquire; pass session_id or call apron_lease first."
+        );
+      }
+      const result = await session.acquire({ sessionId: session_id });
+      if (!result.success) {
+        return mapClientError(result, { tool: "apron_acquire" });
+      }
+      return jsonResult(leasePayload(session.getLeaseInfo()));
+    }
+  );
+
+  server.registerTool(
+    "apron_recycle",
+    {
+      title: "Recycle the Apron seat (hard wipe)",
+      description:
+        "Hard wipe and free the active or parked session (stops auto-heartbeat and clears persisted park state). Durable workspaces survive.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (): Promise<LifecycleToolResult> => {
+      const sessionId =
+        session.getActiveSessionId() ?? session.getParkedSessionId();
+      if (!sessionId) {
+        return toolError(
+          "apron_recycle: no active or parked session to recycle; call apron_lease first."
+        );
+      }
+      const result = await session.recycle();
+      if (!result.success) {
+        return mapClientError(result, { tool: "apron_recycle" });
+      }
+      const returnedId = result.data?.session_id;
+      return jsonResult({
+        recycled: true,
+        session_id:
+          typeof returnedId === "string" && returnedId.trim()
+            ? returnedId
+            : sessionId,
+      });
+    }
+  );
+
+  server.registerTool(
+    "apron_status",
+    {
+      title: "Apron session status",
+      description:
+        "Report the sticky session state (leased, parked, or idle): session_id, kind, seat_id, vnc_url for HITL, expires_at, recording, workspace_id/workspace_status, seat_work_max_bytes. Local read-only; no gateway call.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (): Promise<LifecycleToolResult> => {
+      const status = session.getStatus();
+      const state = status.leased
+        ? "leased"
+        : status.parked_session_id
+          ? "parked"
+          : "idle";
+      const payload: Record<string, unknown> = { state, ...status };
+      if (state === "idle") {
+        payload.message =
+          "No active or parked session. Call apron_lease to claim a seat.";
+      }
+      return jsonResult(payload);
+    }
+  );
+}

@@ -1,0 +1,103 @@
+# `@useapron/mcp`
+
+MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease and drive seats through `@useapron/client`.
+
+| | |
+|--|--|
+| **Status** | v0.1 — stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
+| **Depends on** | [`@useapron/client`](../client) (`file:../client` until client 0.1.5 is on npm) + `@modelcontextprotocol/sdk` `^1` |
+| **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
+| **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
+| **Contract** | [`docs/v1.md`](../../docs/v1.md) (gateway `/v1` stays the source of truth) · host setup: [`BINDING.md`](../../BINDING.md) §8 |
+| **License** | Apache-2.0 |
+
+## Install
+
+Node 22+ recommended (package `engines`: Node 18+).
+
+Registry install via `npx` (once published):
+
+```bash
+COMPUTER_GATEWAY_URL=http://localhost:9000 \
+COMPUTER_API_TOKEN=dev-token \
+  npx -y @useapron/mcp
+```
+
+Until it is published, build a checkout and point hosts at the built binary:
+
+```bash
+cd packages/client && npm install && npm run build
+cd ../mcp && npm install && npm run build
+node /path/to/apron/packages/mcp/dist/index.js
+```
+
+pi:
+
+```bash
+pi mcp add apron -- npx -y @useapron/mcp
+```
+
+Cursor / Claude Desktop (`mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "apron": {
+      "command": "npx",
+      "args": ["-y", "@useapron/mcp"],
+      "env": {
+        "COMPUTER_GATEWAY_URL": "http://localhost:9000",
+        "COMPUTER_API_TOKEN": "dev-token"
+      }
+    }
+  }
+}
+```
+
+## Environment
+
+| Variable | Notes |
+|----------|-------|
+| `COMPUTER_GATEWAY_URL` | Gateway base URL (e.g. `http://localhost:9000`) |
+| `COMPUTER_API_TOKEN` | Bearer token — env only, never a CLI flag; never logged |
+| `APRON_AUTO_HEARTBEAT` | Auto-heartbeat while leased (default on); set `0` to disable |
+| `APRON_STATE_DIR` | Directory for persisted parked-session state (default `~/.apron/mcp`) |
+
+`kind` and `agent_id` are per-lease parameters on `apron_lease`, not env vars (defaults `desktop` and `apron-mcp`). On SIGTERM/SIGINT the active lease is parked (bounded ≤ 2s) so warm seats survive a host crash — call `apron_park` / `apron_recycle` explicitly when the job is done.
+
+## Tools
+
+Lifecycle, desktop + phone computer, and workspace tools are implemented. Host snippets and the resume-after-park recipe: [`BINDING.md`](../../BINDING.md) §8.
+
+| Tool | Status |
+|------|--------|
+| `apron_version` | Available — reports server name/version and configured gateway URL (no network call) |
+| `apron_lease` | Available — lease a desktop/phone seat (optional `seat_id`, `record`, `workspace_id`, `workspace_auto_export`, `seat_work_max_bytes`); with `workspace_id`, waits bounded (`workspace_timeout_ms`, default 30s) for the async import and returns `importing` + a hint on timeout |
+| `apron_heartbeat` | Available — extend the active lease TTL (auto-heartbeat is on by default) |
+| `apron_park` | Available — soft-release the seat and remember the parked session id |
+| `apron_acquire` | Available — re-lease a parked seat (defaults to the persisted parked id) |
+| `apron_recycle` | Available — hard wipe + free the seat; durable workspaces survive |
+| `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, recording) |
+| `computer_screenshot` | Available — PNG image content block + short session-info text block (request sparingly: screenshots are token-heavy) |
+| `computer_click`, `computer_double_click`, `computer_right_click`, `computer_move` | Available — pointer actions at screenshot pixel coordinates `(x, y)` |
+| `computer_type`, `computer_key`, `computer_scroll` | Available — type text, press a key/chord, scroll wheel repeats (`direction` up/down, `amount` 1..50) |
+| `computer_utility` | Available — desktop Kimoyo `search` / `describe` / `run` (worker `UTILITY_TOOLS=1`; phone seats return a desktop-only error) |
+| `apron_wait_workspace` | Available — poll the active lease until `workspace_status` is `ready` (or `failed`); optional `timeout_ms` (default 30s, max 120s) |
+| `apron_workspace_create` | Available — create a durable workspace (optional `label`) |
+| `apron_workspace_list` | Available — list tenant-scoped durable workspaces (read-only) |
+| `apron_workspace_get` | Available — workspace manifest + artifact list (`workspace_id`; read-only) |
+| `apron_workspace_fork` | Available — eager-copy a workspace into a new id (`workspace_id`, optional `label`) |
+| `apron_workspace_export` | Available — mirror the active seat work dir → durable workspace (`workspace_id`) |
+| `apron_workspace_import` | Available — copy a durable workspace → active seat work dir (`workspace_id`) |
+| `computer_observe` | Available — phone only: PNG image content block + text JSON with the trimmed UIAutomator `elements` / `geometry` (base64 image omitted from text); desktop seats return a clear phone-only error. Optional `max_elements` (1..500) |
+| `computer_long_press`, `computer_swipe`, `computer_launch` | Available — phone actions: long-press at `(x, y)`, swipe `(x1, y1)` → `(x2, y2)` with optional `duration_ms` (1..10000), launch by `package` and/or `uri` |
+
+## Development
+
+```bash
+cd packages/client && npm install && npm run build   # types for the local file: dependency
+cd ../mcp && npm install
+npm test && npm run typecheck && npm run build
+```
+
+Before publishing, switch `@useapron/client` to `^0.1.5` from npm (see [`docs/release.md`](../../docs/release.md)).

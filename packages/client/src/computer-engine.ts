@@ -30,6 +30,10 @@ export interface ComputerEngineOptions {
   /** Default agent_id on lease when params omit it */
   agentId?: string;
   defaultTtlSec?: number;
+  /** Default per-request timeout in ms (omit / 0 = no timeout). */
+  timeoutMs?: number;
+  /** Optional signal that aborts every request on this engine. */
+  signal?: AbortSignal;
   /** Inject for tests */
   fetch?: typeof fetch;
 }
@@ -60,6 +64,8 @@ export class ComputerEngine {
   private readonly token?: string;
   private readonly agentId?: string;
   private readonly defaultTtlSec: number;
+  private readonly timeoutMs?: number;
+  private readonly signal?: AbortSignal;
   private readonly fetchImpl: typeof fetch;
 
   /** Active exclusive claim (leased). */
@@ -87,6 +93,11 @@ export class ComputerEngine {
     this.token = options.token;
     this.agentId = options.agentId;
     this.defaultTtlSec = options.defaultTtlSec ?? 600;
+    this.timeoutMs =
+      options.timeoutMs != null && options.timeoutMs > 0
+        ? options.timeoutMs
+        : undefined;
+    this.signal = options.signal;
     this.fetchImpl = options.fetch ?? fetch;
   }
 
@@ -146,11 +157,7 @@ export class ComputerEngine {
     try {
       const res = await this.request("GET", "/v1/seats");
       if (!res.ok) {
-        const detail = await this.readBody(res);
-        return {
-          success: false,
-          error: `list seats failed (${res.status}): ${detail}`,
-        };
+        return await this.errorResult(res, "list seats");
       }
       const body = (await res.json()) as {
         seats?: GatewaySeat[];
@@ -193,10 +200,7 @@ export class ComputerEngine {
       if (opts?.label != null) body.label = opts.label;
       const res = await this.request("POST", "/v1/workspaces", body);
       if (!res.ok) {
-        return {
-          success: false,
-          error: `create workspace failed (${res.status}): ${await this.readBody(res)}`,
-        };
+        return await this.errorResult(res, "create workspace");
       }
       const data = (await res.json()) as ComputerWorkspaceInfo;
       return { success: true, data: data as Record<string, unknown> };
@@ -211,10 +215,7 @@ export class ComputerEngine {
     try {
       const res = await this.request("GET", "/v1/workspaces");
       if (!res.ok) {
-        return {
-          success: false,
-          error: `list workspaces failed (${res.status}): ${await this.readBody(res)}`,
-        };
+        return await this.errorResult(res, "list workspaces");
       }
       const body = (await res.json()) as {
         workspaces?: ComputerWorkspaceInfo[];
@@ -243,10 +244,7 @@ export class ComputerEngine {
         `/v1/workspaces/${encodeURIComponent(wid)}`
       );
       if (!res.ok) {
-        return {
-          success: false,
-          error: `get workspace failed (${res.status}): ${await this.readBody(res)}`,
-        };
+        return await this.errorResult(res, "get workspace");
       }
       const data = (await res.json()) as ComputerWorkspaceInfo;
       return { success: true, data: data as Record<string, unknown> };
@@ -274,10 +272,7 @@ export class ComputerEngine {
         body
       );
       if (!res.ok) {
-        return {
-          success: false,
-          error: `fork workspace failed (${res.status}): ${await this.readBody(res)}`,
-        };
+        return await this.errorResult(res, "fork workspace");
       }
       const data = (await res.json()) as ComputerWorkspaceInfo;
       return { success: true, data: data as Record<string, unknown> };
@@ -299,10 +294,7 @@ export class ComputerEngine {
         `/v1/workspaces/${encodeURIComponent(wid)}`
       );
       if (!res.ok) {
-        return {
-          success: false,
-          error: `delete workspace failed (${res.status}): ${await this.readBody(res)}`,
-        };
+        return await this.errorResult(res, "delete workspace");
       }
       const data = (await res.json().catch(() => ({
         ok: true,
@@ -368,6 +360,7 @@ export class ComputerEngine {
       job_id?: string;
       ttl_sec: number;
       kind?: ComputerSeatKind;
+      seat_id?: string;
       record?: boolean;
       workspace_id?: string;
       workspace_auto_export?: boolean;
@@ -379,6 +372,10 @@ export class ComputerEngine {
     };
     if (action.params.kind) {
       body.kind = action.params.kind;
+    }
+    const seatId = action.params.seat_id?.trim();
+    if (seatId) {
+      body.seat_id = seatId;
     }
     if (typeof action.params.record === "boolean") {
       body.record = action.params.record;
@@ -401,11 +398,7 @@ export class ComputerEngine {
       jobId: action.params.job_id,
     });
     if (!res.ok) {
-      const detail = await this.readBody(res);
-      return {
-        success: false,
-        error: `lease failed (${res.status}): ${detail}`,
-      };
+      return await this.errorResult(res, "lease");
     }
     const lease = (await res.json()) as ComputerLeaseInfo;
     // Never invent "phone" from the request — only trust the gateway (or
@@ -448,11 +441,7 @@ export class ComputerEngine {
       body
     );
     if (!res.ok) {
-      const detail = await this.readBody(res);
-      return {
-        success: false,
-        error: `acquire failed (${res.status}): ${detail}`,
-      };
+      return await this.errorResult(res, "acquire");
     }
     const lease = (await res.json()) as ComputerLeaseInfo;
     this.applyLease(lease, this.parkedKind ?? undefined);
@@ -474,10 +463,7 @@ export class ComputerEngine {
       `/v1/sessions/${sid}/screenshot`
     );
     if (!res.ok) {
-      return {
-        success: false,
-        error: `screenshot failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "screenshot");
     }
     const data = (await res.json()) as { image?: string };
     return { success: true, data };
@@ -507,15 +493,13 @@ export class ComputerEngine {
     if (res.status === 404) {
       return {
         success: false,
+        status: 404,
         error:
           "observe is phone-only (desktop workers return 404); lease kind=phone or use screenshot",
       };
     }
     if (!res.ok) {
-      return {
-        success: false,
-        error: `observe failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "observe");
     }
     const data = (await res.json()) as ComputerObserveResult;
     return { success: true, data: data as Record<string, unknown> };
@@ -538,10 +522,7 @@ export class ComputerEngine {
       payload
     );
     if (!res.ok) {
-      return {
-        success: false,
-        error: `action failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "action");
     }
     const data = (await res.json().catch(() => ({ ok: true }))) as Record<
       string,
@@ -571,10 +552,7 @@ export class ComputerEngine {
       body
     );
     if (!res.ok) {
-      return {
-        success: false,
-        error: `utility failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "utility");
     }
     const data = (await res.json().catch(() => ({ ok: true }))) as Record<
       string,
@@ -593,10 +571,7 @@ export class ComputerEngine {
       }
     );
     if (!res.ok) {
-      return {
-        success: false,
-        error: `heartbeat failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "heartbeat");
     }
     const lease = (await res.json()) as ComputerLeaseInfo;
     // Gateway returns a full lease; ignore partial bodies so a bad mock/proxy
@@ -618,10 +593,7 @@ export class ComputerEngine {
     const sid = this.requireSession();
     const res = await this.request("POST", `/v1/sessions/${sid}/reset`, {});
     if (!res.ok) {
-      return {
-        success: false,
-        error: `reset failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "reset");
     }
     const data = (await res.json().catch(() => ({ ok: true }))) as Record<
       string,
@@ -666,10 +638,7 @@ export class ComputerEngine {
     this.clearLease();
     this.clearParked();
     if (!res.ok && res.status !== 404) {
-      return {
-        success: false,
-        error: `recycle failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "recycle");
     }
     const data = (await res.json().catch(() => ({
       ok: true,
@@ -891,10 +860,7 @@ export class ComputerEngine {
       body
     );
     if (!res.ok) {
-      return {
-        success: false,
-        error: `workspace_export failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "workspace_export");
     }
     const data = (await res.json()) as Record<string, unknown>;
     return { success: true, data };
@@ -928,10 +894,7 @@ export class ComputerEngine {
       body
     );
     if (!res.ok) {
-      return {
-        success: false,
-        error: `workspace_import failed (${res.status}): ${await this.readBody(res)}`,
-      };
+      return await this.errorResult(res, "workspace_import");
     }
     const data = (await res.json()) as Record<string, unknown>;
     return { success: true, data };
@@ -948,7 +911,12 @@ export class ComputerEngine {
     method: string,
     path: string,
     body?: unknown,
-    opts?: { jobId?: string; query?: Record<string, string> }
+    opts?: {
+      jobId?: string;
+      query?: Record<string, string>;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    }
   ): Promise<Response> {
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -967,11 +935,99 @@ export class ComputerEngine {
       const q = new URLSearchParams(opts.query);
       url += `?${q.toString()}`;
     }
-    return this.fetchImpl(url, {
+    const init: RequestInit = {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    };
+    const timeoutMs = opts?.timeoutMs ?? this.timeoutMs;
+    const external = opts?.signal ?? this.signal;
+    if (
+      (timeoutMs !== undefined && timeoutMs > 0) ||
+      external !== undefined
+    ) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const onExternalAbort = () => controller.abort(external?.reason);
+      if (timeoutMs !== undefined && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+      }
+      if (external) {
+        if (external.aborted) {
+          controller.abort(external.reason);
+        } else {
+          external.addEventListener("abort", onExternalAbort, { once: true });
+        }
+      }
+      init.signal = controller.signal;
+      try {
+        return await this.fetchImpl(url, init);
+      } catch (err) {
+        if (timedOut) {
+          throw new Error(
+            `request timed out after ${timeoutMs}ms (${method} ${path})`
+          );
+        }
+        throw err;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        external?.removeEventListener("abort", onExternalAbort);
+      }
+    }
+    return this.fetchImpl(url, init);
+  }
+
+  /** Build a failure result from a non-2xx response, preserving status/code/Retry-After. */
+  private async errorResult(
+    res: Response,
+    label: string
+  ): Promise<ComputerResult> {
+    const { detail, code, retryAfter } = await this.readError(res);
+    const result: ComputerResult = {
+      success: false,
+      error: `${label} failed (${res.status}): ${detail}`,
+      status: res.status,
+    };
+    if (code) result.code = code;
+    if (retryAfter !== undefined) result.retryAfter = retryAfter;
+    return result;
+  }
+
+  private async readError(res: Response): Promise<{
+    detail: string;
+    code?: string;
+    retryAfter?: string;
+  }> {
+    let text: string;
+    try {
+      text = await res.text();
+    } catch {
+      text = res.statusText;
+    }
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === "object") {
+        const root = parsed as Record<string, unknown>;
+        const detailObj =
+          root.detail && typeof root.detail === "object"
+            ? (root.detail as Record<string, unknown>)
+            : undefined;
+        const rawCode = detailObj?.code ?? root.code;
+        if (typeof rawCode === "string" && rawCode.trim()) {
+          code = rawCode.trim();
+        }
+      }
+    } catch {
+      /* non-JSON error body */
+    }
+    const retryHeader = res.headers.get("retry-after")?.trim();
+    const retryAfter = retryHeader ? retryHeader : undefined;
+    return { detail: text.slice(0, 500), code, retryAfter };
   }
 
   private async readBody(res: Response): Promise<string> {

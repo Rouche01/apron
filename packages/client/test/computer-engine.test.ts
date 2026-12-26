@@ -8,7 +8,7 @@ type RouteHandler = (req: {
   search: string;
   body: unknown;
   headers: Headers;
-}) => { status: number; json?: unknown };
+}) => { status: number; json?: unknown; headers?: Record<string, string> };
 
 function mockGateway(handlers: Record<string, RouteHandler>): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -37,7 +37,10 @@ function mockGateway(handlers: Record<string, RouteHandler>): typeof fetch {
       result.json !== undefined ? JSON.stringify(result.json) : null,
       {
         status: result.status,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(result.headers ?? {}),
+        },
       }
     );
   };
@@ -837,5 +840,172 @@ describe("ComputerEngine", () => {
     const deleted = await engine.deleteWorkspace("ws-b");
     assert.equal(deleted.success, true);
     assert.equal(deleted.data?.ok, true);
+  });
+
+  it("forwards seat_id in the lease body", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        assert.deepEqual(body, {
+          agent_id: "ce",
+          job_id: "pin-job",
+          ttl_sec: 600,
+          kind: "phone",
+          seat_id: "phone-1",
+        });
+        return {
+          status: 200,
+          json: { ...leaseJson("phone-sess"), kind: "phone", seat_id: "phone-1" },
+        };
+      },
+    });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      agentId: "ce",
+      fetch: fetchImpl,
+    });
+    const lease = await engine.execute({
+      type: "lease",
+      params: { job_id: "pin-job", kind: "phone", seat_id: "phone-1" },
+    });
+    assert.equal(lease.success, true);
+    assert.equal(engine.getSeatId(), "phone-1");
+  });
+
+  it("omits seat_id from the lease body when not provided", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": ({ body }) => {
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(body as object, "seat_id"),
+          false
+        );
+        return { status: 200, json: leaseJson() };
+      },
+    });
+    const engine = new ComputerEngine({ baseUrl: "http://gw", fetch: fetchImpl });
+    const lease = await engine.execute({ type: "lease", params: {} });
+    assert.equal(lease.success, true);
+  });
+
+  it("maps 429 rate_limited and Retry-After onto the result", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 429,
+        headers: { "Retry-After": "7" },
+        json: {
+          detail: {
+            error: "rate limit exceeded",
+            code: "rate_limited",
+            limit: 60,
+          },
+        },
+      }),
+    });
+    const engine = new ComputerEngine({ baseUrl: "http://gw", fetch: fetchImpl });
+    const result = await engine.execute({ type: "lease", params: {} });
+    assert.equal(result.success, false);
+    assert.equal(result.status, 429);
+    assert.equal(result.code, "rate_limited");
+    assert.equal(result.retryAfter, "7");
+    // Backwards-compatible error string still carries status + detail.
+    assert.match(result.error ?? "", /429/);
+    assert.match(result.error ?? "", /rate limit exceeded/);
+  });
+
+  it("maps 409 workspace_not_ready code from the action response", async () => {
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: {
+          ...leaseJson(),
+          workspace_id: "ws-1",
+          workspace_status: "importing",
+        },
+      }),
+      "POST /v1/sessions/sess-1/action": () => ({
+        status: 409,
+        json: {
+          detail: {
+            ok: false,
+            error: "workspace import still in progress",
+            code: "workspace_not_ready",
+            workspace_status: "importing",
+          },
+        },
+      }),
+    });
+    const engine = new ComputerEngine({ baseUrl: "http://gw", fetch: fetchImpl });
+    await engine.execute({ type: "lease", params: { workspace_id: "ws-1" } });
+    const result = await engine.execute({
+      type: "action",
+      params: { action: { type: "key", text: "ctrl+l" } },
+    });
+    assert.equal(result.success, false);
+    assert.equal(result.status, 409);
+    assert.equal(result.code, "workspace_not_ready");
+    assert.equal(result.retryAfter, undefined);
+    assert.match(result.error ?? "", /workspace import still in progress/);
+  });
+
+  it("times out a request via timeoutMs", async () => {
+    const hangingFetch: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      timeoutMs: 10,
+      fetch: hangingFetch,
+    });
+    const result = await engine.execute({ type: "lease", params: {} });
+    assert.equal(result.success, false);
+    assert.match(result.error ?? "", /timed out after 10ms/);
+  });
+
+  it("aborts a request via the engine AbortSignal", async () => {
+    const controller = new AbortController();
+    let sawSignal = false;
+    const hangingFetch: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        sawSignal = init?.signal != null;
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+
+    const engine = new ComputerEngine({
+      baseUrl: "http://gw",
+      signal: controller.signal,
+      fetch: hangingFetch,
+    });
+    const pending = engine.execute({ type: "lease", params: {} });
+    controller.abort(new Error("caller cancelled"));
+    const result = await pending;
+    assert.equal(sawSignal, true);
+    assert.equal(result.success, false);
+    assert.match(result.error ?? "", /caller cancelled/);
+  });
+
+  it("does not attach an AbortSignal when no timeout or signal is configured", async () => {
+    let sawSignal: boolean | undefined;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      sawSignal = init?.signal != null;
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const engine = new ComputerEngine({ baseUrl: "http://gw", fetch: fetchImpl });
+    assert.equal(await engine.healthCheck(), true);
+    assert.equal(sawSignal, false);
   });
 });

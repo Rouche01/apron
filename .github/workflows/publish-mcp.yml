@@ -1,0 +1,133 @@
+# Publish @useapron/mcp via npm Trusted Publisher (OIDC) — no NPM_TOKEN.
+# Tag form: mcp-v0.1.0  (must equal packages/mcp/package.json "version")
+#
+# Setup (once) on https://www.npmjs.com/package/@useapron/mcp → Settings → Trusted Publisher:
+#   - Publisher: GitHub Actions
+#   - Organization or user: Rouche01
+#   - Repository: apron
+#   - Workflow filename: publish-mcp.yml   (filename only, not path)
+#   - Allow npm publish (not only staged) if prompted
+#
+# Requires: npm CLI ≥ 11.5.1, Node ≥ 22.14, GitHub-hosted runner.
+#
+# Release:
+#   1. Publish matching @useapron/client first (client-v*) if its API changed
+#   2. Point packages/mcp dependency at "^X.Y.Z" (not file:../client); refresh lock
+#   3. Bump version in packages/mcp/package.json if needed; merge to default branch
+#   4. git tag mcp-vX.Y.Z && git push origin mcp-vX.Y.Z
+#
+# Also creates a GitHub Release for the tag (not Latest — runtime v* owns Latest).
+# Checklist: docs/release.md
+
+name: Publish MCP
+
+on:
+  push:
+    tags:
+      - "mcp-v*"
+
+permissions:
+  contents: write # GitHub Release (not Latest)
+  id-token: write # OIDC for npm trusted publishing
+
+# One run per tag — overlapping re-runs / double pushes cancel the older one
+concurrency:
+  group: publish-mcp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: npm publish @useapron/mcp
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/mcp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Trusted publishing needs Node ≥ 22.14; pin a current 22.x
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      # Bundled npm on some images is too old for OIDC publish
+      - name: Ensure npm ≥ 11.5.1
+        run: npm install -g npm@latest
+
+      - name: Install
+        run: npm ci
+
+      - name: Tag matches package.json version
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED="${TAG#mcp-v}"
+          PKG="$(node -p "require('./package.json').version")"
+          if [ "$EXPECTED" != "$PKG" ]; then
+            echo "Tag version '$EXPECTED' != package.json version '$PKG'"
+            exit 1
+          fi
+          echo "Publishing @useapron/mcp@$PKG (tag $TAG)"
+          npm --version
+          node --version
+
+      - name: "Refuse file: client dependency on publish"
+        run: |
+          set -euo pipefail
+          DEP="$(node -p "require('./package.json').dependencies['@useapron/client']")"
+          case "$DEP" in
+            file:*)
+              echo "package.json still depends on $DEP — switch to a published ^version before mcp-v* publish"
+              exit 1
+              ;;
+          esac
+
+      - name: Test
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      # OIDC auth; provenance attestations are automatic with trusted publishing.
+      # Skip if the version is already on the registry (re-run / race after a successful publish).
+      - name: Publish
+        run: |
+          set -euo pipefail
+          PKG="$(node -p "require('./package.json').version")"
+          NAME="$(node -p "require('./package.json').name")"
+          if npm view "${NAME}@${PKG}" version >/dev/null 2>&1; then
+            echo "${NAME}@${PKG} is already on the registry — skipping publish"
+            exit 0
+          fi
+          npm publish --access public
+
+      # Do not steal Latest — runtime v* owns /releases/latest.
+      - name: Create GitHub Release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PKG="${TAG#mcp-v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "MCP ${PKG}" \
+              --latest=false
+            echo "Updated existing GitHub Release $TAG (not Latest)"
+            exit 0
+          fi
+          NOTES="$(printf '%s\n' \
+            "\`@useapron/mcp@${PKG}\` — stdio MCP server for Apron over @useapron/client (lease, observe/act, workspaces)." \
+            "Runtime / Compose pins ship on \`v*\` releases (GitHub Latest)." \
+            "" \
+            "npm: \`npm view @useapron/mcp version\`")"
+          gh release create "$TAG" \
+            --title "MCP ${PKG}" \
+            --latest=false \
+            --notes "$NOTES"
+          echo "Created GitHub Release $TAG (not Latest)"
