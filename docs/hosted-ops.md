@@ -203,7 +203,7 @@ When a tenant leases with `preserve_state: true` (desktop + `workspace_id`), the
 - `SEAT_STATE_MAX_BYTES` (default `134217728` = 128 MiB; Compose + `.env.example`) caps each snapshot. Keep it **below** `WORKSPACE_MAX_BYTES` (default 256 MiB): snapshot bytes count toward workspace `bytes` / `WORKSPACE_MAX_BYTES` and the tenant byte quota, so an oversized value can consume a workspace's whole budget. Typical snapshots are a few MiB — cache-like profile data (favicons, suggest, cert-revocation cache, Remote Settings IDB, OpenH264 plugin) is excluded from export; cookies/logins/history/site storage are kept.
 - Export errors never block freeing the seat: HTTP recycle reports `seat_state_exported: false` + `seat_state_error`; parked-idle sweep failures are logged only and leave the previous snapshot in place. Watch gateway logs for `seat state export failed` / `seat state restore failed`.
 - Cleanup: `DELETE /v1/workspaces/{id}` removes the snapshot with the workspace prefix; the workspace TTL sweep (`WORKSPACE_TTL_SEC`, default 7 days) removes it together with the workspace. `fork` copies it (same tenant) and counts its bytes in the fork total.
-- Snapshots contain plaintext cookies/logins for the workspace lifetime — see [hosted-security.md](hosted-security.md).
+- Snapshots contain plaintext cookies/logins for the workspace lifetime — see [hosted-security.md](hosted-security.md). Delete workspaces used for restore tests after inspecting them (or rely on `WORKSPACE_TTL_SEC`); `DELETE /v1/workspaces/{id}` removes the snapshot immediately.
 
 ## Recordings backup / restore
 
