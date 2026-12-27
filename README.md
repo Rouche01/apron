@@ -45,6 +45,7 @@ curl -s -H "Authorization: Bearer $COMPUTER_API_TOKEN" \
 ```
 
 - Gateway: `http://localhost:9000` ([OpenAPI](http://localhost:9000/docs))
+- Admin UI (read-only dashboard): `http://localhost:9000/admin` — paste a gateway Bearer token; it stays in browser `sessionStorage` and is sent only to same-origin `/v1`. Seats, workspaces/artifacts, recordings. Disable with `ADMIN_UI=0` — [docs/admin-ui.md](docs/admin-ui.md)
 - Desktop Watch: lease `vnc_url` (noVNC on `:6081` / `:6082`; carries a per-lease view token — view-only by default, control via `POST /v1/sessions/{id}/watch-control` code in the overlay; never log it)
 
 Default inventory is two warm desktop seats (`gateway/workers.json`).

@@ -182,6 +182,8 @@ services:
     environment:
       COMPUTER_API_TOKEN: ${COMPUTER_API_TOKEN:-dev-token}
       GATEWAY_PUBLIC_BASE: ${GATEWAY_PUBLIC_BASE:-http://localhost:9000}
+      # Read-only admin UI shell at /admin (0/false/off disables → 404).
+      ADMIN_UI: ${ADMIN_UI:-1}
       WORKER_INVENTORY_PATH: /etc/computer/workers.json
       REQUIRE_WORKER_INVENTORY: "1"
       SESSION_TTL_SEC: ${SESSION_TTL_SEC:-600}

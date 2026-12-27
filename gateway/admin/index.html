@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Apron Admin</title>
+  <link rel="stylesheet" href="/admin/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">Apron Admin</span>
+      <span class="origin" id="origin"></span>
+    </div>
+    <nav id="nav" class="nav" aria-label="Sections" hidden>
+      <a class="nav-link" href="#/overview" data-nav="overview">Overview</a>
+      <a class="nav-link" href="#/seats" data-nav="seats">Seats</a>
+      <a class="nav-link" href="#/workspaces" data-nav="workspaces">Workspaces</a>
+      <a class="nav-link" href="#/recordings" data-nav="recordings">Recordings</a>
+    </nav>
+    <div class="topbar-actions">
+      <a class="nav-link" href="/docs" target="_blank" rel="noopener noreferrer">API docs</a>
+      <a class="nav-link" href="/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI</a>
+      <button id="sign-out" class="btn btn-small" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <div id="banner" class="banner" role="alert" aria-live="assertive" hidden></div>
+
+    <section id="login-panel" class="card login-panel" aria-labelledby="login-title">
+      <h1 id="login-title">Admin sign in</h1>
+      <p class="muted">
+        Paste a gateway Bearer token (ops token or a scoped API key). The token is kept in
+        this tab's <code>sessionStorage</code>, sent only as an
+        <code>Authorization: Bearer</code> header to this origin's <code>/v1</code> API,
+        and cleared when you sign out or close the tab. It is never placed in URLs or cookies.
+      </p>
+      <form id="login-form" autocomplete="off">
+        <label for="token-input">Bearer token</label>
+        <div class="login-row">
+          <input
+            id="token-input"
+            name="token"
+            type="password"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="Paste token"
+            required
+          >
+          <button id="login-submit" class="btn btn-primary" type="submit">Sign in</button>
+        </div>
+      </form>
+      <p class="muted small">
+        Same-origin only &mdash; requests go to <span id="login-origin"></span>. Read-only
+        dashboard: inspect seats, workspaces, artifacts and recordings. Mutations stay on the
+        HTTP API (<a href="/docs" target="_blank" rel="noopener noreferrer">/docs</a>).
+      </p>
+    </section>
+
+    <section id="view" class="view" aria-live="polite" hidden></section>
+  </main>
+
+  <script src="/admin/app.js" defer></script>
+</body>
+</html>

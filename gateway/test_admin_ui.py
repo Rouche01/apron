@@ -1,0 +1,146 @@
+"""HTTP tests for the embedded read-only admin UI shell (/admin)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+_GATEWAY_DIR = Path(__file__).resolve().parent
+os.environ.setdefault("WORKER_INVENTORY_PATH", str(_GATEWAY_DIR / "workers.json"))
+os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
+os.environ.setdefault("COMPUTER_API_TOKEN", "")
+os.environ.setdefault(
+    "RECORDING_DIR", str(_GATEWAY_DIR / ".pytest_recordings_admin_ui")
+)
+os.environ.setdefault(
+    "WORKSPACE_DIR", str(_GATEWAY_DIR / ".pytest_workspaces_admin_ui")
+)
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import app as app_mod  # noqa: E402
+
+ADMIN_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("ADMIN_UI", raising=False)
+    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    with TestClient(app_mod.app) as c:
+        yield c
+
+
+def _assert_admin_headers(resp):
+    csp = resp.headers["content-security-policy"]
+    assert csp == ADMIN_CSP
+    assert "media-src 'self' blob:" in csp
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("path", ["/admin", "/admin/"])
+def test_admin_shell_served_with_security_headers(client: TestClient, path: str):
+    r = client.get(path)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("text/html")
+    _assert_admin_headers(r)
+    assert "<title>Apron Admin</title>" in r.text
+    assert "/admin/app.js" in r.text
+    assert "/admin/styles.css" in r.text
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type", "marker"),
+    [
+        ("/admin/app.js", "application/javascript", "read-only gateway dashboard"),
+        ("/admin/styles.css", "text/css", "prefers-color-scheme"),
+    ],
+)
+def test_admin_assets_served_with_security_headers(
+    client: TestClient, path: str, content_type: str, marker: str
+):
+    r = client.get(path)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith(content_type)
+    _assert_admin_headers(r)
+    assert marker in r.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/admin/..%2f..%2fetc/passwd",
+        "/admin/%2e%2e/%2e%2e/etc/passwd",
+        "/admin/..%2fapp.js",
+        "/admin/..%5c..%5cetc%5cpasswd",
+        "/admin/%2e%2e%2fapp.js",
+        "/admin/app.js/../../etc/passwd",
+        "/admin/app.js/..%2f..%2fetc%2fpasswd",
+        "/admin/subdir/app.js",
+        "/admin/nope.js",
+        "/admin/app.js/",
+    ],
+)
+def test_admin_rejects_traversal_and_unknown_assets(client: TestClient, path: str):
+    r = client.get(path)
+    assert r.status_code == 404, (path, r.status_code, r.text)
+
+
+@pytest.mark.parametrize("value", ["0", "false", "FALSE", "off", "Off"])
+def test_admin_ui_disabled_returns_404(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, value: str
+):
+    monkeypatch.setenv("ADMIN_UI", value)
+    for path in ("/admin", "/admin/", "/admin/app.js", "/admin/styles.css"):
+        r = client.get(path)
+        assert r.status_code == 404, (path, r.status_code, r.text)
+
+
+def test_admin_shell_contains_no_secrets_or_inventory_data(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    secret = "ops-secret-token-xyz"
+    monkeypatch.setattr(app_mod, "API_TOKEN", secret)
+    r = client.get("/admin")
+    assert r.status_code == 200
+    html = r.text
+    assert secret not in html
+    js = client.get("/admin/app.js")
+    assert js.status_code == 200
+    assert secret not in js.text
+    for needle in (
+        "worker-1",
+        "worker-2",
+        "cwa_",
+        "tenants.json",
+        "TENANTS_PATH",
+        "WORKER_INVENTORY",
+        "/etc/computer/",
+    ):
+        assert needle not in html, needle
+        assert needle not in js.text, needle
+
+
+def test_admin_routes_do_not_shadow_existing_endpoints(client: TestClient):
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["service"] == "computer-gateway"
+
+    workspaces = client.get("/v1/workspaces")
+    assert workspaces.status_code == 200
+    assert "workspaces" in workspaces.json()
+
+    spec = client.get("/openapi.json")
+    assert spec.status_code == 200
+    assert not any(p.startswith("/admin") for p in spec.json()["paths"])
+
+    docs = client.get("/docs")
+    assert docs.status_code == 200

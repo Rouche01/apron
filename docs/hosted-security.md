@@ -22,6 +22,7 @@ Companion to [hosted.md](hosted.md) (tenancy/billing) and [hosted-ops.md](hosted
 | Surface | Public? | Auth |
 |---------|---------|------|
 | Gateway `/v1` | Yes (via proxy) | Bearer (ops or tenant key) |
+| Gateway `/admin` (read-only admin UI shell) | Yes (via proxy) | **Public static shell — no data or token**; Bearer entered in the browser, kept in `sessionStorage`, sent only to same-origin `/v1`; CSP applied; disable with `ADMIN_UI=0` |
 | Gateway `/health` `/ready` | Yes (probes) | None (no secrets) |
 | Billing webhook | Yes | Stripe signature |
 | Desktop Watch (noVNC `:6080`) | Yes (via proxy) | **Per-lease view token** (`?token=…`) on wrapper, status/control, and WebSocket; **view-only by default**; interaction needs an armed one-time control code |
@@ -42,6 +43,15 @@ This replaces the old “URL knowledge” model for desktop seats:
 - **Caddy `forward_auth` is optional hardening**, not the core fix — worker-enforced tokens work on localhost Compose where no proxy is in the path. If you add it, keep the `?token=` query intact.
 - **`VNC_VIEWONLY=0`** is a dev/self-host opt-out that starts x11vnc interactive by default. Token auth still applies, but a view token then controls the seat — do **not** set it on a hosted fleet.
 - **Phone gap (follow-up).** Physical scrcpy-web (`:6083`) and cloud vendor `watch_url` are unchanged: no per-lease token, no lease-end termination. Treat them as sensitive static URLs; do not expose them cross-tenant.
+
+## Admin UI shell (`/admin`)
+
+`/admin` serves a read-only static shell (`gateway/admin/index.html` + `app.js` + `styles.css`, no build, no third-party scripts/fonts) that calls the same public `/v1` endpoints. Details: [admin-ui.md](admin-ui.md).
+
+- **Public, no data.** The shell HTML contains no token, inventory, tenant, or seat data, so serving it on the public face is not a leak. `/admin*` serves only an exact asset whitelist (traversal → 404) and is disabled entirely with `ADMIN_UI=0` (or `false`/`off`).
+- **Token stays in the browser.** The operator pastes a Bearer token; it is kept in `sessionStorage` (cleared on Sign out / tab close) and sent only as an `Authorization` header to same-origin `/v1/...` — never in URLs, cookies, or server sessions; never logged. Browser-XSS is the residual risk, mitigated by strict CSP (`script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:`), no inline script/style, no third-party deps, and DOM `textContent`-only rendering (no `innerHTML` with API data).
+- **Scoping comes from `/v1`.** Tenant keys see only their tenant's seats/workspaces/recordings; ops token sees everything — keep ops tokens with operators. `vnc_url` is masked by default (Reveal/Copy/Open only); the `seat_state` snapshot blob is never served (metadata only) and `.seat-state/...` is never fetched; artifact/frame/video downloads use Bearer `fetch` → Blob, not URL tokens.
+- **Caddy** `reverse_proxy` for the gateway already covers `/admin`; optional proxy auth / IP allowlist remains compatible. Disable with `ADMIN_UI=0` if the UI should not be reachable at all.
 
 ## Tenant isolation (review)
 
@@ -131,6 +141,7 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 - [ ] Published ports are `127.0.0.1:…` on the host; Caddy owns public TLS  
 - [ ] Worker control not reachable from the internet (`curl` from outside fails)  
 - [ ] Ops + at least one tenant key rotated once in staging  
+- [ ] Admin UI reviewed for the deploy (`ADMIN_UI=1` read-only shell or `ADMIN_UI=0`; `/admin` headers + CSP verified)  
 - [ ] Watch URLs not posted in public channels (desktop lease `vnc_url` carries a per-lease `token`); treat `vnc_url`/`vnc_token`/control codes as secrets, never logged
 - [ ] `VNC_VIEWONLY` left at default (`1`) on the hosted fleet
 - [ ] Proxy / ingress access-log retention accepted (URI logs can contain `?token=`)  
