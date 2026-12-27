@@ -11,9 +11,9 @@ Companion to [hosted.md](hosted.md) (tenancy/billing) and [hosted-ops.md](hosted
                            |
          +-----------------+-----------------+
          |                                   |
-   gateway :9000                      Watch (noVNC / scrcpy)
-   Bearer + /v1                       view-only HITL
-         |
+   gateway :9000                    Watch `:6080` per desktop seat
+   Bearer + /v1                     per-lease view token, view-only
+         |                           (control code entered in overlay)
    Compose network (computer_internal)
          |
    worker :8000  (desktop/phone control — never publish)
@@ -24,8 +24,24 @@ Companion to [hosted.md](hosted.md) (tenancy/billing) and [hosted-ops.md](hosted
 | Gateway `/v1` | Yes (via proxy) | Bearer (ops or tenant key) |
 | Gateway `/health` `/ready` | Yes (probes) | None (no secrets) |
 | Billing webhook | Yes | Stripe signature |
-| noVNC / scrcpy Watch | Yes (via proxy) | URL knowledge; treat as sensitive |
+| Desktop Watch (noVNC `:6080`) | Yes (via proxy) | **Per-lease view token** (`?token=…`) on wrapper, status/control, and WebSocket; **view-only by default**; interaction needs an armed one-time control code |
+| noVNC static JS/CSS assets | Yes (via proxy) | Tokenless (ES modules cannot carry the query; no seat data) |
+| Phone Watch (scrcpy-web `:6083` / cloud vendor `watch_url`) | Yes (via proxy) | Static URL / vendor-controlled — **no per-lease token yet** (follow-up gap); treat as sensitive |
 | Worker `:8000` / phone `:8003` | **No** | Internal Compose DNS only |
+
+## Desktop Watch auth (noVNC)
+
+This replaces the old “URL knowledge” model for desktop seats:
+
+- **Per-lease view token.** A leased desktop's `vnc_url` carries `token=…&expires_at=…` (minted on fresh lease / `acquire` / reattach; the worker rejects it past the absolute expiry). It is revoked on park, recycle, lease-TTL expiry, and the parked-idle sweep — active viewer WebSockets are dropped and the page shows `Lease ended`. Free/parked `/v1/seats` entries are tokenless. `LeaseResponse` also returns `vnc_token` / `vnc_token_expires_at`.
+- **Secret handling.** Treat `vnc_url`, `vnc_token`, and any control code as secrets: never log them or paste them into shared channels. Gateway and watch-server logs redact token query values; **proxy/ingress access logs (Caddy access log, ingress-nginx URI logs) can still record `?token=`** — restrict log access or disable URI logging on Watch hostnames. This leaks a *view* capability only (never control), and the token dies with the lease.
+- **View-only by default.** x11vnc starts with `-viewonly`. The view token cannot enable control; there is no “button the view token can click”.
+- **Control is arm → code.** `POST /v1/sessions/{id}/watch-control` (`Authorization: Bearer`, same tenant/session checks as the lease) *arms* an 8-char one-time code (default 300 s control TTL, unused code expires in 600 s). The gateway stores/pushes only the SHA-256 hash and returns the plain code **once**. The human enters it in the Watch overlay; the watch server validates it (single-use, TTL, rate-limited on failed attempts), enables interaction for the TTL, and auto-reverts to view-only on timeout, release, or lease end. Arm, disable, activation, failed attempts, release, and auto-revert are audit-logged (the plain code never is).
+- **Lease end terminates viewers.** Revoke/rotate/expiry closes active viewer sockets; an old link opened later serves a friendly `Lease ended` page (200, not a raw 403), and the WebSocket handshake rejects invalid/expired tokens with 403 `watch_ended`.
+- **Tokenless static assets.** NoVNC JS/CSS under `/usr/share/novnc` stay served without a token (the wrapper, `/session/watch/*`, and `/websockify` are gated). They carry no seat data.
+- **Caddy `forward_auth` is optional hardening**, not the core fix — worker-enforced tokens work on localhost Compose where no proxy is in the path. If you add it, keep the `?token=` query intact.
+- **`VNC_VIEWONLY=0`** is a dev/self-host opt-out that starts x11vnc interactive by default. Token auth still applies, but a view token then controls the seat — do **not** set it on a hosted fleet.
+- **Phone gap (follow-up).** Physical scrcpy-web (`:6083`) and cloud vendor `watch_url` are unchanged: no per-lease token, no lease-end termination. Treat them as sensitive static URLs; do not expose them cross-tenant.
 
 ## Tenant isolation (review)
 
@@ -52,7 +68,7 @@ A leased seat is effectively customer-controlled code execution (the agent can o
 
 See [goal.md](goal.md) for the gap list this sits in.
 
-Assume a compromised worker or leaked Watch URL is a **customer-incident** for that seat, not full multi-tenant breach of API keys — but treat the Compose network as a single trust zone.
+Assume a compromised worker or leaked Watch URL is a **customer-incident** for that seat, not full multi-tenant breach of API keys — but treat the Compose network as a single trust zone. A leaked desktop view link expires with the lease and cannot drive input without an armed control code; a leaked phone Watch URL (static) remains a screen-exposure risk until the phone follow-up lands.
 
 ## Seat state snapshots (`preserve_state`)
 
@@ -73,7 +89,7 @@ Desktop workers listen on `:8000` **inside** the container. Default [`docker-com
 Checklist:
 
 1. Do not add `ports: ["8000:8000"]` (or any host mapping to worker control) on `worker-*`.
-2. Hosted deploy: bind published ports to **loopback** (`127.0.0.1:9000`, `127.0.0.1:6081`, …) and terminate TLS at Caddy — see [hosted.md](hosted.md).
+2. Hosted deploy: bind published ports to **loopback** (`127.0.0.1:9000`, `127.0.0.1:6081`, …) and terminate TLS at Caddy — see [hosted.md](hosted.md). The published desktop port is now the token-auth watch server (`server/watch_server.py`), not stock websockify; keep the `?token=` query intact through the proxy.
 3. Phone control (`8003`) and scrcpy (`6083`) likewise loopback-only on a public host.
 4. Run [`scripts/hosted-security-check.sh`](../scripts/hosted-security-check.sh) in CI / before go-live.
 
@@ -115,6 +131,8 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 - [ ] Published ports are `127.0.0.1:…` on the host; Caddy owns public TLS  
 - [ ] Worker control not reachable from the internet (`curl` from outside fails)  
 - [ ] Ops + at least one tenant key rotated once in staging  
-- [ ] Watch URLs not posted in public channels; treat lease `vnc_url` as capability URLs  
+- [ ] Watch URLs not posted in public channels (desktop lease `vnc_url` carries a per-lease `token`); treat `vnc_url`/`vnc_token`/control codes as secrets, never logged
+- [ ] `VNC_VIEWONLY` left at default (`1`) on the hosted fleet
+- [ ] Proxy / ingress access-log retention accepted (URI logs can contain `?token=`)  
 - [ ] `TENANTS_PATH` set; billing webhook secret set only if open signup is on  
 - [ ] Workspace volume treated as credential-bearing (plaintext `preserve_state` snapshots when tenants opt in)

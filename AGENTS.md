@@ -14,11 +14,13 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 
 | Path | Role |
 |------|------|
-| `Dockerfile` + `entrypoint.sh` + `server/app.py` | **Desktop worker** — Xvfb, desktop, noVNC `:6080`, control API `:8000` |
+| `Dockerfile` + `entrypoint.sh` + `server/app.py` | **Desktop worker** — Xvfb, desktop, watch server + noVNC `:6080`, control API `:8000` |
+| `server/watch_server.py` · `watch_state.py` · `watch.html` | **Watch auth** — token-gated `:6080` server (wrapper + `/watch.html`/`/vnc.html`, WS validation, status/control endpoints, view-only default, x11vnc toggle) |
 | `Dockerfile.phone` + `phone/` | **Phone worker** — ADB screenshot/tap/swipe/key/launch, soft/hard reset `:8000` |
 | `Dockerfile.scrcpy` + `scrcpy-web/` | **Phone HITL** — Mel0nFish/ws-scrcpy-enhanced (scrcpy-server 3.3.4) on host `:6083` (profile `phone`; Android 16 OK) |
 | `Dockerfile.gateway` + `gateway/` | **Gateway** — lease/park/release, proxy, Bearer auth, OpenAPI `:9000` |
 | `gateway/pool.py` | **SessionPool** — lock + lease/park/recycle/sweep/proxy; thin facade over seat helpers |
+| `gateway/watch_auth.py` | **Watch auth helpers** — per-lease view token mint/append, control-code generation/hash, URL scrub |
 | `gateway/recording.py` | **RecordingStore** — opt-in screenshot/action journals (local volume, TTL; not video) |
 | `gateway/tenancy.py` | **TenantRegistry** — optional multi-customer API keys + seat allowlists (soft isolation) |
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
@@ -70,7 +72,7 @@ curl -s -H "Authorization: Bearer $COMPUTER_API_TOKEN" \
 ```
 
 - Gateway: `http://localhost:9000` (`/docs`, `/openapi.json`)
-- noVNC: `http://localhost:6081/vnc.html?…` and `:6082` (lease `vnc_url` includes `autoconnect=1&resize=scale`)
+- noVNC: `http://localhost:6081/vnc.html?…` and `:6082` — `/watch.html` and `/vnc.html` both serve the token-gated wrapper. Open the lease `vnc_url` (it includes `autoconnect=1&resize=scale` plus a per-lease `token`/`expires_at`); tokenless/wrong token shows the `Lease ended` page
 - Phone HITL (physical): Compose `scrcpy-web` on `:6083` (`/watch.html?udid=` from bind/lease; `/` is the device picker)
 - Phone HITL (cloud): lease `vnc_url` is the provider `watch_url` (not scrcpy)
 
@@ -87,6 +89,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `POST` | `/v1/sessions/{id}/acquire` | Re-lease a **parked** desktop |
 | `DELETE` | `/v1/sessions/{id}` | Soft release → **park** (warm; Firefox stays running); `?recycle=true` wipes + frees (optional `&preserve_state=bool` export override) |
 | `POST` | `/v1/sessions/{id}/recycle` | Hard wipe + free (optional body `{"preserve_state":bool}` override; returns `seat_state_exported` / `seat_state_error` when an export was attempted) |
+| `POST` | `/v1/sessions/{id}/watch-control` | Desktop only: arm a one-time Watch control code (`{"enabled":true,"ttl_sec":30..3600}`, default 300 → `control_code` shown once) or disable armed/active control (`{"enabled":false}`). Arm does **not** enable interaction — the human enters the code in the Watch overlay. 404 cross-tenant/parked, 400 `watch_control_desktop_only`, 502 `watch_control_push_failed` |
 | `GET` | `/v1/sessions/{id}/screenshot` | Base64 PNG |
 | `GET` | `/v1/sessions/{id}/observe` | Phone: PNG + trimmed UIAutomator `elements[]` (desktop: 404) |
 | `POST` | `/v1/sessions/{id}/action` | Forward to worker (`click`/`tap`, `swipe`, `type`, `key`, `launch`, `ref`, …) |
@@ -104,7 +107,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `DELETE` | `/v1/workspaces/{id}` | Delete workspace + blobs |
 | `POST` | `/v1/sessions/{id}/workspace/export` | Seat `SEAT_WORK_DIR` → workspace; with `workspace_id` **mirrors** (prunes durable paths absent from seat) |
 | `POST` | `/v1/sessions/{id}/workspace/import` | Workspace → seat work dir (`replace` default true; respects `SEAT_WORK_MAX_BYTES`) |
-| `GET` | `/v1/seats` | Per-worker inventory (`kind` + state + `session_id`/`vnc_url`/`job_id`); phone seats add live `device_ready` / `device_state` / `device_serial` by default (`?device_status=0` to skip) + `physical_phones` summary |
+| `GET` | `/v1/seats` | Per-worker inventory (`kind` + state + `session_id`/`vnc_url`/`job_id`); leased desktop `vnc_url` carries the per-lease view token (free/parked are tokenless) and desktop seats add `vnc_token_expires_at` / `vnc_control_code_expires_at` / `vnc_control_until`; phone seats add live `device_ready` / `device_state` / `device_serial` by default (`?device_status=0` to skip) + `physical_phones` summary |
 | `GET` | `/v1/seats/{id}/devices` | Phone: adb devices visible to the seat |
 | `GET` | `/v1/seats/{id}/device` | Phone: current bind + selected device — **preflight** before pinning a physical lease (`selected.state` should be `device`) |
 | `POST` | `/v1/devices/register` | Phone (physical): pick free unbound seat (or `seat_id`) + bind; if none and `PHONE_WARM_SPAWN_MAX>0`, spawn warm reserved worker; returns `seat_id` for lease pin |
@@ -116,7 +119,9 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 
 MCP hosts (pi, Cursor, Claude Desktop) can skip the HTTP table: the stdio adapter `@useapron/mcp` wraps the same `/v1` routes as `apron_*` (lease/park/acquire/recycle, workspaces) + `computer_*` tools — [BINDING.md](BINDING.md) §8, [`packages/mcp/README.md`](packages/mcp/README.md).
 
-Worker (internal): `GET /health`, `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/begin` (lazy Firefox start, called per fresh claim), `POST /session/reset`, `POST /session/state/export|import` (profile snapshot), `POST /session/record/start|stop|discard`, `GET /session/record/{id}` (screen video; temp files wiped on reset).
+Worker (internal): `GET /health` (includes `watch_token_present`), `GET /screenshot`, `POST /action`, `POST /utility` (opt-in), `POST /session/begin` (lazy Firefox start, called per fresh claim; body may carry `vnc_token` / `vnc_token_expires_at`), `POST /session/vnc-token` (set/rotate/revoke the per-lease view token), `POST /session/vnc-control` (arm control-code hash or disable), `POST /session/reset`, `POST /session/state/export|import` (profile snapshot), `POST /session/record/start|stop|discard`, `GET /session/record/{id}` (screen video; temp files wiped on reset).
+
+**Desktop Watch (noVNC) auth:** the worker's `:6080` is a custom watch server (`server/watch_server.py`, replacing stock websockify). `GET /watch.html` (and `/vnc.html` alias; `/` redirects) serves the overlay wrapper for a valid `?token=`; a missing/invalid/expired token gets a friendly **`Lease ended`** page (200, not raw 403). The WebSocket `/websockify?token=…` is token-validated and proxied to `127.0.0.1:5900`; `/session/watch/status?token=` and `POST /session/watch/control {token, code|release}` back the overlay. Tokens are minted per leased interval (rotated on acquire/reattach; revoked on park/recycle/sweep/TTL; absolute `expires_at` also enforced worker-side), active viewers are dropped when the lease ends, and **view-only is the default** (`x11vnc -viewonly`). Control needs a code armed through `POST /v1/sessions/{id}/watch-control` and entered in the overlay (single-use, TTL, worker-side rate limit, audit-logged). Static noVNC JS/CSS assets remain tokenless (no seat data). Phone Watch (scrcpy-web / cloud `watch_url`) is unchanged and still static-URL read-only — documented follow-up gap. Never log `vnc_url`, `vnc_token`, or control codes.
 
 Phone worker env: `ADB_SERIAL` (required if multiple devices), `ADB_CONNECT` (optional `host:port`), `ALLOW_EMPTY_DEVICE` (cloud worker: healthy before bind), `RESET_FORCE_STOP_PACKAGES` / `RECYCLE_CLEAR_PACKAGES` (comma package lists). Soft park → force-stop; recycle / idle wipe → `pm clear`.
 
@@ -148,9 +153,9 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 
 - **Do not** put LLM calls in the gateway or worker. Bind models via `BINDING.md` / `schemas/`.
 - Prefer **warm pool + park/reset** for reserved seats. Use **k3s burst** (not ad-hoc Docker socket) when you need elastic capacity beyond inventory.
-- Keep worker `:8000` off the public/tailnet face; publish noVNC + gateway via Caddy (or localhost only).
+- Keep worker `:8000` off the public/tailnet face; publish the watch server (`:6080`) + gateway via Caddy (or localhost only). Desktop Watch is token-auth and view-only by default; control is the `watch-control` code + overlay.
 - Display: set **`ASPECT_RATIO`** (e.g. `16:9`, `16:10`) + **`WIDTH`**; `entrypoint.sh` derives `HEIGHT` (default `16:10` → 1280×800). Explicit `WIDTH`+`HEIGHT` with empty `ASPECT_RATIO` still works. VNC uses **local** `resize=scale`, not remote desktop resize.
-- Gateway injects `autoconnect=1&resize=scale` on lease `vnc_url` if missing.
+- Gateway injects `autoconnect=1&resize=scale` on inventory `vnc_url` if missing, then appends the per-lease `token=…&expires_at=…` to a leased desktop `vnc_url` (preserving the existing query).
 
 ### Env that matters
 
@@ -176,6 +181,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `WORKSPACE_DIR` | Gateway durable workspace blob root (Compose `/data/workspaces`) |
 | `POOL_STATE_DIR` | Durable lease/park snapshot (`session_id` for reserved + burst); Compose `/data/pool-state`; unset disables |
 | `WORKSPACE_MAX_BYTES` | Per-workspace durable cap (default 256 MiB; keep ≤ hot seat max for full attach) |
+| `VNC_VIEWONLY` | Desktop worker `x11vnc` view-only default (`1`); `0` dev/self-host opt-out starts x11vnc interactive (token auth still applies) |
 | `WORKSPACE_TTL_SEC` | Delete expired workspaces (default 7d) |
 | `SEAT_STATE_MAX_BYTES` | Per-workspace cap for the opt-in `preserve_state` Firefox profile snapshot (default 128 MiB = 134217728); counts toward workspace cap + tenant usage |
 | `SESSION_TTL_SEC` / `PARKED_TTL_SEC` | Lease and parked idle TTLs |

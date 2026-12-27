@@ -1,6 +1,14 @@
-# Example Caddyfile for hosted desktop seats (gateway + noVNC).
+# Example Caddyfile for hosted desktop seats (gateway + noVNC watch server).
 # Replace example.com hostnames; bind Compose ports to 127.0.0.1 on the host.
 # Phone Watch (cu-phone / :6083) is intentionally omitted from this desktop-first template.
+#
+# Desktop Watch is token-auth and view-only by default: the gateway appends a per-lease
+# ?token=…&expires_at=… to the leased vnc_url, so reverse_proxy must pass the query
+# string through unchanged (default). Caveat: Caddy access logs record request URIs,
+# which can include ?token= (a view-only capability that dies with the lease) — restrict
+# log access or disable request logging on Watch hosts if that matters. Caddy
+# forward_auth in front of :6081/:6082 is optional hardening, not required.
+# Leave VNC_VIEWONLY=1 (default) on the worker; VNC_VIEWONLY=0 starts x11vnc interactive.
 
 api.example.com {
 	reverse_proxy 127.0.0.1:9000

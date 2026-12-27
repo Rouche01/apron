@@ -88,7 +88,7 @@ Agents and browsers must reach the **same** origins you bake into lease response
 | Surface | Env / inventory | Example |
 |---------|-----------------|--------|
 | API (`api_base`) | `GATEWAY_PUBLIC_BASE` | `https://api.example.com` |
-| Desktop Watch (`vnc_url`) | inventory `vnc_url` per seat | `https://desk1.example.com/vnc.html?…` |
+| Desktop Watch (`vnc_url`) | inventory `vnc_url` per seat | `https://desk1.example.com/vnc.html?…&token=<per-lease>&expires_at=…` |
 
 Worker **control** URLs (`url`: `http://worker-1:8000`) stay on the Compose network — never publish worker `:8000` on the public face.
 
@@ -125,11 +125,17 @@ curl -s -H "$AUTH" "$GW/health"
 # Open vnc_url in a browser; Watch should connect over WSS via Caddy
 ```
 
-Gateway already injects `autoconnect=1&resize=scale` (and `port=443` on HTTPS noVNC URLs when needed).
+Gateway already injects `autoconnect=1&resize=scale` (and `port=443` on HTTPS noVNC URLs when needed), then appends the per-lease Watch view token (`token=…&expires_at=…`) to each leased desktop `vnc_url` (existing query preserved). Watch is **view-only by default**; interactive control needs a one-time code armed via `POST /v1/sessions/{id}/watch-control` and entered in the overlay. Proxy notes:
+
+- The proxy must pass the **query string** through unchanged (all examples above do) — the token lives only in `?token=`.
+- **Access-log caveat:** Caddy access logs / ingress-nginx URI logs can record `?token=` (a view-only capability that dies with the lease). Restrict log access or disable URI logging on Watch hostnames if that is not acceptable.
+- Caddy `forward_auth` in front of the Watch host is **optional hardening**, not required; worker-enforced tokens work on localhost Compose too.
+- Leave `VNC_VIEWONLY` at its default (`1`); `VNC_VIEWONLY=0` is a dev opt-out that starts x11vnc interactive (token auth still applies).
+- Tokenless noVNC static JS/CSS assets remain served for the wrapper; they carry no seat data.
 
 ### Phone Watch
 
-Physical scrcpy (`:6083`) / cloud vendor `watch_url` follow the same pattern (public hostname → loopback) but are **out of this desktop-first pack**. See [AGENTS.md](../AGENTS.md) ThinkPad / Caddy notes when you add them.
+Physical scrcpy (`:6083`) / cloud vendor `watch_url` follow the same pattern (public hostname → loopback) but are **out of this desktop-first pack**, and they do **not** get per-lease tokens or lease-end revocation yet (documented follow-up gap — treat those URLs as sensitive static capabilities). See [AGENTS.md](../AGENTS.md) ThinkPad / Caddy notes when you add them.
 
 ### Localhost warning
 
@@ -232,6 +238,6 @@ Active when **tenancy is on** (`TENANTS_PATH` set). OSS single-token mode is unc
 | `ABUSE_RATE_LIMIT_BILLING_RPM` | `20` | Public billing per client IP |
 | `ABUSE_DISABLED_TENANT_IDS` | (empty) | Comma-separated tenant ids to deny immediately |
 
-**Watch (noVNC / scrcpy):** the gateway does **not** proxy Watch bytes. Fair-use there is infra (Caddy/LB). Agent load is controlled via the observe/action rate limits above.
+**Watch (noVNC / scrcpy):** the gateway does **not** proxy Watch bytes — desktop Watch is enforced per seat by the worker's token-auth `:6080` server (view-only default; control code for HITL). Fair-use there is infra (Caddy/LB). Agent load is controlled via the observe/action rate limits above.
 
 See [docs/v1.md](v1.md) for the shared `/v1` contract and [hosted-ops.md](hosted-ops.md) for deploy / alert / backup / webhook / kill-switch ops.

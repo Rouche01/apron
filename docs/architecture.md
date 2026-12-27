@@ -45,8 +45,8 @@ flowchart TB
     subgraph c["Desktop container"]
       X["Xvfb :1<br/>virtual display"]
       D["XFCE<br/>(Firefox starts on lease)"]
-      V["x11vnc → :5900"]
-      N["websockify + noVNC :6080"]
+      V["x11vnc → :5900<br/>view-only default"]
+      N["watch server + noVNC :6080<br/>per-lease token"]
       API["FastAPI :8000<br/>screenshot / action / utility"]
       W["SEAT_WORK_DIR<br/>/home/agent/work"]
 
@@ -65,11 +65,13 @@ flowchart TB
 | Port | Role | Public? |
 |------|------|---------|
 | `:8000` | Control API | **No** — Compose/k8s internal only |
-| `:6080` | noVNC Watch | Yes via host map / Caddy (`vnc_url`) |
+| `:6080` | noVNC Watch (custom watch server) | Yes via host map / Caddy (`vnc_url` + per-lease token) |
+
+Each desktop lease gets a freshly minted **view token** appended to its `vnc_url` (`token=…&expires_at=…`). The watch server on `:6080` validates it for the wrapper page, the status/control endpoints, and the WebSocket; the token rotates on acquire/reattach and is revoked on park, recycle, lease-TTL expiry, and the parked-idle sweep, which drops active viewers and shows a `Lease ended` page. Watch is **view-only by default** (`x11vnc -viewonly`); interactive control needs a one-time code armed via `POST /v1/sessions/{id}/watch-control` and entered in the overlay. Phone Watch (`scrcpy-web` / vendor `watch_url`) is unchanged static-URL HITL — follow-up gap ([v1.md](v1.md) **Desktop Watch (noVNC) auth**).
 
 Park keeps the desktop warm. Recycle wipes Firefox/session state and reseeds `SEAT_WORK_DIR` (hot disk ceiling: `SEAT_WORK_MAX_BYTES`).
 
-Firefox starts **lazily on each fresh lease** (`POST /session/begin`): a free seat's noVNC shows the bare desktop, `/session/reset` leaves Firefox stopped, and a fresh claim pays the Firefox cold start (~2–4 s). With `preserve_state: true` (opt-in, desktop + `workspace_id`), recycle and parked-idle expiry snapshot the Firefox profile into the workspace's reserved `seat-state/` blob, and a fresh lease on that workspace restores it before Firefox starts ([v1.md](v1.md)).
+Firefox starts **lazily on each fresh lease** (`POST /session/begin`): a freshly leased seat's Watch shows the bare desktop until `begin` finishes (free seats have no live Watch token), `/session/reset` leaves Firefox stopped, and a fresh claim pays the Firefox cold start (~2–4 s). With `preserve_state: true` (opt-in, desktop + `workspace_id`), recycle and parked-idle expiry snapshot the Firefox profile into the workspace's reserved `seat-state/` blob, and a fresh lease on that workspace restores it before Firefox starts ([v1.md](v1.md)).
 
 ---
 
@@ -126,7 +128,13 @@ stateDiagram-v2
 
   note right of leased
     Exclusive: screenshot / observe / action / utility
-    Heartbeat extends lease TTL
+    Heartbeat extends lease TTL + Watch token expiry
+    Watch: per-lease view token, view-only by default
+  end note
+
+  note right of parked
+    Watch token revoked; active viewers dropped
+    (`Lease ended` page)
   end note
 ```
 
@@ -134,8 +142,8 @@ stateDiagram-v2
 
 1. `POST /v1/sessions` (`kind`: `desktop` default, or `phone`; optional `seat_id`, `record`, …).
 2. Pool picks a **free** claimable seat (tenancy allowlist if hosted). If none and burst enabled → `WorkerFactory` spawn.
-3. Phone cloud: provider **provision** + bind; `vnc_url` = watch URL. Physical: existing bind / scrcpy Watch.
-4. Response: `session_id`, `api_base`, `vnc_url`, `seat_id`, …
+3. Phone cloud: provider **provision** + bind; `vnc_url` = watch URL. Physical: existing bind / scrcpy Watch. Desktop: mint a per-lease Watch view token and push it synchronously to that seat's watch server.
+4. Response: `session_id`, `api_base`, `vnc_url` (desktop: inventory URL + `token`/`expires_at`), `vnc_token`, `vnc_token_expires_at`, `seat_id`, …
 5. Fresh desktop claim (async): restore a stored `preserve_state` snapshot (fail-open), then `POST /session/begin` starts Firefox; a parked reattach / `acquire` skips both (Firefox is already running).
 6. Agent loop: `GET …/screenshot` or `…/observe` → model → `POST …/action` (and optional `…/utility` on desktop).
 7. `POST …/heartbeat` while working.
@@ -144,10 +152,10 @@ stateDiagram-v2
 
 | Call | Seat | Worker | Burst / cloud |
 |------|------|--------|----------------|
-| `DELETE /v1/sessions/{id}` | **parked** (warm) | Soft reset (phone: force-stop) | Cloud session **kept** (billing continues) |
-| `DELETE …?recycle=true` or `POST …/recycle` | **free** or destroyed | Hard wipe (desktop Firefox; phone `pm clear`) | Cloud **teardown**; ephemeral Job **destroyed** |
+| `DELETE /v1/sessions/{id}` | **parked** (warm) | Soft reset (phone: force-stop); desktop Watch token revoked, viewers dropped | Cloud session **kept** (billing continues) |
+| `DELETE …?recycle=true` or `POST …/recycle` | **free** or destroyed | Hard wipe (desktop Firefox; phone `pm clear`); Watch token revoked | Cloud **teardown**; ephemeral Job **destroyed** |
 
-Parked idle (`PARKED_TTL_SEC`) eventually recycles/frees the same way. `job_id` can reattach a parked seat on a later lease. With `preserve_state: true` (desktop + `workspace_id`), recycle and parked-idle expiry export the Firefox profile into the workspace's reserved `seat-state/` blob first; park and lease-TTL park do not export.
+Parked idle (`PARKED_TTL_SEC`) eventually recycles/frees the same way (also revoking the Watch token). `job_id` can reattach a parked seat on a later lease — a desktop reattach/acquire rotates the Watch view token. With `preserve_state: true` (desktop + `workspace_id`), recycle and parked-idle expiry export the Firefox profile into the workspace's reserved `seat-state/` blob first; park and lease-TTL park do not export.
 
 ### Where durable files live
 
