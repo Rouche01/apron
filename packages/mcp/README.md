@@ -1,4 +1,4 @@
-# `@useapron/mcp`
+# @useapron/mcp
 
 MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease and drive seats through `@useapron/client`.
 
