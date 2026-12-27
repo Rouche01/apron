@@ -133,6 +133,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app_mod, "pool", pool)
     monkeypatch.setattr(pool, "proxy_get", lambda *a, **k: (200, {"image": "YQ=="}))
     monkeypatch.setattr(pool, "proxy_post", lambda *a, **k: (200, {"ok": True}))
+    monkeypatch.setattr(
+        pool,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
 
     fake = _install_fake_video(monkeypatch)
     reset_calls: list[tuple[str, bool]] = []
@@ -480,6 +485,11 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(app_mod, "pool", pool)
     monkeypatch.setattr(pool, "reset_worker", lambda url, hard=True: None)
+    monkeypatch.setattr(
+        pool,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
     fake = _install_fake_video(monkeypatch)
     tc = TestClient(app_mod.app)
     return tc, fake
@@ -548,6 +558,11 @@ def test_quota_blocks_video_and_notes_error(tmp_path: Path, monkeypatch: pytest.
     )
     monkeypatch.setattr(app_mod, "pool", pool)
     monkeypatch.setattr(pool, "reset_worker", lambda url, hard=True: None)
+    monkeypatch.setattr(
+        pool,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
     fake = _install_fake_video(monkeypatch)
     tc = TestClient(app_mod.app)
     acme = {"Authorization": "Bearer key-acme"}

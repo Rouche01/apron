@@ -39,6 +39,7 @@ from lease_state import (
 )
 from parseutil import env_nonneg_int
 from physical_phone_seats import vnc_url_with_udid
+from watch_auth import format_utc, mint_view_token, watch_url_with_token
 from workers.base import WorkerFactory
 from workers.disabled import DisabledWorkerFactory
 
@@ -102,6 +103,11 @@ class WorkerSlot:
     video_requested: bool = False  # record_video opt-in (survives park → acquire)
     video_recording_id: str | None = None  # active worker capture id (lease interval)
     video_fps: int | None = None  # fps requested for the active capture
+    vnc_token: str | None = None  # per-lease desktop watch view token (leased only)
+    vnc_token_expires_at: datetime | None = None  # absolute = lease expires_at
+    vnc_control_code_hash: str | None = None  # sha256 of armed one-time code
+    vnc_control_code_expires_at: datetime | None = None  # unused code expiry
+    vnc_control_until: datetime | None = None  # absolute cap for control (lease end)
 
 
 @dataclass
@@ -123,6 +129,8 @@ class LeaseInfo:
     seat_state_status: SeatStateStatus = "none"
     seat_work_max_bytes: int | None = None
     record_video: bool = False
+    vnc_token: str | None = None
+    vnc_token_expires_at: datetime | None = None
 
 
 @dataclass
@@ -153,6 +161,57 @@ class SeatStateExport:
     workspace_id: str
     tenant_id: str | None = None
     destroy_handle: str | None = None
+
+
+@dataclass
+class WatchRevocation:
+    """A parked/freed desktop watch token queued for worker revocation.
+
+    `token` is the old view token so the worker can ignore a stale revoke that
+    raced with a rotate/re-push for a newer lease interval.
+    """
+
+    session_id: str
+    worker_url: str
+    token: str | None = None
+
+
+@dataclass
+class WatchTokenState:
+    """Leased desktop watch token snapshot (reaper re-push after worker restart)."""
+
+    session_id: str
+    seat_id: str
+    worker_url: str
+    token: str
+    expires_at: datetime | None = None
+
+
+@dataclass
+class WatchControlArm:
+    """Result of atomically arming a watch control code on a leased desktop."""
+
+    session_id: str
+    seat_id: str
+    worker_url: str
+    code_hash: str
+    code_expires_at: datetime
+    control_until: datetime
+    ttl_sec: int
+
+
+@dataclass
+class WatchControlTarget:
+    session_id: str
+    seat_id: str
+    worker_url: str
+
+
+@dataclass
+class WatchControlResult:
+    arm: WatchControlArm | None = None
+    target: WatchControlTarget | None = None
+    error: Literal["not_found", "not_desktop"] | None = None
 
 
 @dataclass
@@ -203,6 +262,8 @@ class SessionPool:
         self._pending_video_finalize: list[VideoFinalize] = []
         # Seat-state snapshots queued by parked-idle sweep (export before wipe).
         self._pending_seat_state_exports: list[SeatStateExport] = []
+        # Watch view-token revocations queued by park/TTL paths (drained by reaper).
+        self._pending_watch_revocations: list[WatchRevocation] = []
         # Ephemeral factory handles waiting for an app-driven video pull.
         self._pending_destroys: list[str] = []
         # seat_ids currently mid-spawn (count toward burst / warm caps)
@@ -320,7 +381,17 @@ class SessionPool:
                 apply_row_to_slot(slot, row)
                 applied += 1
             # TTL pass so expired leases become parked before first request.
-            self._park_expired_leases_locked(_utcnow())
+            now = _utcnow()
+            self._park_expired_leases_locked(now)
+            # Leased desktop rows from older snapshots have no token yet; mint so
+            # the reaper can push one (worker /health watch_token_present).
+            for slot in self._slots:
+                if (
+                    slot.kind == "desktop"
+                    and slot.state == "leased"
+                    and not slot.vnc_token
+                ):
+                    self._mint_vnc_token_locked(slot, now)
         self.persist_lease_state()
         logger.info(
             "lease state applied applied=%s deferred_burst=%s dropped=%s",
@@ -346,6 +417,62 @@ class SessionPool:
     def parked_ttl_sec(self) -> int:
         return self._parked_ttl
 
+    def _clear_watch_fields_locked(self, slot: WorkerSlot) -> None:
+        slot.vnc_token = None
+        slot.vnc_token_expires_at = None
+        slot.vnc_control_code_hash = None
+        slot.vnc_control_code_expires_at = None
+        slot.vnc_control_until = None
+
+    def _mint_vnc_token_locked(self, slot: WorkerSlot, now: datetime) -> None:
+        """Mint/rotate the per-lease desktop watch token (under lock)."""
+        if slot.kind != "desktop" or slot.provider or slot.cloud_watch_url:
+            return
+        if slot.state != "leased" or slot.expires_at is None:
+            return
+        slot.vnc_token = mint_view_token()
+        slot.vnc_token_expires_at = slot.expires_at
+        # A new lease interval invalidates any code armed for the prior one.
+        slot.vnc_control_code_hash = None
+        slot.vnc_control_code_expires_at = None
+        slot.vnc_control_until = None
+        self._lease_state_dirty = True
+
+    def _queue_watch_revocation_locked(self, slot: WorkerSlot) -> bool:
+        """Queue a worker watch revocation for this park/free transition.
+
+        Clears watch auth state on the slot. At most one revocation is queued
+        per transition because the fields are cleared here.
+        """
+        had_watch = bool(
+            slot.vnc_token or slot.vnc_control_code_hash or slot.vnc_control_until
+        )
+        if had_watch and slot.kind == "desktop" and slot.session_id:
+            self._pending_watch_revocations.append(
+                WatchRevocation(
+                    session_id=slot.session_id,
+                    worker_url=slot.base_url,
+                    token=slot.vnc_token,
+                )
+            )
+            self._lease_state_dirty = True
+        self._clear_watch_fields_locked(slot)
+        return had_watch
+
+    def _expire_watch_control_codes_locked(self, now: datetime) -> bool:
+        """Auto-expire unused armed codes (gateway-side mirror of worker check)."""
+        changed = False
+        for slot in self._slots:
+            if slot.state != "leased" or not slot.vnc_control_code_hash:
+                continue
+            deadline = slot.vnc_control_code_expires_at or slot.vnc_control_until
+            if deadline is not None and deadline <= now:
+                slot.vnc_control_code_hash = None
+                slot.vnc_control_code_expires_at = None
+                slot.vnc_control_until = None
+                changed = True
+        return changed
+
     def effective_vnc(self, slot: WorkerSlot) -> str:
         # Cloud HITL: vendor watch_url (not scrcpy / udid).
         if slot.cloud_watch_url:
@@ -353,6 +480,13 @@ class SessionPool:
         base = slot.inventory_vnc_url or slot.vnc_url
         if slot.kind == "phone" and slot.bound_serial and not slot.provider:
             return vnc_url_with_udid(base, slot.bound_serial)
+        # Per-lease desktop view token: only while leased; free/parked stay tokenless.
+        if slot.kind == "desktop" and slot.state == "leased" and slot.vnc_token:
+            return watch_url_with_token(
+                slot.vnc_url,
+                token=slot.vnc_token,
+                expires_at=slot.vnc_token_expires_at,
+            )
         return slot.vnc_url
 
     def _effective_vnc(self, slot: WorkerSlot) -> str:
@@ -378,6 +512,16 @@ class SessionPool:
             seat_state_status=slot.seat_state_status or "none",
             seat_work_max_bytes=slot.seat_work_max_bytes,
             record_video=bool(slot.video_recording_id),
+            vnc_token=(
+                slot.vnc_token
+                if slot.kind == "desktop" and slot.state == "leased"
+                else None
+            ),
+            vnc_token_expires_at=(
+                slot.vnc_token_expires_at
+                if slot.kind == "desktop" and slot.state == "leased"
+                else None
+            ),
         )
 
     def _probe_seat_work_capacity(self, base_url: str) -> int:
@@ -568,6 +712,122 @@ class SessionPool:
             out = list(self._pending_seat_state_exports)
             self._pending_seat_state_exports.clear()
             return out
+
+    def drain_watch_revocations(self) -> list[WatchRevocation]:
+        """Watch revocations queued by park / lease-TTL expiry; reaper drains."""
+        with self._lock:
+            out = list(self._pending_watch_revocations)
+            self._pending_watch_revocations.clear()
+            return out
+
+    def leased_watch_tokens(self) -> list[WatchTokenState]:
+        """Leased desktop slots carrying a live view token (reaper re-push)."""
+        with self._lock:
+            self._park_expired_leases_locked(_utcnow())
+            out: list[WatchTokenState] = []
+            for slot in self._slots:
+                if (
+                    slot.kind == "desktop"
+                    and slot.state == "leased"
+                    and slot.session_id
+                    and slot.vnc_token
+                ):
+                    out.append(
+                        WatchTokenState(
+                            session_id=slot.session_id,
+                            seat_id=slot.seat_id,
+                            worker_url=slot.base_url,
+                            token=slot.vnc_token,
+                            expires_at=slot.vnc_token_expires_at,
+                        )
+                    )
+        self._flush_lease_state_if_dirty()
+        return out
+
+    def arm_watch_control(
+        self,
+        session_id: str,
+        *,
+        code_hash: str,
+        ttl_sec: int,
+        code_ttl_sec: int,
+    ) -> WatchControlResult:
+        """Arm a pending one-time control code hash on a leased desktop slot."""
+        now = _utcnow()
+        arm: WatchControlArm | None = None
+        error: Literal["not_found", "not_desktop"] | None = None
+        with self._lock:
+            self._park_expired_leases_locked(now)
+            slot = self._find_locked(session_id)
+            if not slot or slot.state != "leased" or slot.expires_at is None:
+                error = "not_found"
+            elif slot.kind != "desktop":
+                error = "not_desktop"
+            else:
+                control_until = slot.expires_at
+                code_expires_at = now + timedelta(seconds=max(1, int(code_ttl_sec)))
+                if code_expires_at > control_until:
+                    code_expires_at = control_until
+                slot.vnc_control_code_hash = code_hash
+                slot.vnc_control_code_expires_at = code_expires_at
+                slot.vnc_control_until = control_until
+                self._lease_state_dirty = True
+                arm = WatchControlArm(
+                    session_id=session_id,
+                    seat_id=slot.seat_id,
+                    worker_url=slot.base_url,
+                    code_hash=code_hash,
+                    code_expires_at=code_expires_at,
+                    control_until=control_until,
+                    ttl_sec=int(ttl_sec),
+                )
+        if arm is not None:
+            self.persist_lease_state()
+        else:
+            self._flush_lease_state_if_dirty()
+        return WatchControlResult(arm=arm, error=error)
+
+    def disable_watch_control(
+        self, session_id: str, *, expected_hash: str | None = None
+    ) -> WatchControlResult:
+        """Clear armed/active control fields on a leased desktop slot."""
+        now = _utcnow()
+        target: WatchControlTarget | None = None
+        error: Literal["not_found", "not_desktop"] | None = None
+        changed = False
+        with self._lock:
+            self._park_expired_leases_locked(now)
+            slot = self._find_locked(session_id)
+            if not slot or slot.state != "leased":
+                error = "not_found"
+            elif slot.kind != "desktop":
+                error = "not_desktop"
+            else:
+                target = WatchControlTarget(
+                    session_id=session_id,
+                    seat_id=slot.seat_id,
+                    worker_url=slot.base_url,
+                )
+                if (
+                    expected_hash is None
+                    or slot.vnc_control_code_hash == expected_hash
+                ):
+                    if (
+                        slot.vnc_control_code_hash
+                        or slot.vnc_control_code_expires_at
+                        or slot.vnc_control_until
+                    ):
+                        changed = True
+                    slot.vnc_control_code_hash = None
+                    slot.vnc_control_code_expires_at = None
+                    slot.vnc_control_until = None
+                    if changed:
+                        self._lease_state_dirty = True
+        if target is not None and changed:
+            self.persist_lease_state()
+        else:
+            self._flush_lease_state_if_dirty()
+        return WatchControlResult(target=target, error=error)
 
     def sessions_needing_workspace_import(self) -> list[tuple[str, str]]:
         """(session_id, workspace_id) pairs still importing (e.g. after restart)."""
@@ -785,6 +1045,7 @@ class SessionPool:
         slot.seat_state_status = "none"
         slot.seat_state_exported = False
         slot.seat_work_max_bytes = None
+        self._clear_watch_fields_locked(slot)
         # Drop live cloud session fields; inventory provider name stays.
         slot.provider_session_id = None
         slot.cloud_watch_url = None
@@ -857,6 +1118,8 @@ class SessionPool:
         self._queue_recording_finalize_locked(slot)
         if queue_video:
             self._queue_video_finalize_locked(slot)
+        # Clear watch auth immediately; queue worker revocation (reaper or HTTP drain).
+        self._queue_watch_revocation_locked(slot)
         slot.state = "parked"
         slot.expires_at = None
         slot.parked_at = now
@@ -874,6 +1137,8 @@ class SessionPool:
             ):
                 self._park_locked(slot, now)
                 changed = True
+        if self._expire_watch_control_codes_locked(now):
+            changed = True
         if changed:
             self._lease_state_dirty = True
         return changed
@@ -987,6 +1252,21 @@ class SessionPool:
                 if slot.kind == "desktop":
                     seat["seat_work_capacity_bytes"] = slot.seat_work_capacity_bytes
                     seat["seat_work_max_bytes"] = slot.seat_work_max_bytes
+                    seat["vnc_token_expires_at"] = (
+                        format_utc(slot.vnc_token_expires_at)
+                        if slot.state == "leased" and slot.vnc_token
+                        else None
+                    )
+                    seat["vnc_control_code_expires_at"] = (
+                        format_utc(slot.vnc_control_code_expires_at)
+                        if slot.state == "leased"
+                        else None
+                    )
+                    seat["vnc_control_until"] = (
+                        format_utc(slot.vnc_control_until)
+                        if slot.state == "leased"
+                        else None
+                    )
                 if slot.kind == "phone":
                     seat["bound_serial"] = slot.bound_serial
                     if slot.provider:
@@ -1117,6 +1397,7 @@ class SessionPool:
                         # Reattach keeps prior ceiling; refresh advertise from capacity.
                         if slot.seat_work_max_bytes is None:
                             self._apply_seat_work_ceiling(slot, None)
+                        self._mint_vnc_token_locked(slot, now)
                         info = self._lease_info(slot, reattached=True)
                         if slot.provider:
                             cloud_reattach_seat = slot.seat_id
@@ -1169,6 +1450,7 @@ class SessionPool:
                     self._apply_seat_work_ceiling(slot, work_req)
                 elif slot.seat_work_max_bytes is None:
                     self._apply_seat_work_ceiling(slot, None)
+                self._mint_vnc_token_locked(slot, now)
                 info = self._lease_info(slot, reattached=was_parked)
                 if slot.provider:
                     if slot.provider_session_id:
@@ -1200,6 +1482,7 @@ class SessionPool:
                     if tenant_id is not None:
                         slot.tenant_id = tenant_id
                     self._apply_seat_work_ceiling(slot, work_req)
+                    self._mint_vnc_token_locked(slot, now)
                     info = self._lease_info(slot)
                     if slot.provider:
                         cloud_provision_seat = slot.seat_id
@@ -1308,6 +1591,7 @@ class SessionPool:
                 if agent_id is not None:
                     slot.agent_id = agent_id
                 slot.expires_at = now + timedelta(seconds=ttl)
+                self._mint_vnc_token_locked(slot, now)
                 if slot.provider:
                     cloud_seat = slot.seat_id
                 info = self._lease_info(slot)
@@ -1335,6 +1619,14 @@ class SessionPool:
                 info = None
             else:
                 slot.expires_at = now + timedelta(seconds=ttl)
+                if (
+                    slot.kind == "desktop"
+                    and slot.vnc_token
+                    and slot.state == "leased"
+                ):
+                    # Keep the worker's absolute token expiry aligned with lease TTL.
+                    slot.vnc_token_expires_at = slot.expires_at
+                    self._lease_state_dirty = True
                 info = self._lease_info(slot)
         if info is not None:
             self.persist_lease_state()
@@ -1635,3 +1927,87 @@ class SessionPool:
                 return bool(data.get("ok", True))
             except httpx.HTTPError:
                 return False
+
+    def _watch_timeout(self) -> float:
+        return min(5.0, max(0.5, self._timeout))
+
+    def _post_watch(
+        self,
+        worker_url: str,
+        path: str,
+        body: dict[str, Any],
+        *,
+        label: str,
+    ) -> bool:
+        """Best-effort watch auth push/revoke; failures are logged and never fatal."""
+        try:
+            status, _data = self.worker_post(
+                worker_url, path, body, timeout=self._watch_timeout()
+            )
+        except Exception as e:
+            logger.warning("%s failed worker=%s: %s", label, worker_url, e)
+            return False
+        if status >= 400:
+            logger.warning("%s failed worker=%s status=%s", label, worker_url, status)
+            return False
+        return True
+
+    def push_watch_token(
+        self,
+        worker_url: str,
+        token: str | None,
+        expires_at: datetime | None,
+    ) -> bool:
+        """POST /session/vnc-token: set/replace view token (or clear when null)."""
+        body = {
+            "vnc_token": token,
+            "vnc_token_expires_at": format_utc(expires_at) if expires_at else None,
+        }
+        return self._post_watch(
+            worker_url, "/session/vnc-token", body, label="watch token push"
+        )
+
+    def revoke_watch_token(
+        self, worker_url: str, *, token: str | None = None
+    ) -> bool:
+        """POST /session/vnc-token with null token → clear watch state + close WS.
+
+        `revoke_token` lets the worker ignore a stale revoke that raced with a
+        newer rotate/re-push for the same worker.
+        """
+        body: dict[str, Any] = {"vnc_token": None, "vnc_token_expires_at": None}
+        if token:
+            body["revoke_token"] = token
+        return self._post_watch(
+            worker_url, "/session/vnc-token", body, label="watch token revoke"
+        )
+
+    def push_watch_control(self, worker_url: str, body: dict[str, Any]) -> bool:
+        """POST /session/vnc-control (arm hash+expiry, or {enabled: false})."""
+        return self._post_watch(
+            worker_url, "/session/vnc-control", body, label="watch control push"
+        )
+
+    def worker_health(
+        self, worker_base_url: str, *, timeout: float = 1.0
+    ) -> dict[str, Any] | None:
+        """GET worker /health JSON (bounded timeout); None when unreachable."""
+        try:
+            with httpx.Client(
+                timeout=min(timeout, max(0.2, self._timeout))
+            ) as client:
+                r = client.get(f"{worker_base_url.rstrip('/')}/health")
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def worker_watch_token_present(self, worker_base_url: str) -> bool | None:
+        """Worker /health `watch_token_present`; None if missing (old worker)."""
+        data = self.worker_health(worker_base_url)
+        if not isinstance(data, dict):
+            return None
+        val = data.get("watch_token_present")
+        return val if isinstance(val, bool) else None

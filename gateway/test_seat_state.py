@@ -108,6 +108,8 @@ class FakeWorker:
         self, worker_url: str, path: str, body=None, *, timeout=None
     ):
         self.events.append((worker_url, path))
+        if path == "/session/vnc-token":
+            return 200, {"ok": True}
         if path == "/session/state/export":
             self.export_calls.append(worker_url)
             if self.export_status >= 400:

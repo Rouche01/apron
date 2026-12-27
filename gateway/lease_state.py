@@ -107,6 +107,11 @@ class LeaseStateRow:
     video_requested: bool = False
     video_recording_id: str | None = None
     video_fps: int | None = None
+    vnc_token: str | None = None
+    vnc_token_expires_at: datetime | None = None
+    vnc_control_code_hash: str | None = None
+    vnc_control_code_expires_at: datetime | None = None
+    vnc_control_until: datetime | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -138,6 +143,13 @@ class LeaseStateRow:
             "video_requested": bool(self.video_requested),
             "video_recording_id": self.video_recording_id,
             "video_fps": self.video_fps,
+            "vnc_token": self.vnc_token,
+            "vnc_token_expires_at": _fmt_dt(self.vnc_token_expires_at),
+            "vnc_control_code_hash": self.vnc_control_code_hash,
+            "vnc_control_code_expires_at": _fmt_dt(
+                self.vnc_control_code_expires_at
+            ),
+            "vnc_control_until": _fmt_dt(self.vnc_control_until),
         }
 
     @classmethod
@@ -205,6 +217,19 @@ class LeaseStateRow:
                 if isinstance(raw.get("video_fps"), (int, float))
                 else None
             ),
+            vnc_token=(
+                str(raw["vnc_token"]) if raw.get("vnc_token") is not None else None
+            ),
+            vnc_token_expires_at=_parse_dt(raw.get("vnc_token_expires_at")),
+            vnc_control_code_hash=(
+                str(raw["vnc_control_code_hash"])
+                if raw.get("vnc_control_code_hash") is not None
+                else None
+            ),
+            vnc_control_code_expires_at=_parse_dt(
+                raw.get("vnc_control_code_expires_at")
+            ),
+            vnc_control_until=_parse_dt(raw.get("vnc_control_until")),
         )
 
 
@@ -316,6 +341,29 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         video_requested=bool(getattr(slot, "video_requested", False)),
         video_recording_id=getattr(slot, "video_recording_id", None),
         video_fps=getattr(slot, "video_fps", None),
+        vnc_token=(
+            getattr(slot, "vnc_token", None) if state == "leased" else None
+        ),
+        vnc_token_expires_at=(
+            getattr(slot, "vnc_token_expires_at", None)
+            if state == "leased"
+            else None
+        ),
+        vnc_control_code_hash=(
+            getattr(slot, "vnc_control_code_hash", None)
+            if state == "leased"
+            else None
+        ),
+        vnc_control_code_expires_at=(
+            getattr(slot, "vnc_control_code_expires_at", None)
+            if state == "leased"
+            else None
+        ),
+        vnc_control_until=(
+            getattr(slot, "vnc_control_until", None)
+            if state == "leased"
+            else None
+        ),
     )
 
 
@@ -351,6 +399,15 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
     slot.video_requested = bool(row.video_requested)
     slot.video_recording_id = row.video_recording_id
     slot.video_fps = row.video_fps
+    # Watch auth lives only while leased (parked rows must not retain tokens).
+    leased = row.state == "leased"
+    slot.vnc_token = row.vnc_token if leased else None
+    slot.vnc_token_expires_at = row.vnc_token_expires_at if leased else None
+    slot.vnc_control_code_hash = row.vnc_control_code_hash if leased else None
+    slot.vnc_control_code_expires_at = (
+        row.vnc_control_code_expires_at if leased else None
+    )
+    slot.vnc_control_until = row.vnc_control_until if leased else None
     # Prefer live inventory urls; keep cloud watch via cloud_watch_url.
     if row.bound_serial and getattr(slot, "kind", None) == "phone" and not slot.provider:
         from physical_phone_seats import vnc_url_with_udid

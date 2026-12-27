@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Apron Watch</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101216;
+      --bar: rgba(16, 18, 22, 0.88);
+      --border: #2a2f3a;
+      --text: #e8edf5;
+      --muted: #9aa5b8;
+      --accent: #2f81f7;
+      --ok: #238636;
+      --warn: #d29922;
+      --danger: #f85149;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, ubuntu, sans-serif;
+      overflow: hidden;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    #screen {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111;
+      outline: none;
+    }
+    #connecting {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 14px;
+      pointer-events: none;
+    }
+    #connecting[hidden] { display: none; }
+    #bar {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px;
+      background: var(--bar);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      backdrop-filter: blur(6px);
+      font-size: 13px;
+      max-width: calc(100vw - 24px);
+    }
+    #bar[hidden] { display: none; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+      background: #1f2430;
+      color: var(--text);
+    }
+    .badge::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .badge.view::before { background: var(--muted); }
+    .badge.control {
+      background: rgba(35, 134, 54, 0.22);
+      color: #7ee787;
+    }
+    .badge.control::before { background: #3fb950; }
+    .badge.available {
+      background: rgba(47, 129, 247, 0.18);
+      color: #79c0ff;
+    }
+    .badge.available::before { background: #58a6ff; }
+    button {
+      font: inherit;
+      color: var(--text);
+      background: #21262d;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #2b313a; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    #take-control { background: var(--accent); border-color: var(--accent); color: #fff; }
+    #take-control:hover:not(:disabled) { background: #388bfd; }
+    #release-control { border-color: #6e2b26; color: #ffb3ad; }
+    #actions { display: flex; gap: 8px; align-items: center; }
+    #actions[hidden] { display: none; }
+    #code-form {
+      position: fixed;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 21;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--bar);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      backdrop-filter: blur(6px);
+      font-size: 13px;
+      max-width: calc(100vw - 24px);
+    }
+    #code-form[hidden] { display: none; }
+    #code-form label { color: var(--muted); width: 100%; }
+    #code-input {
+      font: inherit;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      width: 13ch;
+      padding: 5px 8px;
+      color: var(--text);
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+    }
+    #feedback {
+      width: 100%;
+      margin: 0;
+      min-height: 1.2em;
+      color: var(--muted);
+    }
+    #feedback.error { color: #ffa198; }
+    #feedback.ok { color: #7ee787; }
+    #ended {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: radial-gradient(circle at 50% 35%, #1b2130 0%, #0c0e12 70%);
+      text-align: center;
+    }
+    body[data-watch-state="ended"] #ended { display: flex; }
+    body[data-watch-state="ended"] #stage,
+    body[data-watch-state="ended"] #bar,
+    body[data-watch-state="ended"] #code-form,
+    body[data-watch-state="ended"] #connecting { display: none !important; }
+    .ended-card {
+      max-width: 560px;
+      padding: 28px 32px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: rgba(17, 20, 27, 0.9);
+    }
+    .ended-card h1 { margin: 0 0 10px; font-size: 22px; }
+    .ended-card p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+  </style>
+</head>
+<body data-watch-state="__WATCH_STATE__">
+  <div id="stage">
+    <div id="screen"></div>
+  </div>
+  <div id="connecting">Connecting…</div>
+
+  <header id="bar" hidden>
+    <span id="badge" class="badge view">View only</span>
+    <div id="actions">
+      <button id="take-control" type="button">Take control</button>
+      <button id="release-control" type="button" hidden>Release control</button>
+    </div>
+  </header>
+
+  <form id="code-form" hidden autocomplete="off">
+    <label for="code-input">One-time control code</label>
+    <input id="code-input" name="code" type="text" inputmode="text"
+           autocomplete="off" autocapitalize="characters" spellcheck="false"
+           maxlength="16" placeholder="ABCD2345" aria-label="One-time control code">
+    <button id="enable-control" type="submit">Enable control</button>
+    <button id="cancel-code" type="button">Cancel</button>
+    <p id="feedback" role="status" aria-live="polite"></p>
+  </form>
+
+  <div id="ended" role="alert">
+    <div class="ended-card">
+      <h1>Lease ended</h1>
+      <p>Lease ended — this watch link expired. Ask for a new watch link.</p>
+    </div>
+  </div>
+
+  <script>
+    window.__APRON_WATCH_STATE__ = "__WATCH_STATE__";
+  </script>
+  <script>
+  (function () {
+    "use strict";
+
+    const token = new URLSearchParams(window.location.search).get("token") || "";
+    const initialState = window.__APRON_WATCH_STATE__ || "ended";
+
+    const body = document.body;
+    const bar = document.getElementById("bar");
+    const badge = document.getElementById("badge");
+    const actions = document.getElementById("actions");
+    const takeBtn = document.getElementById("take-control");
+    const releaseBtn = document.getElementById("release-control");
+    const codeForm = document.getElementById("code-form");
+    const codeInput = document.getElementById("code-input");
+    const enableBtn = document.getElementById("enable-control");
+    const cancelBtn = document.getElementById("cancel-code");
+    const feedback = document.getElementById("feedback");
+    const connecting = document.getElementById("connecting");
+    const screen = document.getElementById("screen");
+
+    let ended = false;
+    let rfb = null;
+    let statusTimer = null;
+    let countdownTimer = null;
+    let reconnectTimer = null;
+    let controlExpiresAt = null;
+    let currentViewonly = true;
+    let posting = false;
+
+    function setFeedback(text, kind) {
+      feedback.textContent = text || "";
+      feedback.className = kind || "";
+    }
+
+    function showEnded() {
+      if (ended) return;
+      ended = true;
+      body.dataset.watchState = "ended";
+      bar.hidden = true;
+      codeForm.hidden = true;
+      connecting.hidden = true;
+      if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (rfb) {
+        const current = rfb;
+        rfb = null;
+        try { current.disconnect(); } catch (e) { /* ignored */ }
+      }
+    }
+
+    function formatCountdown(ms) {
+      const total = Math.max(0, Math.ceil(ms / 1000));
+      const mm = String(Math.floor(total / 60)).padStart(2, "0");
+      const ss = String(total % 60).padStart(2, "0");
+      return mm + ":" + ss;
+    }
+
+    function stopCountdown() {
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+    }
+
+    function updateCountdown() {
+      if (ended) return;
+      if (!controlExpiresAt) return;
+      const remaining = controlExpiresAt - Date.now();
+      if (remaining <= 0) {
+        stopCountdown();
+        refreshStatus();
+        return;
+      }
+      badge.textContent = "Control enabled · " + formatCountdown(remaining);
+    }
+
+    function applyStatus(st) {
+      if (!st || st.state !== "live") {
+        showEnded();
+        return;
+      }
+      currentViewonly = st.viewonly !== false;
+      controlExpiresAt = st.control_expires_at ? Date.parse(st.control_expires_at) : null;
+      if (Number.isNaN(controlExpiresAt)) controlExpiresAt = null;
+
+      bar.hidden = false;
+      badge.className = "badge";
+
+      if (!currentViewonly && controlExpiresAt) {
+        badge.classList.add("control");
+        actions.hidden = false;
+        takeBtn.hidden = true;
+        releaseBtn.hidden = false;
+        codeForm.hidden = true;
+        setFeedback("", "");
+        stopCountdown();
+        updateCountdown();
+        countdownTimer = setInterval(updateCountdown, 500);
+      } else if (!currentViewonly) {
+        badge.classList.add("available");
+        badge.textContent = "Control available";
+        actions.hidden = true;
+        codeForm.hidden = true;
+        setFeedback("", "");
+        stopCountdown();
+      } else {
+        badge.classList.add("view");
+        badge.textContent = "View only";
+        actions.hidden = false;
+        takeBtn.hidden = false;
+        releaseBtn.hidden = true;
+        stopCountdown();
+      }
+    }
+
+    async function fetchStatus() {
+      if (!token) return { state: "ended" };
+      try {
+        const res = await fetch(
+          "/session/watch/status?token=" + encodeURIComponent(token),
+          { cache: "no-store", referrerPolicy: "no-referrer" }
+        );
+        if (!res.ok) return { state: "ended" };
+        return await res.json();
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function refreshStatus() {
+      const st = await fetchStatus();
+      if (st === null) return null;
+      applyStatus(st);
+      return st;
+    }
+
+    async function postControl(payload) {
+      try {
+        const res = await fetch("/session/watch/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+          body: JSON.stringify(payload),
+        });
+        let data = {};
+        try { data = await res.json(); } catch (e) { data = {}; }
+        return { status: res.status, data: data };
+      } catch (e) {
+        return { status: 0, data: {} };
+      }
+    }
+
+    function errorMessage(result) {
+      const data = result.data || {};
+      const err = data.error || "";
+      if (result.status === 0) return "Network error. Try again.";
+      if (err === "watch_ended" || data.state === "ended") return "";
+      if (err === "rate_limited") {
+        const retry = data.retry_after_sec;
+        return "Too many failed attempts." + (retry ? " Try again in " + retry + "s." : "");
+      }
+      if (err === "invalid_control_code") {
+        const left = data.attempts_remaining;
+        if (typeof left === "number" && left > 0) {
+          return "Incorrect code. " + left + " attempt" + (left === 1 ? "" : "s") + " remaining.";
+        }
+        return "Incorrect code. Too many failed attempts.";
+      }
+      if (err === "control_code_expired") return "This control code has expired. Ask for a new code.";
+      if (err === "control_window_expired") return "This watch link has expired. Ask for a new watch link.";
+      if (err === "no_control_code") return "No control code is active. Ask for a new code.";
+      return "Could not enable control.";
+    }
+
+    async function submitCode(event) {
+      event.preventDefault();
+      if (posting) return;
+      const code = codeInput.value.trim();
+      if (!code) {
+        setFeedback("Enter the one-time control code.", "error");
+        codeInput.focus();
+        return;
+      }
+      posting = true;
+      enableBtn.disabled = true;
+      setFeedback("Checking code…", "");
+      const result = await postControl({ token: token, code: code });
+      posting = false;
+      enableBtn.disabled = false;
+      if (result.data && result.data.ok) {
+        codeInput.value = "";
+        codeForm.hidden = true;
+        setFeedback("", "");
+        await refreshStatus();
+        return;
+      }
+      if (result.data && (result.data.error === "watch_ended" || result.data.state === "ended")) {
+        showEnded();
+        return;
+      }
+      const msg = errorMessage(result);
+      if (msg) setFeedback(msg, "error");
+      codeInput.select();
+    }
+
+    async function releaseControl() {
+      if (posting) return;
+      posting = true;
+      releaseBtn.disabled = true;
+      const result = await postControl({ token: token, release: true });
+      posting = false;
+      releaseBtn.disabled = false;
+      if (result.data && (result.data.error === "watch_ended" || result.data.state === "ended")) {
+        showEnded();
+        return;
+      }
+      await refreshStatus();
+    }
+
+    function openCodeForm() {
+      codeForm.hidden = false;
+      setFeedback("", "");
+      codeInput.focus();
+    }
+
+    takeBtn.addEventListener("click", openCodeForm);
+    cancelBtn.addEventListener("click", function () {
+      codeForm.hidden = true;
+      setFeedback("", "");
+    });
+    codeForm.addEventListener("submit", submitCode);
+    releaseBtn.addEventListener("click", releaseControl);
+
+    async function onWsClosed() {
+      if (ended) return;
+      const st = await refreshStatus();
+      if (ended) return;
+      if (!st || st.state !== "live") {
+        showEnded();
+        return;
+      }
+      // Transient disconnect while the lease is still live: try once after a pause.
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(function () {
+          reconnectTimer = null;
+          if (!ended && !rfb) connect();
+        }, 1500);
+      }
+    }
+
+    async function connect() {
+      if (ended || rfb) return;
+      connecting.hidden = false;
+      try {
+        const mod = await import("/core/rfb.js");
+        if (ended) return;
+        const RFB = mod.default || mod.RFB;
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = proto + "//" + window.location.host +
+          "/websockify?token=" + encodeURIComponent(token);
+        rfb = new RFB(screen, wsUrl);
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.focusOnClick = true;
+        rfb.viewOnly = false;
+        rfb.addEventListener("connect", function () {
+          connecting.hidden = true;
+        });
+        rfb.addEventListener("disconnect", function () {
+          connecting.hidden = true;
+          rfb = null;
+          onWsClosed();
+        });
+        rfb.addEventListener("securityfailure", function () {
+          showEnded();
+        });
+      } catch (e) {
+        connecting.textContent = "Could not load noVNC. Retrying…";
+        setTimeout(function () {
+          if (!ended && !rfb) connect();
+        }, 2000);
+      }
+    }
+
+    if (initialState !== "live" || !token) {
+      showEnded();
+      return;
+    }
+
+    bar.hidden = false;
+    badge.textContent = "View only";
+    refreshStatus().then(function (st) {
+      if (ended) return;
+      if (!st || st.state !== "live") {
+        showEnded();
+        return;
+      }
+      connect();
+      statusTimer = setInterval(refreshStatus, 2000);
+    });
+  })();
+  </script>
+</body>
+</html>

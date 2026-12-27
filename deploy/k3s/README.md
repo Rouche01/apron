@@ -164,6 +164,8 @@ Lease `vnc_url` is minted from `GATEWAY_BURST_VNC_BASE` after expanding `{job}` 
 default → http://desk-burst-….localhost/vnc.html?autoconnect=1&resize=scale
 ```
 
+On a leased desktop the gateway appends the per-lease watch view token (`&token=<…>&expires_at=<ISO Z>`); the Ingress must keep the query string intact (no rewrite) — the worker's `:6080` watch server serves a `Lease ended` page for tokenless/expired links and is view-only by default (control code via `POST /v1/sessions/{id}/watch-control`).
+
 The Ingress Host **must** match that hostname. Control `:8000` stays private.
 
 ### Prerequisites

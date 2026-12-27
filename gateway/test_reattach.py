@@ -102,6 +102,20 @@ def test_preserve_state_survives_park_and_reattach():
     assert acq.info.seat_state_status == "ready"
 
 
+def test_reattach_rotates_view_token():
+    pool = _pool()
+    first = pool.lease(kind="desktop", agent_id="a1", job_id="job-tok")
+    assert first is not None and first.vnc_token
+    assert "token=" in first.vnc_url
+    pool.release(first.session_id)
+    assert pool.get_seat("desk1").vnc_token is None  # type: ignore[union-attr]
+
+    again = pool.lease(kind="desktop", agent_id="a1", job_id="job-tok")
+    assert again is not None and again.reattached is True
+    assert again.vnc_token and again.vnc_token != first.vnc_token
+    assert again.vnc_token in again.vnc_url
+
+
 def test_tenant_cannot_reattach_an_unstamped_parked_slot():
     pool = _pool()
     anonymous = pool.lease(kind="desktop", agent_id="a1", job_id="job-1")

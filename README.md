@@ -45,7 +45,7 @@ curl -s -H "Authorization: Bearer $COMPUTER_API_TOKEN" \
 ```
 
 - Gateway: `http://localhost:9000` ([OpenAPI](http://localhost:9000/docs))
-- Desktop Watch: lease `vnc_url` (noVNC on `:6081` / `:6082`)
+- Desktop Watch: lease `vnc_url` (noVNC on `:6081` / `:6082`; carries a per-lease view token — view-only by default, control via `POST /v1/sessions/{id}/watch-control` code in the overlay; never log it)
 
 Default inventory is two warm desktop seats (`gateway/workers.json`).
 

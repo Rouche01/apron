@@ -48,6 +48,14 @@ from billing import (
 )
 from inventory import SeatKind, load_workers
 from lease_state import LeaseStateStore
+from watch_auth import (
+    DEFAULT_CONTROL_CODE_TTL_SEC,
+    DEFAULT_CONTROL_TTL_SEC,
+    format_utc,
+    generate_control_code,
+    hash_control_code,
+    scrub_vnc_url,
+)
 from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
@@ -304,17 +312,66 @@ def _finish_seat_state_exports() -> None:
             pool.destroy_ephemeral(item.destroy_handle)
 
 
+def _finish_pending_watch_revocations() -> None:
+    """Revoke watch view tokens queued by park / lease-TTL expiry (best effort)."""
+    for item in pool.drain_watch_revocations():
+        ok = pool.revoke_watch_token(item.worker_url, token=item.token)
+        logger.info(
+            "watch revocation session=%s worker=%s ok=%s",
+            item.session_id,
+            item.worker_url,
+            ok,
+        )
+
+
+# Bounded round-robin cursor for reaper watch-token re-push probes.
+_watch_repush_cursor = 0
+
+
+def _repush_missing_watch_tokens(*, max_checks: int = 8) -> int:
+    """Re-push view tokens lost by a restarted worker.
+
+    Worker /health reports `watch_token_present` (Phase B). Missing field or
+    unreachable health = unknown (old worker) → no action. Bounded per tick.
+    """
+    global _watch_repush_cursor
+    entries = pool.leased_watch_tokens()
+    if not entries:
+        return 0
+    count = min(max(1, max_checks), len(entries))
+    start = _watch_repush_cursor % len(entries)
+    window = [entries[(start + i) % len(entries)] for i in range(count)]
+    _watch_repush_cursor = (start + count) % len(entries)
+    pushed = 0
+    for entry in window:
+        present = pool.worker_watch_token_present(entry.worker_url)
+        if present is not False:
+            continue
+        ok = pool.push_watch_token(entry.worker_url, entry.token, entry.expires_at)
+        pushed += 1
+        logger.info(
+            "watch token re-push session=%s seat=%s worker=%s ok=%s",
+            entry.session_id,
+            entry.seat_id,
+            entry.worker_url,
+            ok,
+        )
+    return pushed
+
+
 def _reap_cycle() -> None:
     """One reaper tick: sweep parks, pull videos, finalize journals, TTL sweep."""
     # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
     urls = pool.sweep_expired()
     _finish_pending_videos()
     _finish_seat_state_exports()
+    _finish_pending_watch_revocations()
     for sid in pool.drain_recording_finalizes():
         recordings.finalize(sid)
     for worker_url in urls:
         logger.info("parked idle TTL; recycling worker %s", worker_url)
         pool.reset_worker(worker_url)
+    _repush_missing_watch_tokens()
     for sid in recordings.sweep():
         logger.info("recording TTL swept session=%s", sid)
 
@@ -401,7 +458,7 @@ async def lifespan(_app: FastAPI):
             w.kind,
             w.provider or "-",
             w.url,
-            w.vnc_url,
+            scrub_vnc_url(w.vnc_url),
         )
     yield
     stop.set()
@@ -557,6 +614,8 @@ class LeaseResponse(BaseModel):
     session_id: str
     api_base: str
     vnc_url: str
+    vnc_token: str | None = None
+    vnc_token_expires_at: datetime | None = None
     expires_at: datetime
     kind: SeatKind = "desktop"
     seat_id: str | None = None
@@ -623,6 +682,8 @@ def _lease_response(info) -> LeaseResponse:
         session_id=info.session_id,
         api_base=_api_base(info.session_id),
         vnc_url=info.vnc_url,
+        vnc_token=getattr(info, "vnc_token", None),
+        vnc_token_expires_at=getattr(info, "vnc_token_expires_at", None),
         expires_at=info.expires_at,
         kind=info.kind,
         seat_id=info.seat_id or None,
@@ -635,6 +696,56 @@ def _lease_response(info) -> LeaseResponse:
         preserve_state=bool(getattr(info, "preserve_state", False)),
         seat_state_status=seat_status,
         seat_work_max_bytes=getattr(info, "seat_work_max_bytes", None),
+    )
+
+
+def _push_watch_token_values(
+    *,
+    session_id: str,
+    seat_id: str | None,
+    worker_base_url: str,
+    kind: str | None,
+    token: str | None,
+    expires_at: datetime | None,
+) -> bool:
+    """Push a desktop view token; best effort (pool logs failures)."""
+    if kind != "desktop" or not token:
+        return False
+    ok = pool.push_watch_token(worker_base_url, token, expires_at)
+    if ok:
+        logger.info(
+            "watch token pushed session=%s seat=%s expires_at=%s",
+            session_id,
+            seat_id,
+            format_utc(expires_at),
+        )
+    return ok
+
+
+def _push_lease_watch_token(info) -> bool:
+    """Push per-lease desktop view token synchronously before returning a lease.
+
+    The worker also enforces the absolute `vnc_token_expires_at` and the reaper
+    re-pushes if a worker restarted.
+    """
+    return _push_watch_token_values(
+        session_id=info.session_id,
+        seat_id=getattr(info, "seat_id", None),
+        worker_base_url=info.worker_base_url,
+        kind=getattr(info, "kind", None),
+        token=getattr(info, "vnc_token", None),
+        expires_at=getattr(info, "vnc_token_expires_at", None),
+    )
+
+
+def _push_slot_watch_token(slot) -> bool:
+    return _push_watch_token_values(
+        session_id=getattr(slot, "session_id", None) or "-",
+        seat_id=getattr(slot, "seat_id", None),
+        worker_base_url=slot.base_url,
+        kind=getattr(slot, "kind", None),
+        token=getattr(slot, "vnc_token", None),
+        expires_at=getattr(slot, "vnc_token_expires_at", None),
     )
 
 
@@ -744,10 +855,22 @@ def _prepare_seat(session_id: str, workspace_id: str | None) -> None:
     if restore_attempted and not restored:
         pool.set_seat_state_status(session_id, "error")
 
+    begin_body: dict[str, Any] = {}
+    slot = pool.held_worker(session_id)
+    if (
+        slot is not None
+        and slot.kind == "desktop"
+        and slot.vnc_token
+        and slot.vnc_token_expires_at is not None
+    ):
+        begin_body = {
+            "vnc_token": slot.vnc_token,
+            "vnc_token_expires_at": format_utc(slot.vnc_token_expires_at),
+        }
     status, data = pool.proxy_post(
         session_id,
         "/session/begin",
-        {},
+        begin_body,
         timeout=_WORK_IO_TIMEOUT,
         allow_parked=True,
     )
@@ -1608,6 +1731,9 @@ def create_session(
                 "burst_in_use": pool.burst_count_for(kind),
             },
         )
+    # Synchronous per-lease watch token push (before begin / lease response).
+    if info.kind == "desktop":
+        _push_lease_watch_token(info)
     recording = _start_recording_for_lease(
         info, record=body.record, tenant_id=tenant_id
     )
@@ -1676,6 +1802,8 @@ def heartbeat(session_id: str, ctx: TenantDep, body: HeartbeatRequest = Heartbea
     info = pool.heartbeat(session_id, ttl_sec=ctx.clamp_ttl_sec(body.ttl_sec))
     if not info:
         raise HTTPException(status_code=404, detail="session not found or expired")
+    if info.kind == "desktop" and getattr(info, "vnc_token", None):
+        _push_lease_watch_token(info)
     return _lease_response(info)
 
 
@@ -1701,6 +1829,7 @@ def acquire_session(
     result.info.record_video = _start_video_for_lease(
         result.info, requested=None, tenant_id=tenant_id
     )
+    _push_lease_watch_token(result.info)
     logger.info(
         "acquired session=%s worker=%s record_video=%s",
         session_id,
@@ -1735,6 +1864,9 @@ def delete_session(
     info = pool.release(session_id)
     if not info:
         raise HTTPException(status_code=404, detail="session not found or expired")
+    # Desktop soft park: revoke the watch token on the worker (queued by release).
+    if info.kind == "desktop":
+        _finish_pending_watch_revocations()
     # Park ends the video segment: stop + pull + store before finalizing.
     video = pool.take_video_recording(session_id)
     _finish_video(session_id, worker_url=info.worker_base_url, handle=video)
@@ -1798,6 +1930,137 @@ def _recycle_session(
         if export_err:
             body["seat_state_error"] = export_err
     return body
+
+
+class WatchControlBody(BaseModel):
+    """Arm a one-time watch control code (does NOT enable x11vnc interaction)."""
+
+    enabled: bool = Field(
+        description=(
+            "true: arm a short one-time control code for this leased desktop "
+            "(entered in the watch overlay to enable interaction); "
+            "false: revoke/disable any armed or active control."
+        )
+    )
+    ttl_sec: int | None = Field(
+        default=None,
+        ge=30,
+        le=3600,
+        description=(
+            "Control-active TTL once the overlay activates the code "
+            f"(default {DEFAULT_CONTROL_TTL_SEC}s; capped by lease expiry)."
+        ),
+    )
+
+
+def _watch_control_access_error(error: str | None) -> HTTPException | None:
+    if error == "not_found":
+        return HTTPException(status_code=404, detail="session not found or expired")
+    if error == "not_desktop":
+        return HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "error": "watch control is desktop-only",
+                "code": "watch_control_desktop_only",
+            },
+        )
+    return None
+
+
+@app.post("/v1/sessions/{session_id}/watch-control", tags=["sessions"])
+def watch_control(
+    session_id: str, ctx: TenantDep, body: WatchControlBody
+):
+    """Arm a one-time control code or disable watch control (arm-code semantics).
+
+    `enabled: true` issues a short human-typeable code, stores only its SHA-256
+    hash + expiry on the lease slot, pushes hash+expiry to the worker, and
+    returns the plain code once. It does NOT enable interactive x11vnc: the
+    overlay must present the code to the worker to activate control for
+    `ttl_sec` (single-use; re-arm to re-enable). `enabled: false` clears the
+    armed/active control and tells the worker to revert to view-only.
+    """
+    _require_session_access(ctx, session_id)
+    tenant_id = None if ctx.is_ops else ctx.id
+    if not body.enabled:
+        result = pool.disable_watch_control(session_id)
+        err = _watch_control_access_error(result.error)
+        if err is not None:
+            raise err
+        target = result.target
+        assert target is not None
+        ok = pool.push_watch_control(target.worker_url, {"enabled": False})
+        logger.info(
+            "watch control disabled session=%s seat=%s tenant=%s worker_ok=%s",
+            session_id,
+            target.seat_id,
+            tenant_id or "-",
+            ok,
+        )
+        return {"ok": True, "enabled": False, "session_id": session_id}
+
+    ttl_sec = (
+        body.ttl_sec if body.ttl_sec is not None else DEFAULT_CONTROL_TTL_SEC
+    )
+    code = generate_control_code()
+    code_hash = hash_control_code(code)
+    arm_result = pool.arm_watch_control(
+        session_id,
+        code_hash=code_hash,
+        ttl_sec=ttl_sec,
+        code_ttl_sec=DEFAULT_CONTROL_CODE_TTL_SEC,
+    )
+    err = _watch_control_access_error(arm_result.error)
+    if err is not None:
+        raise err
+    arm = arm_result.arm
+    assert arm is not None
+    worker_body = {
+        "enabled": True,
+        "vnc_control_code_hash": arm.code_hash,
+        "vnc_control_code_expires_at": format_utc(arm.code_expires_at),
+        "vnc_control_until": format_utc(arm.control_until),
+        "ttl_sec": arm.ttl_sec,
+    }
+    ok = pool.push_watch_control(arm.worker_url, worker_body)
+    if not ok:
+        # Fail closed on arm: a code the worker did not receive cannot activate.
+        pool.disable_watch_control(session_id, expected_hash=arm.code_hash)
+        logger.warning(
+            "watch control arm failed session=%s seat=%s tenant=%s worker=%s",
+            session_id,
+            arm.seat_id,
+            tenant_id or "-",
+            arm.worker_url,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "ok": False,
+                "error": "worker rejected watch control arm",
+                "code": "watch_control_push_failed",
+            },
+        )
+    logger.info(
+        "watch control armed session=%s seat=%s tenant=%s expires_at=%s "
+        "code_expires_at=%s ttl_sec=%s",
+        session_id,
+        arm.seat_id,
+        tenant_id or "-",
+        format_utc(arm.control_until),
+        format_utc(arm.code_expires_at),
+        arm.ttl_sec,
+    )
+    return {
+        "ok": True,
+        "enabled": True,
+        "session_id": session_id,
+        "control_code": code,
+        "expires_at": format_utc(arm.control_until),
+        "code_expires_at": format_utc(arm.code_expires_at),
+        "ttl_sec": arm.ttl_sec,
+    }
 
 
 class RecycleBody(BaseModel):
@@ -1931,6 +2194,10 @@ def reset_session(session_id: str, ctx: TenantDep):
     status, data = pool.proxy_post(session_id, "/session/reset", {})
     if status >= 400:
         raise HTTPException(status_code=status, detail=data)
+    # Worker reset clears watch state (Phase B); re-push the live lease token.
+    slot = pool.worker_for(session_id)
+    if slot is not None:
+        _push_slot_watch_token(slot)
     return data
 
 

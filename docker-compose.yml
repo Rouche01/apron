@@ -30,6 +30,9 @@ x-desktop-worker: &desktop-worker
     SEAT_WORK_MAX_BYTES: ${SEAT_WORK_MAX_BYTES:-268435456}
     # Read-only fixtures copied into SEAT_WORK_DIR on boot and after hard recycle.
     SEAT_SEED_DIR: ${SEAT_SEED_DIR:-/opt/apron-seed}
+    # Desktop Watch: view-only by default (token auth always required).
+    # Set VNC_VIEWONLY=0 for the historical interactive default (dev/self-host).
+    VNC_VIEWONLY: ${VNC_VIEWONLY:-1}
   volumes:
     # Temporary seed (no upload API yet). Wipe-on-recycle re-copies from here.
     - ${SEAT_SEED_HOST_DIR:-./demos/fixtures/seat-work-seed}:/opt/apron-seed:ro

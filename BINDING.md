@@ -27,7 +27,7 @@ Seat **kind** (inventory JSON via `WORKER_INVENTORY_PATH`): `desktop` (default) 
 
 Lease TTL expiry **parks** (does not wipe). Use recycle when the job is truly finished so the next unrelated lease gets a clean browser.
 
-Workers use a dedicated `relay-agent` Firefox profile; hard `/session/reset` (recycle) wipes the whole profile (cookies, history, localStorage) and rewrites the bundled `user.js` so session-restore artifacts and prior-lease data do not leak, and “Restore Session” does not appear (a restored `preserve_state` snapshot reopens tabs via `startup.page=3` instead). Firefox starts **lazily on each fresh desktop lease** (`POST /session/begin`, ~2–4 s cold start): a free seat's Watch shows the bare desktop until someone leases it, and `/session/reset` leaves Firefox stopped.
+Workers use a dedicated `relay-agent` Firefox profile; hard `/session/reset` (recycle) wipes the whole profile (cookies, history, localStorage) and rewrites the bundled `user.js` so session-restore artifacts and prior-lease data do not leak, and “Restore Session” does not appear (a restored `preserve_state` snapshot reopens tabs via `startup.page=3` instead). Firefox starts **lazily on each fresh desktop lease** (`POST /session/begin`, ~2–4 s cold start): a freshly leased seat's Watch shows the bare desktop until `begin` finishes (free seats have no live Watch token), and `/session/reset` leaves Firefox stopped.
 
 ## 1. Auth
 
@@ -125,6 +125,28 @@ curl -s -H "$AUTH" "$GW/v1/recordings/$SID" | jq '.meta, (.events|length), .vide
 ```
 
 When the pool has no **free** workers of the requested `kind` (parked seats do not count as free), `POST /v1/sessions` returns **503** — retry, acquire an existing park, or wait for recycle / parked TTL.
+
+### Watch (human HITL — desktop vs phone)
+
+`vnc_url` from a lease response is the human Watch link. **Treat it as a secret capability and never log it** (gateway/watch-server logs redact the token; proxy access logs may still record the query).
+
+- **Desktop — token-auth, view-only by default.** The leased `vnc_url` carries a short-lived per-lease view token (`token=…&expires_at=…` appended to the inventory URL, preserving existing query params; also returned as `vnc_token` / `vnc_token_expires_at` on `LeaseResponse`). It rotates on `acquire` / reattach and is revoked on park, recycle, lease-TTL expiry, and the parked-idle sweep — the open page switches to `Lease ended` and active viewer sockets drop. `GET /v1/seats` shows tokenless `vnc_url`s for free/parked seats (leased desktops add `vnc_token_expires_at`, `vnc_control_code_expires_at`, `vnc_control_until`).
+- **Control is arm → code, entered in the overlay.** The view token can never enable control. Arm a one-time code with the authenticated API, show it to the human, and have them enter it under **Take control** in the Watch overlay (interactive for `ttl_sec`, default 300, 30–3600; auto-reverts to view-only on timeout, release, or lease end):
+
+```bash
+# Arm a control code (shown ONCE in the response — never log or persist it)
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"ttl_sec":300}' \
+  "$GW/v1/sessions/$SID/watch-control" | jq '{control_code, expires_at, code_expires_at}'
+
+# Revoke armed or active control now
+curl -s -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"enabled":false}' "$GW/v1/sessions/$SID/watch-control"
+```
+
+  Arm errors: **404** unknown/expired or cross-tenant session; **400** `watch_control_desktop_only`; **502** `watch_control_push_failed` (fail-closed). Single-use activation, code TTL, and failed-attempt rate limiting are enforced worker-side.
+- **Phone — unchanged.** Physical scrcpy-web (`/watch.html?udid=`) and cloud provider `watch_url` are static-URL, read-only HITL with no per-lease token (documented follow-up); drive the phone via `POST …/action` or the physical device.
+- **MCP / client helpers:** `@useapron/mcp` ≥0.4.1 strips `token` / `expires_at` from parked `vnc_url` values (`apron_park` / `apron_status`); leased URLs pass through as-is. There is no MCP tool for `watch-control` yet — call the gateway API. Full contract: [`docs/v1.md`](docs/v1.md) **Desktop Watch (noVNC) auth**.
 
 ## 3. Serial leases (same job)
 
@@ -603,8 +625,8 @@ try {
 
 - Prefer `lease.api_base` from the lease response as the session prefix.
 - Send `X-Job-Id` (or body `job_id`) so serial steps can reattach and logs correlate.
-- Open `vnc_url` for human watch / HITL; do not expose worker `:8000` publicly.
+- Open `vnc_url` for human watch / HITL; do not expose worker `:8000` publicly. Desktop Watch is token-auth and view-only by default (control via `watch-control` code + overlay); never log `vnc_url` / `vnc_token` / control codes.
 - `/health` and `/ready` report `free` / `leased` / `parked` — only **free** seats accept unrelated new leases.
-- `GET /v1/seats` (auth) lists each worker with `id`, `kind`, `state`, `session_id`, `vnc_url`, `job_id` so operators can Watch / Acquire / Recycle abandoned parks without guessing ids. After deploy, check `vnc_url`s match this environment (localhost vs `.hsv`).
+- `GET /v1/seats` (auth) lists each worker with `id`, `kind`, `state`, `session_id`, `vnc_url`, `job_id` so operators can Watch / Acquire / Recycle abandoned parks without guessing ids. A leased desktop's `vnc_url` includes the per-lease `token`/`expires_at`; free and parked seats show tokenless URLs. After deploy, check `vnc_url`s match this environment (localhost vs `.hsv`).
 - Inventory is selected by `WORKER_INVENTORY_FILE` in `.env`; gateway logs every seat at startup and refuses to start if the file mount is missing.
 - Compose: `docker compose up --build` then bind against port **9000**.

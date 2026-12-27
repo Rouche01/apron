@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from watch_auth import watch_url_with_token
 from workers.base import WorkerFactoryError
 from workers.k3s import DEFAULT_VNC_BASE, K3sWorkerFactory
 
@@ -66,6 +69,22 @@ def test_vnc_host_invalid_raises():
     with pytest.raises(WorkerFactoryError) as ei:
         factory._vnc_host(seat_id="x", job_name="x")
     assert ei.value.code == "vnc_host_invalid"
+
+
+def test_k3s_desktop_url_accepts_watch_token_preserving_query(monkeypatch):
+    monkeypatch.delenv("GATEWAY_BURST_VNC_BASE", raising=False)
+    factory = K3sWorkerFactory()
+    base = factory._desktop_vnc_url(seat_id="desk-burst-1", job_name="desk-burst-1")
+    url = watch_url_with_token(
+        base,
+        token="tok-abc",
+        expires_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    q = parse_qs(urlparse(url).query, keep_blank_values=True)
+    assert q["autoconnect"] == ["1"]
+    assert q["resize"] == ["scale"]
+    assert q["token"] == ["tok-abc"]
+    assert q["expires_at"] == ["2026-01-01T00:00:00Z"]
 
 
 def test_desktop_template_has_ingress_novnc_only():

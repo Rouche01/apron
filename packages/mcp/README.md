@@ -72,6 +72,8 @@ Cursor / Claude Desktop (`mcpServers`):
 
 **Preserving browser state (`preserve_state`):** opt-in, desktop only, requires `workspace_id`. On recycle (and when a parked seat expires past `PARKED_TTL_SEC`) the gateway snapshots the Firefox profile (cookies, logins, open tabs) into the workspace's reserved `seat-state/` blob and restores it on the next fresh lease of that workspace. Not exported on park. **Credentials warning:** browser cookies/logins are persisted (not encrypted at rest) for the workspace TTL — only enable when the user wants the session to survive. Fresh desktop claims start Firefox lazily after the gateway decides whether to restore (`seat_state_status` reports `none|restoring|ready|error`).
 
+**Watch URL (`vnc_url`):** a desktop lease's `vnc_url` carries a short-lived per-lease view token (`token` + `expires_at` query params). `apron_lease` / `apron_acquire` / `apron_status` surface it as-is so the host can open it in a browser — **treat it as a secret and never log it**. Desktop Watch is view-only by default (the token cannot enable input); from `@useapron/mcp` 0.4.1, parked `vnc_url` values omit `token` / `expires_at` (the capability is dead once parked), while leased URLs pass through unchanged. There is no MCP tool for `POST /v1/sessions/{id}/watch-control` yet — arm a one-time control code through the gateway API and have the human enter it in the Watch overlay. Phone Watch (`scrcpy-web` / cloud `watch_url`) is unchanged.
+
 ## Tools
 
 Lifecycle, desktop + phone computer, and workspace tools are implemented. Host snippets and the resume-after-park recipe: [`BINDING.md`](../../BINDING.md) §8.

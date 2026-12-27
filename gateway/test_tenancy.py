@@ -325,6 +325,11 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(app_mod, "pool", fake)
     monkeypatch.setattr(fake, "proxy_get", lambda *a, **k: (200, {"image": "YQ=="}))
     monkeypatch.setattr(fake, "proxy_post", lambda *a, **k: (200, {"ok": True}))
+    monkeypatch.setattr(
+        fake,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
 
     return TestClient(app_mod.app), store
 
@@ -427,6 +432,11 @@ def capped_tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(app_mod, "pool", fake)
     monkeypatch.setattr(fake, "proxy_post", lambda *a, **k: (200, {"ok": True}))
+    monkeypatch.setattr(
+        fake,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
     return TestClient(app_mod.app), fake
 
 

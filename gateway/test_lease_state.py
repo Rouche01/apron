@@ -53,6 +53,11 @@ def test_store_round_trip(tmp_path: Path):
         vnc_url="http://vnc/1",
         attached_workspace_id="ws-1",
         workspace_auto_export=True,
+        vnc_token="view-token-1",
+        vnc_token_expires_at=now + timedelta(seconds=600),
+        vnc_control_code_hash="a" * 64,
+        vnc_control_code_expires_at=now + timedelta(seconds=300),
+        vnc_control_until=now + timedelta(seconds=600),
     )
     store.write_rows([row])
     loaded = store.load()
@@ -63,6 +68,13 @@ def test_store_round_trip(tmp_path: Path):
     assert loaded["desk1"].expires_at is not None
     assert loaded["desk1"].attached_workspace_id == "ws-1"
     assert loaded["desk1"].workspace_auto_export is True
+    assert loaded["desk1"].vnc_token == "view-token-1"
+    assert loaded["desk1"].vnc_token_expires_at == now + timedelta(seconds=600)
+    assert loaded["desk1"].vnc_control_code_hash == "a" * 64
+    assert loaded["desk1"].vnc_control_code_expires_at == now + timedelta(
+        seconds=300
+    )
+    assert loaded["desk1"].vnc_control_until == now + timedelta(seconds=600)
 
 
 def test_store_drops_corrupt_rows(tmp_path: Path):
