@@ -336,8 +336,13 @@ export function registerLifecycleTools(
       if (!result.success) {
         return mapClientError(result, { tool: "apron_recycle" });
       }
-      const returnedId = result.data?.session_id;
+      // Pass the gateway recycle body through (ok, seat_state_exported,
+      // seat_state_error) while guaranteeing the local result keys.
+      const data = result.data ?? {};
+      const returnedId = data.session_id;
       return jsonResult({
+        ...data,
+        ok: typeof data.ok === "boolean" ? data.ok : true,
         recycled: true,
         session_id:
           typeof returnedId === "string" && returnedId.trim()

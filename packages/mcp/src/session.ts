@@ -315,6 +315,36 @@ function seatStateStatusField(value: unknown): SeatStateStatus | null {
     : null;
 }
 
+/**
+ * Strip per-lease watch credentials (`token`, `expires_at`) from a parked
+ * `vnc_url`. The gateway revokes the view token on park, so a parked session
+ * must never surface the stale credential; all other query params stay intact.
+ */
+function stripParkedVncCredentials(url: string | null): string | null {
+  if (!url) return url;
+  const hashIndex = url.indexOf("#");
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  const queryIndex = base.indexOf("?");
+  if (queryIndex < 0) return url;
+  const path = base.slice(0, queryIndex);
+  const params = base
+    .slice(queryIndex + 1)
+    .split("&")
+    .filter((part) => {
+      if (!part) return false;
+      const rawKey = part.split("=", 1)[0] ?? "";
+      let key = rawKey;
+      try {
+        key = decodeURIComponent(rawKey);
+      } catch {
+        /* keep the raw key when it is not valid percent-encoding */
+      }
+      return key !== "token" && key !== "expires_at";
+    });
+  return `${path}${params.length ? `?${params.join("&")}` : ""}${hash}`;
+}
+
 function stateFileKey(gatewayUrl: string, jobId: string): string {
   return createHash("sha256")
     .update(`${gatewayUrl}|${jobId}`)
@@ -509,11 +539,11 @@ export class StickySession {
   }
 
   getVncUrl(): string | null {
-    return (
-      this.active?.vnc_url ??
+    if (this.active?.vnc_url) return this.active.vnc_url;
+    return stripParkedVncCredentials(
       this.parked?.vnc_url ??
-      this.engineGetters()?.getVncUrl?.() ??
-      null
+        this.engineGetters()?.getVncUrl?.() ??
+        null
     );
   }
 
@@ -1390,7 +1420,9 @@ export class StickySession {
       session_id: stringField(data?.session_id) ?? active.session_id,
       kind: active.kind,
       seat_id: active.seat_id,
-      vnc_url: stringField(data?.vnc_url) ?? active.vnc_url,
+      vnc_url: stripParkedVncCredentials(
+        stringField(data?.vnc_url) ?? active.vnc_url
+      ),
       agent_id: active.agent_id,
       job_id: active.job_id,
     };

@@ -68,7 +68,7 @@ Cursor / Claude Desktop (`mcpServers`):
 
 **Golden recipe:** `apron_workspace_create` → `apron_lease { workspace_id, workspace_auto_export: true }` → work → `apron_recycle`. Attaching a workspace up front makes recycle-on-exit survive your files; autonomous exit (`APRON_ON_EXIT=recycle`, phone always) frees the seat when the host ends.
 
-**Releasing:** `apron_park` = pause (seat stays warm and holds a seat slot until `PARKED_TTL_SEC`; `apron_acquire` resumes); `apron_recycle` = done (wipes state and frees the seat now). Announce every release and prefer recycle when the user is finished.
+**Releasing:** `apron_park` = pause (seat stays warm and holds a seat slot until `PARKED_TTL_SEC`; `apron_acquire` resumes); `apron_recycle` = done (wipes state and frees the seat now) and reports the snapshot export in its result (`seat_state_exported`, plus `seat_state_error` on failure) when a `preserve_state` export was attempted. Parked `vnc_url` values omit per-lease `token` / `expires_at` query params; leased URLs are passed through unchanged. Announce every release and prefer recycle when the user is finished.
 
 **Preserving browser state (`preserve_state`):** opt-in, desktop only, requires `workspace_id`. On recycle (and when a parked seat expires past `PARKED_TTL_SEC`) the gateway snapshots the Firefox profile (cookies, logins, open tabs) into the workspace's reserved `seat-state/` blob and restores it on the next fresh lease of that workspace. Not exported on park. **Credentials warning:** browser cookies/logins are persisted (not encrypted at rest) for the workspace TTL — only enable when the user wants the session to survive. Fresh desktop claims start Firefox lazily after the gateway decides whether to restore (`seat_state_status` reports `none|restoring|ready|error`).
 
@@ -83,7 +83,7 @@ Lifecycle, desktop + phone computer, and workspace tools are implemented. Host s
 | `apron_heartbeat` | Available — extend the active lease TTL (auto-heartbeat is on by default) |
 | `apron_park` | Available — pause: soft-release the seat, keep it warm and remember the parked session id (holds a seat slot until `PARKED_TTL_SEC`); does not export or wipe the profile |
 | `apron_acquire` | Available — re-lease a parked seat (defaults to the parked id remembered by this process, or persisted state with an explicit stable `job_id`) |
-| `apron_recycle` | Available — done: hard wipe + free the seat now; durable workspaces survive; with `preserve_state`, exports the Firefox profile to the attached workspace first |
+| `apron_recycle` | Available — done: hard wipe + free the seat now; durable workspaces survive; with `preserve_state`, exports the Firefox profile to the attached workspace first and returns the gateway result (`ok`, `recycled: true`, `session_id`, plus `seat_state_exported` / `seat_state_error` when an export was attempted) |
 | `apron_reset` | Available — reset the active lease's browser/session state without releasing it (`POST /v1/sessions/{id}/reset`); requires an active lease |
 | `apron_status` | Available — sticky session metadata (leased/parked/idle, `vnc_url`, workspace, `preserve_state`, `seat_state_status`, `recording` / `record_video`) |
 | `computer_screenshot` | Available — PNG image content block + short session-info text block (request sparingly: screenshots are token-heavy) |

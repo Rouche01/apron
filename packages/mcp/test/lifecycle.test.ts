@@ -367,6 +367,7 @@ describe("apron lifecycle tools", () => {
       const parked = await callJson(client, "apron_park");
       assert.equal(parked.parked, true);
       assert.equal(parked.session_id, "sess-1");
+      assert.equal(parked.vnc_url, "http://localhost:6081/vnc.html");
       assert.deepEqual(releaseCalls, ["park"]);
       const parkedStatus = await callJson(client, "apron_status");
       assert.equal(parkedStatus.state, "parked");
@@ -391,6 +392,154 @@ describe("apron lifecycle tools", () => {
       assert.equal(afterRecycle.state, "idle");
       assert.equal(afterRecycle.parked_session_id, null);
       assert.equal(existsSync(session.getStateFilePath()), false);
+    } finally {
+      await close();
+    }
+  });
+
+  it("apron_recycle passes through seat_state_exported and seat_state_error while keeping existing keys", async () => {
+    const recycleResponses = [
+      {
+        status: 200,
+        json: {
+          ok: true,
+          session_id: "sess-snap",
+          recycled: true,
+          seat_state_exported: true,
+        },
+      },
+      {
+        status: 200,
+        json: {
+          ok: true,
+          session_id: "sess-snap",
+          recycled: true,
+          seat_state_exported: false,
+          seat_state_error: "seat state export failed: workspace missing",
+        },
+      },
+      {
+        status: 200,
+        json: { ok: true, session_id: "sess-snap", recycled: true },
+      },
+    ];
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: leaseJson("sess-snap", {
+          workspace_id: "ws-snap",
+          workspace_status: "ready",
+          preserve_state: true,
+          seat_state_status: "ready",
+        }),
+      }),
+      "DELETE /v1/sessions/sess-snap": ({ search }) => {
+        if (search.includes("recycle=true")) {
+          return recycleResponses.shift()!;
+        }
+        return {
+          status: 200,
+          json: { ok: true, parked: true, session_id: "sess-snap" },
+        };
+      },
+    });
+    const session = createSession(fetchImpl);
+    const { client, close } = await connectServer(session);
+    try {
+      const leaseOptions = {
+        workspace_id: "ws-snap",
+        preserve_state: true,
+      };
+
+      await callJson(client, "apron_lease", leaseOptions);
+      const status = await callJson(client, "apron_status");
+      assert.equal(status.preserve_state, true);
+      assert.equal(status.seat_state_status, "ready");
+
+      const exported = await callJson(client, "apron_recycle");
+      assert.deepEqual(exported, {
+        ok: true,
+        recycled: true,
+        session_id: "sess-snap",
+        seat_state_exported: true,
+      });
+
+      await callJson(client, "apron_lease", leaseOptions);
+      const exportFailed = await callJson(client, "apron_recycle");
+      assert.deepEqual(exportFailed, {
+        ok: true,
+        recycled: true,
+        session_id: "sess-snap",
+        seat_state_exported: false,
+        seat_state_error: "seat state export failed: workspace missing",
+      });
+
+      await callJson(client, "apron_lease");
+      const noExport = await callJson(client, "apron_recycle");
+      assert.deepEqual(noExport, {
+        ok: true,
+        recycled: true,
+        session_id: "sess-snap",
+      });
+      assert.equal("seat_state_exported" in noExport, false);
+      assert.equal("seat_state_error" in noExport, false);
+    } finally {
+      await close();
+    }
+  });
+
+  it("strips ephemeral watch credentials from parked vnc_url but keeps leased URLs intact", async () => {
+    const leasedVncUrl =
+      "http://localhost:6081/watch.html?autoconnect=1&resize=scale&path=&token=view-token-1&expires_at=2099-01-01T00:00:00Z";
+    const rotatedVncUrl =
+      "http://localhost:6081/watch.html?autoconnect=1&resize=scale&path=&token=view-token-2&expires_at=2099-01-01T00:05:00Z";
+    const strippedVncUrl =
+      "http://localhost:6081/watch.html?autoconnect=1&resize=scale&path=";
+    const fetchImpl = mockGateway({
+      "POST /v1/sessions": () => ({
+        status: 200,
+        json: leaseJson("sess-vnc", { vnc_url: leasedVncUrl }),
+      }),
+      "DELETE /v1/sessions/sess-vnc": ({ search }) => {
+        if (search.includes("recycle=true")) {
+          return {
+            status: 200,
+            json: { ok: true, session_id: "sess-vnc", recycled: true },
+          };
+        }
+        return {
+          status: 200,
+          json: { ok: true, parked: true, session_id: "sess-vnc" },
+        };
+      },
+      "POST /v1/sessions/sess-vnc/acquire": () => ({
+        status: 200,
+        json: leaseJson("sess-vnc", { vnc_url: rotatedVncUrl }),
+      }),
+    });
+    const session = createSession(fetchImpl);
+    const { client, close } = await connectServer(session);
+    try {
+      const leased = await callJson(client, "apron_lease");
+      assert.equal(leased.vnc_url, leasedVncUrl);
+      assert.equal((await callJson(client, "apron_status")).vnc_url, leasedVncUrl);
+
+      const parked = await callJson(client, "apron_park");
+      assert.equal(parked.vnc_url, strippedVncUrl);
+      assert.equal(String(parked.vnc_url).includes("token="), false);
+      const parkedStatus = await callJson(client, "apron_status");
+      assert.equal(parkedStatus.state, "parked");
+      assert.equal(parkedStatus.vnc_url, strippedVncUrl);
+      assert.equal(String(parkedStatus.vnc_url).includes("expires_at="), false);
+
+      const acquired = await callJson(client, "apron_acquire");
+      assert.equal(acquired.vnc_url, rotatedVncUrl);
+      assert.equal(
+        (await callJson(client, "apron_status")).vnc_url,
+        rotatedVncUrl
+      );
+
+      await callJson(client, "apron_recycle");
     } finally {
       await close();
     }
