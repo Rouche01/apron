@@ -54,14 +54,17 @@
         </div>
       </form>
       <p class="muted small">
-        Same-origin only &mdash; requests go to <span id="login-origin"></span>. Read-only
-        dashboard: inspect seats, workspaces, artifacts and recordings. Mutations stay on the
-        HTTP API (<a href="/docs" target="_blank" rel="noopener noreferrer">/docs</a>).
+        Same-origin only &mdash; requests go to <span id="login-origin"></span>. Dashboard for
+        inspecting seats, workspaces, artifacts and recordings, plus guarded actions (workspace
+        fork/delete, session recycle, watch-control arm/disable) that call the same
+        <code>/v1</code> endpoints with confirmation dialogs.
       </p>
     </section>
 
     <section id="view" class="view" aria-live="polite" hidden></section>
   </main>
+
+  <dialog id="modal" class="modal" aria-labelledby="modal-title" aria-modal="true"></dialog>
 
   <script src="/admin/app.js" defer></script>
 </body>
