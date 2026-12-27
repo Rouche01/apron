@@ -47,6 +47,8 @@ class BurstSeatHost(Protocol):
 
     def _lease_info(self, slot: Any) -> Any: ...
 
+    def _mint_vnc_token_locked(self, slot: Any, now: datetime) -> None: ...
+
     def _find_seat_locked(self, seat_id: str) -> Any | None: ...
 
     def _provision_and_bind_cloud(self, seat_id: str, *, lease_ttl_sec: int) -> None: ...
@@ -157,6 +159,7 @@ def lease_burst(
             seat_work_max_bytes=inject_max,
         )
         host._slots.append(slot)
+        host._mint_vnc_token_locked(slot, now)
         logger.info(
             "burst leased seat=%s kind=%s handle=%s factory=%s provider=%s seat_work_max=%s",
             slot.seat_id,
@@ -260,6 +263,9 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
                 slot.parked_at = slot.parked_at or _utcnow()
             if slot.state == "parked" and slot.parked_at is None:
                 slot.parked_at = _utcnow()
+            if slot.state == "leased" and not slot.vnc_token:
+                # Older snapshot without a token — mint so reaper can push it.
+                host._mint_vnc_token_locked(slot, _utcnow())
             host._slots.append(slot)
             stats["adopted"] += 1
             logger.info(

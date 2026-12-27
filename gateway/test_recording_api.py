@@ -87,6 +87,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(fake, "proxy_get", fake_proxy_get)
     monkeypatch.setattr(fake, "proxy_post", fake_proxy_post)
+    monkeypatch.setattr(
+        fake,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
 
     return TestClient(app_mod.app), store, fake
 

@@ -87,6 +87,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(pool, "proxy_get", fake_proxy_get)
     monkeypatch.setattr(pool, "proxy_post", fake_proxy_post)
+    monkeypatch.setattr(
+        pool,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
 
     with TestClient(app_mod.app) as c:
         yield c, info.session_id, imported, store
@@ -190,6 +195,11 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pool, "proxy_get", fake_proxy_get)
     monkeypatch.setattr(pool, "proxy_post", fake_proxy_post)
     monkeypatch.setattr(pool, "reset_worker", lambda *a, **k: None)
+    monkeypatch.setattr(
+        pool,
+        "worker_post",
+        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+    )
 
     # Cloud provision would hit network — stub claim path for phone tests.
     def no_cloud(*a, **k):
