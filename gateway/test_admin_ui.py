@@ -1,4 +1,4 @@
-"""HTTP tests for the embedded read-only admin UI shell (/admin)."""
+"""HTTP tests for the embedded admin UI shell + assets (/admin)."""
 
 from __future__ import annotations
 
@@ -60,7 +60,11 @@ def test_admin_shell_served_with_security_headers(client: TestClient, path: str)
 @pytest.mark.parametrize(
     ("path", "content_type", "marker"),
     [
-        ("/admin/app.js", "application/javascript", "read-only gateway dashboard"),
+        (
+            "/admin/app.js",
+            "application/javascript",
+            "gateway dashboard with guarded actions",
+        ),
         ("/admin/styles.css", "text/css", "prefers-color-scheme"),
     ],
 )
@@ -127,6 +131,81 @@ def test_admin_shell_contains_no_secrets_or_inventory_data(
     ):
         assert needle not in html, needle
         assert needle not in js.text, needle
+
+
+def test_admin_shell_is_dom_only_and_csp_safe(client: TestClient):
+    html = client.get("/admin").text
+    js = client.get("/admin/app.js").text
+    css = client.get("/admin/styles.css").text
+
+    # Modal host for guarded actions is present, and the shell has no inline
+    # scripts/styles or inline event handlers (CSP script-src/style-src 'self').
+    assert 'id="modal"' in html
+    assert "<dialog" in html
+    for text in (html, js, css):
+        assert "style=" not in text
+        assert "javascript:" not in text.lower()
+        assert "http://" not in text
+        assert "https://" not in text
+    assert "onclick=" not in html.lower()
+    assert "onload=" not in html.lower()
+    assert "onsubmit=" not in html.lower()
+    assert "url(" not in css
+    assert "@import" not in css
+
+    # No HTML-string sinks / unsafe globals / console logging in the UI JS.
+    for needle in (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "localStorage",
+        "console.log",
+        "console.debug",
+        "console.info",
+        "console.warn",
+        "console.error",
+    ):
+        assert needle not in js, needle
+    assert "textContent" in js
+
+
+def test_admin_app_js_declares_action_requests(client: TestClient):
+    js = client.get("/admin/app.js").text
+    for needle in (
+        "/v1/workspaces/${encodeURIComponent(workspaceId)}/fork",
+        "method: \"DELETE\"",
+        "/v1/sessions/${encodeURIComponent(sessionId)}/recycle",
+        "/v1/sessions/${encodeURIComponent(sessionId)}/watch-control",
+        "body: {}",
+        "body: { enabled: true, ttl_sec: ttlSec }",
+        "body: { enabled: false }",
+        "control_code",
+        "disableBtn.disabled = true",
+        "delete-confirm-id",
+    ):
+        assert needle in js, needle
+    # Confirm gates: delete compares the typed input to the workspace id and
+    # destructive actions default focus to Cancel.
+    assert 'confirmInput.value.trim() !== workspaceId' in js
+    assert "shown once" in js.lower()
+
+
+def test_admin_js_contains_no_storage_of_control_code(client: TestClient):
+    js = client.get("/admin/app.js").text
+    assert "sessionStorage" in js
+    # Only the token key is stored; the one-time control code is never stored.
+    assert "apron.admin.token" in js
+    for forbidden in (
+        "setItem(\"apron.admin.code",
+        "setItem(\"control",
+        "localStorage",
+        "location.hash = code",
+    ):
+        assert forbidden not in js
+    # Copy code is clipboard-only; code lives in a DOM node cleared on close.
+    assert "codeEl.textContent = \"\"" in js
 
 
 def test_admin_routes_do_not_shadow_existing_endpoints(client: TestClient):

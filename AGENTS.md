@@ -26,7 +26,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
 | `gateway/providers/` | **Cloud phone providers** — `CloudPhoneProvider` registry; `phone-harness` first impl |
 | `gateway/workers/` | **Burst WorkerFactory** — disabled by default; k3s backend for on-demand seats |
-| `gateway/admin/` | **Admin UI** — static read-only dashboard shell served at `/admin` (vanilla HTML/CSS/JS, no build; CSP, same-origin Bearer token in `sessionStorage`; [docs/admin-ui.md](docs/admin-ui.md)) |
+| `gateway/admin/` | **Admin UI** — static dashboard shell served at `/admin` (read views + guarded actions: workspace fork/delete, session recycle, watch-control arm/disable; vanilla HTML/CSS/JS, no build; CSP, same-origin Bearer token in `sessionStorage`; [docs/admin-ui.md](docs/admin-ui.md)) |
 | `deploy/k3s/` | **k3s manifests** — namespace + desktop burst Job template ([README](deploy/k3s/README.md); self-host prod: [docs/self-host-burst-prod.md](docs/self-host-burst-prod.md)) |
 | `docker-compose.yml` | `gateway` + `worker-1` + `worker-2`; optional `phone` / `phone-cloud` profiles |
 | `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps (incl. `computer_utility`) for any agent host |
@@ -164,7 +164,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 |----------|---------|
 | `COMPUTER_API_TOKEN` | Bearer for gateway |
 | `GATEWAY_PUBLIC_BASE` | Origin baked into `api_base` (e.g. `http://desk.hsv` on ThinkPad) |
-| `ADMIN_UI` | Default `1` → gateway serves the read-only `/admin` UI shell; `0` (or `false`/`off`) → `/admin*` returns 404 — [docs/admin-ui.md](docs/admin-ui.md) |
+| `ADMIN_UI` | Default `1` → gateway serves the `/admin` dashboard shell + guarded actions; `0` (or `false`/`off`) → `/admin*` returns 404 — [docs/admin-ui.md](docs/admin-ui.md) |
 | `WORKER_INVENTORY_PATH` | Path to JSON array of seats (`url`, `vnc_url`, `kind`, optional `id`) |
 | `WORKER_INVENTORY_FILE` | Host path Compose mounts to that file (default `./gateway/workers.json`) |
 | `COMPOSE_PROFILES` | `phone` → `phone-1` + `scrcpy-web`; `phone-cloud` → `phone-cloud-1` (comma-combine both) |
