@@ -35,10 +35,31 @@ EXCLUDED_DIR_NAMES = {
     "thumbnails",
     "crashes",
     "sessionstore-backups",
+    # Cache-like Firefox data (not site/login state):
+    "security_state",  # cert revocation cache (crlite filters)
+    "gmp-gmpopenh264",  # bundled OpenH264 plugin binaries
 }
 # ``recovery.jsonlz4`` is deliberately never exported or restored: it triggers
 # the "Restore Session" dialog (D4). Partial exports omit it too.
-EXCLUDED_FILE_NAMES = {".parentlock", "lock", "recovery.jsonlz4"}
+# favicons/suggest are regenerable UI caches; sidecars listed explicitly.
+EXCLUDED_FILE_NAMES = {
+    ".parentlock",
+    "lock",
+    "recovery.jsonlz4",
+    "favicons.sqlite",
+    "favicons.sqlite-wal",
+    "favicons.sqlite-shm",
+    "suggest.sqlite",
+    "suggest.sqlite-wal",
+    "suggest.sqlite-shm",
+}
+# Path-scoped exclusions (relative to the profile root).
+# storage/permanent/chrome/idb/3870112724rsegmnoittet-es.sqlite is the Firefox
+# Remote Settings IndexedDB cache (origin "chrome", database
+# "remote-settings" — verified: crash/blocklist records, not site/login state).
+EXCLUDED_REL_PATHS = {
+    "storage/permanent/chrome/idb/3870112724rsegmnoittet-es.sqlite",
+}
 
 RESTORE_MARKER_BEGIN = "// >>> apron seat-state restore prefs"
 RESTORE_MARKER_END = "// <<< apron seat-state restore prefs"
@@ -181,10 +202,13 @@ def export_profile(
                     for name in sorted(filenames):
                         if name in EXCLUDED_FILE_NAMES:
                             continue
+                        rel_path = (rel_dir / name).as_posix()
+                        if rel_path in EXCLUDED_REL_PATHS:
+                            continue
                         src = Path(dirpath) / name
                         if src.is_symlink() or not src.is_file():
                             continue
-                        tar.add(src, arcname=(rel_dir / name).as_posix(), recursive=False)
+                        tar.add(src, arcname=rel_path, recursive=False)
         size = tar_path.stat().st_size
         if size > limit:
             raise SeatStateTooLarge(

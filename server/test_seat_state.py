@@ -180,6 +180,55 @@ def test_export_excludes_caches_includes_wal_shm(worker):
     assert _tar_marker(raw)["format_version"] == seat_state_mod.FORMAT_VERSION
 
 
+def test_export_excludes_cache_like_profile_data_keeps_state(worker):
+    profile = worker.profile
+    # Large/cache-like data that must not bloat snapshots.
+    (profile / "security_state").mkdir()
+    (profile / "security_state" / "crlite.filter").write_bytes(b"cert-cache")
+    (profile / "gmp-gmpopenh264").mkdir()
+    (profile / "gmp-gmpopenh264" / "libgmpopenh264.so").write_bytes(b"plugin")
+    for name in (
+        "favicons.sqlite",
+        "favicons.sqlite-wal",
+        "favicons.sqlite-shm",
+        "suggest.sqlite",
+        "suggest.sqlite-wal",
+        "suggest.sqlite-shm",
+    ):
+        (profile / name).write_bytes(b"cache")
+    chrome_idb = profile / "storage" / "permanent" / "chrome" / "idb"
+    chrome_idb.mkdir(parents=True)
+    (chrome_idb / "3870112724rsegmnoittet-es.sqlite").write_bytes(b"remote-settings")
+    (chrome_idb / "other-chrome.sqlite").write_bytes(b"keep-chrome-other")
+    # State that must stay in the snapshot.
+    (profile / "places.sqlite").write_bytes(b"history")
+    site_storage = profile / "storage" / "default" / "https+++example.com"
+    site_storage.mkdir(parents=True)
+    (site_storage / "ls.data").write_bytes(b"localStorage")
+    (profile / "logins.json").write_text("{}", encoding="utf-8")
+
+    body = _export(worker)
+    names = _tar_names(base64.b64decode(body["tar_b64"]))
+
+    assert not any(n.startswith("security_state/") for n in names)
+    assert not any(n.startswith("gmp-gmpopenh264/") for n in names)
+    for excluded in (
+        "favicons.sqlite",
+        "favicons.sqlite-wal",
+        "favicons.sqlite-shm",
+        "suggest.sqlite",
+        "suggest.sqlite-wal",
+        "suggest.sqlite-shm",
+        "storage/permanent/chrome/idb/3870112724rsegmnoittet-es.sqlite",
+    ):
+        assert excluded not in names
+    assert "storage/permanent/chrome/idb/other-chrome.sqlite" in names
+    assert "places.sqlite" in names
+    assert "cookies.sqlite" in names
+    assert "logins.json" in names
+    assert "storage/default/https+++example.com/ls.data" in names
+
+
 def test_export_missing_sessionstore_is_partial_without_recovery(worker):
     profile = worker.profile
     (profile / "sessionstore.jsonlz4").unlink()
