@@ -4,7 +4,7 @@ MCP stdio server for Apron: lets MCP hosts (pi, Cursor, Claude Desktop) lease an
 
 | | |
 |--|--|
-| **Status** | v0.1 — stdio MCP server with `apron_version`, lifecycle tools, desktop + phone computer tools, and workspace tools |
+| **Status** | v0.4.x — stdio MCP server with `apron_version`, lifecycle tools (park/recycle/watch URL), desktop + phone computer tools, and workspace tools |
 | **Depends on** | [`@useapron/client`](../client) `^0.1.8` + `@modelcontextprotocol/sdk` `^1` |
 | **Transport** | stdio — JSON-RPC on stdout, logs on stderr only |
 | **Inference** | Out of scope — the host owns the model; this process never calls an LLM |
@@ -103,6 +103,15 @@ Lifecycle, desktop + phone computer, and workspace tools are implemented. Host s
 | `computer_long_press`, `computer_swipe`, `computer_launch` | Available — phone actions: long-press at `(x, y)`, swipe `(x1, y1)` → `(x2, y2)` with optional `duration_ms` (1..10000), launch by `package` and/or `uri` |
 
 Long waits (`apron_wait_workspace`, and `apron_lease` while it waits on a workspace import) emit MCP `notifications/progress` updates when the host sends a `progressToken`; without one they are skipped. `apron_reset` requires an active lease and keeps it held.
+
+## Troubleshooting
+
+- **`401` / `403` from the gateway** — check `COMPUTER_API_TOKEN` (and `COMPUTER_GATEWAY_URL`); tokens are Bearer-only, never passed as CLI flags or in URLs. Restart the host after changing env vars.
+- **`preserve_state` rejected** — it is desktop-only and requires `workspace_id` (`preserve_state_requires_workspace` / `preserve_state_phone_unsupported`).
+- **First screenshot blank / Firefox not ready** — desktop Firefox starts lazily on a fresh lease (~2–5 s); take a screenshot after a short pause or retry the action.
+- **Host still behaves like an older version** — MCP tools are loaded when the host process starts; restart pi / reconnect MCP after upgrading `@useapron/mcp` (check with `apron_version`).
+- **`vnc_url` shows as a dead link after park** — parked URLs omit `token`/`expires_at` because the per-lease view token is revoked on park; `apron_acquire` returns a fresh tokenized URL.
+- **Tools missing from the host** — some adapters (pi) discover MCP tools lazily; use `tool_search` or enable eager tool loading in the host adapter.
 
 ## Development
 
