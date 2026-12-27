@@ -44,6 +44,7 @@ jobs:
             test_seat_video.py \
             test_workspace.py \
             test_workspace_api.py \
+            test_admin_ui.py \
             test_workspace_session_io.py \
             test_seat_state.py \
             test_tenancy.py \
