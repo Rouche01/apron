@@ -25,7 +25,9 @@ RUN set -eux; \
     rm -rf /tmp/package; \
     kimoyo --version
 
-RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install fastapi uvicorn
+# --system-site-packages: /opt/venv/bin/python must import apt's websockify
+# (python3-websockify lives in /usr/lib/python3/dist-packages) for watch_server.
+RUN python3 -m venv --system-site-packages /opt/venv && /opt/venv/bin/pip install fastapi uvicorn
 RUN useradd -m -u 1000 agent \
     && mkdir -p /home/agent/work \
     && chown -R agent:agent /home/agent/work

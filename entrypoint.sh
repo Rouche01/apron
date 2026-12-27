@@ -92,8 +92,26 @@ wait_for_port() {
   return 1
 }
 
-# Keep x11vnc alive. Websockify accepting WS alone is not enough for noVNC —
+# Keep x11vnc alive. Watch server accepting WS alone is not enough for noVNC —
 # it must be able to open RFB on localhost:5900.
+#
+# View-only default (token auth still required); VNC_VIEWONLY=0 opts out to the
+# historical interactive default. When control is active, the watch server
+# toggles the running x11vnc with `x11vnc -remote noviewonly`; if that fails it
+# signals x11vnc and this supervisor restarts it in the mode implied by state.
+x11vnc_should_viewonly() {
+  local raw lowered
+  raw="${VNC_VIEWONLY:-1}"
+  lowered=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
+  case "$lowered" in
+    0|false|no|off) return 1 ;;
+  esac
+  if /opt/venv/bin/python -c 'import sys; sys.path.insert(0, "/opt/server"); import watch_state; sys.exit(0 if watch_state.control_active() else 1)' >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
 supervise_x11vnc() {
   local attempt=0
   while true; do
@@ -103,21 +121,27 @@ supervise_x11vnc() {
       sleep 2
       continue
     fi
-    echo "entrypoint: starting x11vnc on ${DISPLAY} → :5900 (attempt ${attempt})"
+    local flags=()
+    if x11vnc_should_viewonly; then
+      flags+=(-viewonly)
+    fi
+    echo "entrypoint: starting x11vnc on ${DISPLAY} → :5900 (attempt ${attempt}; ${flags[*]:-interactive})"
     # -forever: stay across client disconnects; outer loop covers process exit
     # -noxdamage: fewer crashes under XFCE/compositing on slow cold boots
     x11vnc -display "$DISPLAY" -forever -shared -nopw -localhost -rfbport 5900 \
-      -noxdamage -o /tmp/x11vnc.log || true
+      -noxdamage "${flags[@]}" -o /tmp/x11vnc.log || true
     echo "entrypoint: x11vnc exited (see /tmp/x11vnc.log); retry in 2s" >&2
     sleep 2
   done
 }
 
-supervise_websockify() {
+supervise_watch_server() {
   while true; do
-    echo "entrypoint: starting websockify :6080 → localhost:5900"
-    websockify --web /usr/share/novnc 6080 localhost:5900 || true
-    echo "entrypoint: websockify exited; retry in 2s" >&2
+    echo "entrypoint: starting watch server :6080 → localhost:5900"
+    /opt/venv/bin/python /opt/server/watch_server.py \
+      --listen-host 0.0.0.0 --listen-port 6080 \
+      --target-host 127.0.0.1 --target-port 5900 || true
+    echo "entrypoint: watch server exited; retry in 2s" >&2
     sleep 2
   done
 }
@@ -152,5 +176,5 @@ else
   exit 1
 fi
 
-supervise_websockify &
+supervise_watch_server &
 exec /opt/venv/bin/uvicorn app:app --app-dir /opt/server --host 0.0.0.0 --port 8000

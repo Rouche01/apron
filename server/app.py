@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 import record as record_mod
 import seat_state as seat_state_mod
 import utility as utility_mod
+import watch_state as watch_state_mod
 
 
 @asynccontextmanager
@@ -147,6 +148,7 @@ def health():
         "utility_tools": utility_mod.utilities_enabled(),
         "seat_work": utility_mod.seat_work_quota_snapshot(),
         "record_video": {"ffmpeg": record_mod.ffmpeg_available()},
+        "watch_token_present": watch_state_mod.watch_token_present(),
     }
     if geometry:
         body["geometry"] = geometry
@@ -413,14 +415,166 @@ class ResetBody(BaseModel):
     hard: bool = True
 
 
+class BeginBody(BaseModel):
+    """Gateway extends /session/begin with per-lease watch token fields."""
+
+    vnc_token: str | None = None
+    vnc_token_expires_at: str | None = None
+
+
+class VncTokenBody(BaseModel):
+    """POST /session/vnc-token: set/rotate or revoke the view token."""
+
+    vnc_token: str | None = None
+    vnc_token_expires_at: str | None = None
+    revoke_token: str | None = None
+
+
+class VncControlBody(BaseModel):
+    """POST /session/vnc-control: arm a code hash or disable control."""
+
+    enabled: bool
+    vnc_control_code_hash: str | None = None
+    vnc_control_code_expires_at: str | None = None
+    vnc_control_until: str | None = None
+    ttl_sec: int | None = None
+
+
+def _sync_watch_x11vnc() -> None:
+    """Best-effort x11vnc view-only sync; never fails the main request."""
+    try:
+        watch_state_mod.sync_x11vnc()
+    except Exception as e:  # pragma: no cover - defensive around subprocess
+        print(f"watch: x11vnc sync failed: {e}")
+
+
+def _validate_watch_expiry(expires_at: str | None) -> None:
+    if expires_at is None or expires_at == "":
+        return
+    if watch_state_mod.parse_utc(expires_at) is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_vnc_token_expires_at",
+                "message": "vnc_token_expires_at must be ISO-8601 UTC",
+            },
+        )
+
+
+@app.post("/session/vnc-token")
+def session_vnc_token(body: VncTokenBody):
+    """Gateway → worker: set/rotate the per-lease view token, or revoke it."""
+    if "vnc_token" not in body.model_fields_set:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "vnc_token_required",
+                "message": "vnc_token is required (null to revoke)",
+            },
+        )
+    if body.vnc_token is None:
+        result = watch_state_mod.revoke_watch_token(revoke_token=body.revoke_token)
+        if not result.get("ignored"):
+            _sync_watch_x11vnc()
+        return {
+            "ok": True,
+            "watch_token_present": watch_state_mod.watch_token_present(),
+            "ignored": bool(result.get("ignored")),
+            "cleared": bool(result.get("cleared")),
+            "control_cleared": bool(result.get("control_cleared")),
+            "vnc_token_expires_at": None,
+        }
+    _validate_watch_expiry(body.vnc_token_expires_at)
+    try:
+        result = watch_state_mod.write_watch_token(
+            body.vnc_token, body.vnc_token_expires_at
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "invalid_vnc_token", "message": str(e)},
+        ) from e
+    # Always reconcile x11vnc (no-op unless mode differs); covers crash/state
+    # left interactive from a prior lease.
+    _sync_watch_x11vnc()
+    return {
+        "ok": True,
+        "watch_token_present": True,
+        "ignored": False,
+        "rotated": bool(result.get("rotated")),
+        "first": bool(result.get("first")),
+        "control_cleared": bool(result.get("control_cleared")),
+        "vnc_token_expires_at": result.get("expires_at"),
+    }
+
+
+@app.post("/session/vnc-control")
+def session_vnc_control(body: VncControlBody):
+    """Gateway → worker: arm a hashed control code, or disable watch control."""
+    if not body.enabled:
+        result = watch_state_mod.disable_control()
+        _sync_watch_x11vnc()
+        return {
+            "ok": True,
+            "enabled": False,
+            "code_armed": False,
+            "viewonly": result["viewonly"],
+            "control_expires_at": None,
+        }
+    if not body.vnc_control_code_hash:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "vnc_control_code_hash_required",
+                "message": "enabled=true requires vnc_control_code_hash",
+            },
+        )
+    if not body.vnc_control_code_expires_at:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "vnc_control_code_expires_at_required",
+                "message": "enabled=true requires vnc_control_code_expires_at",
+            },
+        )
+    try:
+        result = watch_state_mod.arm_control(
+            body.vnc_control_code_hash,
+            body.vnc_control_code_expires_at,
+            control_until=body.vnc_control_until,
+            ttl_sec=body.ttl_sec,
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "invalid_vnc_control", "message": str(e)},
+        ) from e
+    # Arming disables any prior active control → revert x11vnc if needed.
+    _sync_watch_x11vnc()
+    return {
+        "ok": True,
+        "enabled": True,
+        "code_armed": True,
+        "viewonly": result["viewonly"],
+        "control_expires_at": result["control_expires_at"],
+        "code_expires_at": result["code_expires_at"],
+        "control_until": result["control_until"],
+        "ttl_sec": result["ttl_sec"],
+    }
+
+
 @app.post("/session/reset")
 def session_reset(_body: ResetBody = ResetBody()):
     """Recycle the browser session without restarting the whole container.
 
     Leaves Firefox stopped: the next fresh claim's /session/begin starts it
-    (fresh or restored from imported state).
+    (fresh or restored from imported state). Clearing the watch token/control
+    state also makes the watch server drop any active watcher connections.
     """
     global _SEAT_RESTORE_PENDING
+    # Recycle/sweep path: revoke watch token + armed/active control.
+    watch_state_mod.clear_watch_token()
+    _sync_watch_x11vnc()
     # Drop any in-flight screen capture + temp MP4s before the wipe.
     record_mod.wipe_recordings()
     _clear_screenshot_geometry()
@@ -459,8 +613,25 @@ def session_reset(_body: ResetBody = ResetBody()):
 
 
 @app.post("/session/begin")
-def session_begin():
-    """Idempotently start Firefox for a fresh lease (fresh or restored profile)."""
+def session_begin(body: BeginBody | None = None):
+    """Idempotently start Firefox for a fresh lease (fresh or restored profile).
+
+    The gateway also sends the per-lease watch token here (optional; `{}` for
+    phone/legacy) so a fresh lease's watch link works even if the async prepare
+    races the synchronous token push.
+    """
+    if body is not None and body.vnc_token is not None:
+        _validate_watch_expiry(body.vnc_token_expires_at)
+        try:
+            watch_state_mod.write_watch_token(
+                body.vnc_token, body.vnc_token_expires_at
+            )
+        except ValueError as e:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "invalid_vnc_token", "message": str(e)},
+            ) from e
+        _sync_watch_x11vnc()
     with _SEAT_OP_LOCK:
         with _SEAT_STATE_COND:
             restore = _SEAT_RESTORE_PENDING
