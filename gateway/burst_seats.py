@@ -49,6 +49,8 @@ class BurstSeatHost(Protocol):
 
     def _mint_vnc_token_locked(self, slot: Any, now: datetime) -> None: ...
 
+    def _emit_usage_locked(self, event: str, slot: Any, now: datetime) -> None: ...
+
     def _find_seat_locked(self, seat_id: str) -> Any | None: ...
 
     def _provision_and_bind_cloud(self, seat_id: str, *, lease_ttl_sec: int) -> None: ...
@@ -160,6 +162,7 @@ def lease_burst(
         )
         host._slots.append(slot)
         host._mint_vnc_token_locked(slot, now)
+        host._emit_usage_locked("lease", slot, now)
         logger.info(
             "burst leased seat=%s kind=%s handle=%s factory=%s provider=%s seat_work_max=%s",
             slot.seat_id,

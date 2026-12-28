@@ -1,10 +1,10 @@
 # Metering & pricing plan (hosted pay-per-use)
 
-Status: **proposal, not implemented.** Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
+Status: **partially implemented — build-order steps 1–2 (usage ledger + `GET /v1/usage`) are live.** Steps 3–6 (park auto-recycle policy, usage caps, Stripe usage reporting, hosted pricing docs) remain proposals pending owner decisions. Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
 
-**Repo boundary:** metering/billing backend work is deferred for now; any customer-facing usage/invoice/checkout UI belongs in the separate `apron-web` repo (not `/admin` here) — see [`docs/boundaries.md`](boundaries.md).
+**Repo boundary:** the usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented here; Stripe usage reporting, metered pricing, usage caps, park auto-recycle policy and customer-facing usage/invoice/checkout UI remain deferred (customer-facing UI belongs in the separate `apron-web` repo, not `/admin` here) — see [`docs/boundaries.md`](boundaries.md).
 
-Today `gateway/billing.py` is subscription-plan shaped: Stripe Checkout for a `price_id` → webhook → provision / resize / suspend a tenant in `tenants.json`. There is no usage meter. This plan adds one without changing the `/v1` contract.
+Today `gateway/billing.py` is subscription-plan shaped: Stripe Checkout for a `price_id` → webhook → provision / resize / suspend a tenant in `tenants.json`. The usage ledger records what each tenant consumes; pricing/Stripe reporting over it is still to come. This plan adds a meter without changing the `/v1` contract.
 
 ## 1. What we meter
 
@@ -26,7 +26,7 @@ Rules:
 
 A new module `gateway/usage.py` with an append-only ledger, mirroring the `LeaseStateStore` pattern (file in a mounted dir, thread-safe, survives restart).
 
-- **Where:** `$USAGE_DIR/usage.jsonl` (default: alongside `$POOL_STATE_DIR`, Compose volume `/data/usage`). Disabled when `USAGE_ENABLED=0`; enabled by default in hosted config.
+- **Where:** `$USAGE_DIR/usage.jsonl` (default: alongside `$POOL_STATE_DIR` → `$POOL_STATE_DIR/usage`; Compose volume `/data/usage`). Disabled unless `USAGE_ENABLED=1` (OSS default off).
 - **What:** one JSON line per state transition. Derived from `SessionPool` (`gateway/pool.py`) via an optional `usage_sink` callback — same seam as `lease_state_store` — so `pool.py` stays thin:
 
 ```json
@@ -92,7 +92,7 @@ Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisa
 
 | Name | Default | Meaning |
 |---|---|---|
-| `USAGE_ENABLED` | `0` (OSS) / `1` in hosted compose | Record the ledger |
+| `USAGE_ENABLED` | `0` (unset/0 = off; set `1` to record) | Record the ledger |
 | `USAGE_DIR` | `$POOL_STATE_DIR/usage` | Ledger location (Compose volume `/data/usage`) |
 | `METER_MIN_ACTIVE_SEC` | `30` | Minimum billed per lease |
 | `PARKED_FREE_GRACE_SEC` | `300` | Free parked time before billing/recycling |
@@ -103,8 +103,8 @@ Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisa
 
 ## 7. Build order
 
-1. **Ledger** — `gateway/usage.py`, `usage_sink` on `SessionPool`, env switch, unit tests (`gateway/test_usage.py`): false→leased→parked→recycle interval math, expiry, restart with an unclosed interval, thread safety.
-2. **Read API** — `GET /v1/usage` in `gateway/app.py` + `docs/v1.md` + API tests (tenant scoping, ops bypass).
+1. **Ledger** — `gateway/usage.py`, `usage_sink` on `SessionPool`, env switch, unit tests (`gateway/test_usage.py`): false→leased→parked→recycle interval math, expiry, restart with an unclosed interval, thread safety. — **implemented**
+2. **Read API** — `GET /v1/usage` in `gateway/app.py` + `docs/v1.md` + API tests (tenant scoping, ops bypass). — **implemented**
 3. **Policy** — `PARKED_FREE_GRACE_SEC` / auto-recycle / parked pricing factor; tests on the sweep path.
 4. **Caps** — hard cap enforcement + soft warning; test that the cap refuses a lease and that ops can still operate.
 5. **Stripe usage reporting** — scheduled poster + tests with a fake `StripeClient`.

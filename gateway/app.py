@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -62,6 +62,7 @@ from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
 from system_info import get_system_info
+from usage import MeterRules, UsageLedger, build_usage_report
 from workspace import (
     ReservedArtifactPath,
     WorkspaceNotFound,
@@ -97,12 +98,14 @@ for _w in _WORKERS:
         )
 _FACTORY = build_worker_factory()
 _LEASE_STATE = LeaseStateStore.from_env()
+usage_ledger = UsageLedger.from_env()
 pool = SessionPool(
     _WORKERS,
     default_ttl_sec=DEFAULT_TTL,
     parked_ttl_sec=PARKED_TTL,
     worker_factory=_FACTORY,
     lease_state_store=_LEASE_STATE,
+    usage_sink=usage_ledger.record if usage_ledger is not None else None,
 )
 if _LEASE_STATE is not None:
     # Restore reserved seats now; ephemeral rows stay deferred until k3s reconcile.
@@ -442,6 +445,8 @@ async def lifespan(_app: FastAPI):
             cfg.observe_rpm,
             cfg.billing_rpm,
         )
+    if usage_ledger is not None:
+        logger.info("usage ledger enabled path=%s", usage_ledger.path)
     inv = os.environ.get("WORKER_INVENTORY_PATH", "").strip() or "(legacy WORKER_URLS)"
     logger.info(
         "gateway ready: %d workers, public_base=%s, inventory=%s, "
@@ -2344,6 +2349,77 @@ def get_recording_video(
     if data is None:
         raise HTTPException(status_code=404, detail="video not found")
     return Response(content=data, media_type="video/mp4")
+
+
+# --- Usage (metering; additive, opt-in ledger) -----------------------------
+
+
+def _parse_usage_bound(value: str | None, name: str) -> datetime | None:
+    """Parse an optional ISO-8601 query bound; 400 on malformed input."""
+    if value is None or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400, detail=f"invalid '{name}' timestamp: {value!r}"
+        ) from e
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+@app.get("/v1/usage", tags=["usage"])
+def get_usage(
+    ctx: TenantDep,
+    from_: Annotated[
+        str | None,
+        Query(
+            alias="from",
+            description="Window start (ISO-8601; default: earliest ledger event)",
+        ),
+    ] = None,
+    to: Annotated[
+        str | None,
+        Query(description="Window end (ISO-8601; default: now)"),
+    ] = None,
+    tenant_id: Annotated[
+        str | None,
+        Query(description="Tenant filter (ops only; tenants always see themselves)"),
+    ] = None,
+):
+    """Metered seat-seconds + storage for a tenant over [from, to].
+
+    Same auth path as recordings: ops sees all tenants (optional tenant_id
+    filter), a tenant key sees only itself and cross-tenant asks are 404.
+    """
+    requested = (tenant_id or "").strip() or None
+    if ctx.is_ops:
+        target = requested
+    else:
+        if requested is not None and requested != ctx.id:
+            raise HTTPException(status_code=404, detail="usage not found")
+        target = ctx.id
+
+    from_dt = _parse_usage_bound(from_, "from")
+    to_dt = _parse_usage_bound(to, "to")
+    if to_dt is None:
+        to_dt = datetime.now(timezone.utc)
+    events = usage_ledger.load() if usage_ledger is not None else []
+    if from_dt is None:
+        from_dt = min((e.ts for e in events), default=to_dt)
+    if from_dt > to_dt:
+        raise HTTPException(status_code=400, detail="'from' must be <= 'to'")
+    return build_usage_report(
+        events,
+        tenant_id=target,
+        from_dt=from_dt,
+        to_dt=to_dt,
+        rules=MeterRules.from_env(),
+    )
 
 
 # --- Workspaces (durable artifacts) -----------------------------------------

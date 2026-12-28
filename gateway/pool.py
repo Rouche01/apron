@@ -23,7 +23,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import httpx
 
@@ -233,6 +233,7 @@ class SessionPool:
         phone_burst_max: int | None = None,
         phone_warm_spawn_max: int | None = None,
         lease_state_store: LeaseStateStore | None = None,
+        usage_sink: Callable[..., None] | None = None,
     ) -> None:
         if not workers:
             raise ValueError("at least one worker is required")
@@ -256,6 +257,7 @@ class SessionPool:
             else env_nonneg_int("PHONE_WARM_SPAWN_MAX", 0)
         )
         self._lease_state = lease_state_store
+        self._usage_sink = usage_sink
         self._lock = threading.Lock()
         self._slots: list[WorkerSlot] = []
         self._pending_recording_finalize: list[str] = []
@@ -1112,8 +1114,38 @@ class SessionPool:
             return True
         return seat_id in allowed_seat_ids
 
+    def _emit_usage_locked(self, event: str, slot: WorkerSlot, now: datetime) -> None:
+        """Append one usage-ledger transition (no-op without sink; never raises)."""
+        sink = self._usage_sink
+        if sink is None or not slot.session_id:
+            return
+        try:
+            sink(
+                event,
+                ts=now,
+                tenant_id=slot.tenant_id,
+                seat_id=slot.seat_id,
+                seat_kind=slot.kind,
+                session_id=slot.session_id,
+                ephemeral=bool(slot.ephemeral),
+                provider=slot.provider,
+            )
+        except Exception as e:
+            logger.warning(
+                "usage sink failed event=%s seat=%s session=%s: %s",
+                event,
+                slot.seat_id,
+                slot.session_id,
+                e,
+            )
+
     def _park_locked(
-        self, slot: WorkerSlot, now: datetime, *, queue_video: bool = True
+        self,
+        slot: WorkerSlot,
+        now: datetime,
+        *,
+        queue_video: bool = True,
+        usage_event: str = "park",
     ) -> None:
         self._queue_recording_finalize_locked(slot)
         if queue_video:
@@ -1125,6 +1157,7 @@ class SessionPool:
         slot.parked_at = now
         # session_id / agent_id / job_id / cloud session retained for reattach
         # video_requested survives park so acquire can start a new segment.
+        self._emit_usage_locked(usage_event, slot, now)
 
     def _park_expired_leases_locked(self, now: datetime) -> bool:
         """Park lease-TTL expiry. Returns True if any slot changed."""
@@ -1135,7 +1168,7 @@ class SessionPool:
                 and slot.expires_at is not None
                 and slot.expires_at <= now
             ):
-                self._park_locked(slot, now)
+                self._park_locked(slot, now, usage_event="expire")
                 changed = True
         if self._expire_watch_control_codes_locked(now):
             changed = True
@@ -1160,6 +1193,7 @@ class SessionPool:
             age = (now - slot.parked_at).total_seconds()
             if age < self._parked_ttl:
                 continue
+            self._emit_usage_locked("expire", slot, now)
             td = self._cloud_teardown_payload_locked(slot)
             if td:
                 teardowns.append(td)
@@ -1305,6 +1339,7 @@ class SessionPool:
             slot = self._find_seat_locked(seat_id)
             if not slot or slot.state != "leased":
                 return
+            self._emit_usage_locked("recycle", slot, _utcnow())
             teardown = self._cloud_teardown_payload_locked(slot)
             if slot.ephemeral:
                 destroy_handle = slot.factory_handle
@@ -1398,6 +1433,7 @@ class SessionPool:
                         if slot.seat_work_max_bytes is None:
                             self._apply_seat_work_ceiling(slot, None)
                         self._mint_vnc_token_locked(slot, now)
+                        self._emit_usage_locked("acquire", slot, now)
                         info = self._lease_info(slot, reattached=True)
                         if slot.provider:
                             cloud_reattach_seat = slot.seat_id
@@ -1451,6 +1487,9 @@ class SessionPool:
                 elif slot.seat_work_max_bytes is None:
                     self._apply_seat_work_ceiling(slot, None)
                 self._mint_vnc_token_locked(slot, now)
+                self._emit_usage_locked(
+                    "acquire" if was_parked else "lease", slot, now
+                )
                 info = self._lease_info(slot, reattached=was_parked)
                 if slot.provider:
                     if slot.provider_session_id:
@@ -1483,6 +1522,7 @@ class SessionPool:
                         slot.tenant_id = tenant_id
                     self._apply_seat_work_ceiling(slot, work_req)
                     self._mint_vnc_token_locked(slot, now)
+                    self._emit_usage_locked("lease", slot, now)
                     info = self._lease_info(slot)
                     if slot.provider:
                         cloud_provision_seat = slot.seat_id
@@ -1592,6 +1632,7 @@ class SessionPool:
                     slot.agent_id = agent_id
                 slot.expires_at = now + timedelta(seconds=ttl)
                 self._mint_vnc_token_locked(slot, now)
+                self._emit_usage_locked("acquire", slot, now)
                 if slot.provider:
                     cloud_seat = slot.seat_id
                 info = self._lease_info(slot)
@@ -1679,11 +1720,13 @@ class SessionPool:
         destroy_handle: str | None = None
         url: str | None = None
         with self._lock:
-            self._park_expired_leases_locked(_utcnow())
+            now = _utcnow()
+            self._park_expired_leases_locked(now)
             slot = self._find_locked(session_id)
             if not slot or slot.state == "free":
                 pass
             else:
+                self._emit_usage_locked("recycle", slot, now)
                 url = slot.base_url
                 teardown = self._cloud_teardown_payload_locked(slot)
                 if slot.ephemeral:

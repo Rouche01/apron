@@ -8,7 +8,7 @@ Self-hosted **computer-use** stack: warm Linux desktops (XFCE + Firefox) and opt
 
 Seat anatomy + pool lifecycle diagrams: [`docs/architecture.md`](docs/architecture.md).
 
-**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). Payment/billing/metering implementation is out of scope for now (`docs/metering-plan.md` is a proposal).
+**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). The usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented (opt-in via `USAGE_ENABLED=1`; see [`docs/metering-plan.md`](docs/metering-plan.md)); Stripe usage reporting, metered pricing, usage caps, park auto-recycle policy and customer-facing usage/billing UI in `apron-web` remain deferred.
 
 Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEngager `REDDIT_TRANSPORT=computer`).
 
@@ -103,6 +103,7 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/recordings/{id}` | Manifest (meta + events; frame paths, not base64) |
 | `GET` | `/v1/recordings/{id}/frames/{name}` | Raw PNG frame |
 | `GET` | `/v1/recordings/{id}/video` | Raw MP4 (`?segment=N` for earlier leased intervals; tenant-scoped 404) |
+| `GET` | `/v1/usage` | Metered active/parked seat-seconds + storage (`from`/`to`/`tenant_id`; tenant-scoped; ops sees all; ledger opt-in `USAGE_ENABLED=1`) |
 | `POST` | `/v1/workspaces` | Create durable workspace (`label` optional) |
 | `GET` | `/v1/workspaces` | List workspaces (tenant-scoped) |
 | `GET` | `/v1/workspaces/{id}` | Manifest + artifact list (top-level `seat_state` is metadata only; the snapshot blob is never served) |
@@ -198,6 +199,11 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `RECORD_VIDEO_FPS` | Worker screen capture fps for `record_video: true` (default 10, max 30) |
 | `RECORD_VIDEO_MAX_SEC` | Hard cap per leased-interval video segment in seconds (default 600) |
 | `RECORD_VIDEO_MAX_BYTES` | Hard cap per video segment in bytes (default 268435456 = 256 MiB) |
+| `USAGE_ENABLED` | `1` → append usage-ledger events to `$USAGE_DIR/usage.jsonl`; unset/`0` (default) disables the ledger (`GET /v1/usage` still answers zeros) |
+| `USAGE_DIR` | Usage ledger dir (default `$POOL_STATE_DIR/usage`; Compose volume `/data/usage`) |
+| `METER_MIN_ACTIVE_SEC` | Minimum billable active seconds per lease interval (default `30`) |
+| `PARKED_FREE_GRACE_SEC` | Free parked seconds before parked billing applies (default `300`; cloud phone seats are never free-graced) |
+| `PARKED_RATE_FACTOR` | Parked seconds billed at this fraction of the active rate (default `0.25`) |
 | `RECORDING_BACKEND` | `local` (default) or `s3` (R2/S3) — [docs/hosted.md](docs/hosted.md) |
 | `RECORDING_S3_*` | Bucket / prefix / endpoint / keys when backend is `s3` |
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |
