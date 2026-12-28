@@ -34,6 +34,7 @@ from typing import Any, Callable
 import abuse as abuse_mod
 import billing as billing_mod
 import recording as recording_mod
+import usage as usage_mod
 import workspace as workspace_mod
 from providers.phone_harness import DEFAULT_API_BASE as PHONE_HARNESS_DEFAULT_API_BASE
 
@@ -601,6 +602,91 @@ def _recording_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
     ]
 
 
+def _effective_warm_min(
+    pool: Any | None, kind: str, attr: str, env_name: str, default: int = 0
+) -> int:
+    if pool is not None:
+        getter = getattr(pool, "warm_min_for", None)
+        if callable(getter):
+            try:
+                return max(0, int(getter(kind)))
+            except Exception:
+                pass
+        try:
+            raw_value = getattr(pool, attr)
+        except Exception:
+            raw_value = None
+        if raw_value is not None:
+            try:
+                return max(0, int(raw_value))
+            except (TypeError, ValueError):
+                pass
+    return _env_int(env_name, default, minimum=0)
+
+
+def _usage_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
+    raw_enabled = _env_raw("USAGE_ENABLED").lower()
+    usage_enabled = raw_enabled in _TRUE_VALUES
+    return [
+        _value_entry(
+            "USAGE_ENABLED",
+            "Usage ledger enabled",
+            value=usage_enabled,
+            default=False,
+            source=_env_source("USAGE_ENABLED"),
+            restart_required=True,
+            description="Record lease/park/recycle events in the append-only usage ledger (USAGE_ENABLED=1; off by default).",
+        ),
+        _configured_env(
+            "USAGE_DIR",
+            "Usage ledger directory",
+            "Optional directory for the usage ledger JSONL file (default $POOL_STATE_DIR/usage; only whether set is shown).",
+            restart_required=True,
+        ),
+        _value_entry(
+            "METER_MIN_ACTIVE_SEC",
+            "Minimum billable active time",
+            value=_env_int(
+                "METER_MIN_ACTIVE_SEC",
+                usage_mod.DEFAULT_MIN_ACTIVE_SEC,
+                minimum=0,
+            ),
+            default=usage_mod.DEFAULT_MIN_ACTIVE_SEC,
+            unit="sec",
+            source=_env_source("METER_MIN_ACTIVE_SEC"),
+            restart_required=False,
+            description="Minimum billable active seconds per lease interval (read per usage report).",
+        ),
+        _value_entry(
+            "PARKED_FREE_GRACE_SEC",
+            "Free parked grace time",
+            value=_env_int(
+                "PARKED_FREE_GRACE_SEC",
+                usage_mod.DEFAULT_PARKED_FREE_GRACE_SEC,
+                minimum=0,
+            ),
+            default=usage_mod.DEFAULT_PARKED_FREE_GRACE_SEC,
+            unit="sec",
+            source=_env_source("PARKED_FREE_GRACE_SEC"),
+            restart_required=False,
+            description="Parked seat-seconds before parked billing applies (cloud phone seats are never free-graced).",
+        ),
+        _value_entry(
+            "PARKED_RATE_FACTOR",
+            "Parked billing factor",
+            value=_env_number(
+                "PARKED_RATE_FACTOR",
+                usage_mod.DEFAULT_PARKED_RATE_FACTOR,
+                minimum=0.0,
+            ),
+            default=usage_mod.DEFAULT_PARKED_RATE_FACTOR,
+            source=_env_source("PARKED_RATE_FACTOR"),
+            restart_required=False,
+            description="Fraction of the active rate applied to billable parked seconds (read per usage report).",
+        ),
+    ]
+
+
 def _abuse_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
     if cfg.rate_limiter is not None:
         rl_config = getattr(cfg.rate_limiter, "config", None)
@@ -706,6 +792,18 @@ def _tenancy_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default="phone-harness",
             restart_required=False,
             description="Cloud phone provider id used for phone burst seats (read per operation).",
+        ),
+        _value_entry(
+            "TENANT_DEFAULT_MAX_CONCURRENT_LEASES",
+            "Default tenant concurrency cap",
+            value=_env_int(
+                "TENANT_DEFAULT_MAX_CONCURRENT_LEASES", 0, minimum=0
+            ),
+            default=0,
+            unit="leases",
+            source=_env_source("TENANT_DEFAULT_MAX_CONCURRENT_LEASES"),
+            restart_required=False,
+            description="Fallback concurrent-lease cap for hosted tenants when neither the tenant nor its plan sets one (0/unset = unlimited).",
         ),
         _value_entry(
             "PHONE_HARNESS_TIMEOUT_SEC",
@@ -831,6 +929,12 @@ def _burst_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
     warm_spawn_max = _effective_int(
         pool, "_phone_warm_spawn_max", "PHONE_WARM_SPAWN_MAX", 0, minimum=0
     )
+    desktop_warm_min = _effective_warm_min(
+        pool, "desktop", "_desktop_warm_min", "DESKTOP_WARM_MIN"
+    )
+    phone_warm_min = _effective_warm_min(
+        pool, "phone", "_phone_warm_min", "PHONE_WARM_MIN"
+    )
     namespace = _env_str("SEAT_BURST_NAMESPACE", "computer-burst") or "computer-burst"
     ingress_class = _env_str("SEAT_BURST_INGRESS_CLASS", "nginx") or "nginx"
     desktop_image = (
@@ -870,6 +974,26 @@ def _burst_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
             source=_env_source("PHONE_BURST_MAX"),
             restart_required=True,
             description="Max ephemeral cloud phone seats beyond reserved inventory.",
+        ),
+        _value_entry(
+            "DESKTOP_WARM_MIN",
+            "Desktop warm floor",
+            value=desktop_warm_min,
+            default=0,
+            unit="seats",
+            source=_env_source("DESKTOP_WARM_MIN"),
+            restart_required=True,
+            description="Free spare warm desktop seats kept ready; below this floor the gateway spawns replacement seats into the free pool (0 = off). Replacements count toward DESKTOP_BURST_MAX.",
+        ),
+        _value_entry(
+            "PHONE_WARM_MIN",
+            "Phone warm floor",
+            value=phone_warm_min,
+            default=0,
+            unit="seats",
+            source=_env_source("PHONE_WARM_MIN"),
+            restart_required=True,
+            description="Free spare warm cloud-phone seats kept ready; below this floor the gateway spawns replacement seats into the free pool (0 = off). Replacements count toward PHONE_BURST_MAX.",
         ),
         _value_entry(
             "PHONE_WARM_SPAWN_MAX",
@@ -982,6 +1106,7 @@ _GROUP_BUILDERS: list[
     ("gateway", "Gateway", _gateway_settings),
     ("workspaces", "Workspaces & seat state", _workspace_settings),
     ("recordings", "Recordings", _recording_settings),
+    ("usage", "Usage & metering", _usage_settings),
     ("abuse", "Abuse & rate limits", _abuse_settings),
     ("tenancy", "Tenancy, hosted & cloud", _tenancy_settings),
     ("burst", "Burst", _burst_settings),
