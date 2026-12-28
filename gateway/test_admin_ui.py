@@ -219,8 +219,10 @@ def test_admin_redesign_shell_markers(client: TestClient):
     # Sidebar app shell with hash routes, docs links, origin + token block.
     assert 'id="app-shell"' in html
     assert 'class="sidebar"' in html
-    for route in ("#/overview", "#/seats", "#/workspaces", "#/recordings"):
+    for route in ("#/overview", "#/seats", "#/workspaces", "#/recordings", "#/system"):
         assert f'href="{route}"' in html, route
+    assert 'data-nav="system"' in html
+    assert 'href="#/system" data-nav="system">System<' in html
     assert 'href="/docs"' in html
     assert 'href="/openapi.json"' in html
     assert "This origin" in html
@@ -250,8 +252,31 @@ def test_admin_redesign_shell_markers(client: TestClient):
         "No workspaces yet — create one via ",
         "apron_workspace_create",
         "id matches",
+        "System & settings",
+        "system: \"System\"",
+        "case \"system\":",
+        "renderSystem",
+        "system-filter",
+        "Filter settings…",
+        "No settings match.",
+        "System settings require an ops token.",
+        "Restart required",
+        "/v1/system-info",
     ):
         assert label in js, label
+
+    # System tab layout markers (API-driven; no hardcoded setting keys/values).
+    for marker in (
+        ".system-layout",
+        ".system-index",
+        ".system-toolbar",
+        ".system-group",
+        ".system-chevron",
+        ".system-row",
+        ".system-value",
+        ".system-notes-list",
+    ):
+        assert marker in css, marker
 
 
 def test_admin_routes_do_not_shadow_existing_endpoints(client: TestClient):
