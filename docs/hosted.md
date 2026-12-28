@@ -177,6 +177,8 @@ TTL remains `RECORDING_TTL_SEC` (default 7d) via the existing sweeper.
 
 ## Billing (Stripe Checkout → API key)
 
+**Repo boundary:** gateway keeps the billing/tenant **API** endpoints below; the customer-facing hosted web app (signup/checkout pages, account, API-key UI, usage/invoice views, Stripe portal links) lives in the separate `apron-web` repo. `/admin` is the internal operator console, not a customer portal — see [`docs/boundaries.md`](boundaries.md).
+
 Open signup for the paid hosted fleet. Same `/v1` lease API; keys land in `tenants.json` via webhook. Off when `STRIPE_SECRET_KEY` is unset.
 
 ### Env

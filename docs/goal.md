@@ -12,6 +12,8 @@ Computer-use agents need a machine to act on: a screen, a mouse, a keyboard, som
 
 Inference never lives in this repo. Any model that can call HTTP can drive a seat.
 
+**Repo boundary:** this repo is the infrastructure + `/v1` API + internal operator console (`/admin`). The customer-facing hosted web application (marketing/signup/account/API keys/billing/usage pages) lives in the separate `apron-web` repo; see [`docs/boundaries.md`](boundaries.md).
+
 ## What done looks like
 
 1. **A complete lease loop over HTTP.** An agent can lease a seat, act on it, and release it without any other integration: `POST /v1/sessions` → screenshot/observe → `POST …/action` → `DELETE /v1/sessions/{id}` (or `?recycle=true`).

@@ -2,6 +2,8 @@
 
 Status: **proposal, not implemented.** Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
 
+**Repo boundary:** metering/billing backend work is deferred for now; any customer-facing usage/invoice/checkout UI belongs in the separate `apron-web` repo (not `/admin` here) — see [`docs/boundaries.md`](boundaries.md).
+
 Today `gateway/billing.py` is subscription-plan shaped: Stripe Checkout for a `price_id` → webhook → provision / resize / suspend a tenant in `tenants.json`. There is no usage meter. This plan adds one without changing the `/v1` contract.
 
 ## 1. What we meter
