@@ -1,6 +1,8 @@
 # Admin UI (`/admin`)
 
-Gateway-embedded dashboard for day-to-day Apron ops: seats & leases, workspaces & artifacts, recordings, plus **guarded actions** (workspace fork/delete, session recycle, watch-control arm/disable). It is plain HTML/CSS/JS (`gateway/admin/`), served same-origin by the gateway — no npm deps, no build step, no third-party scripts or fonts, no CDN, no LLM/inference.
+**Scope boundary:** `/admin` is the **internal operator console** for hosted ops and self-host operators — not the customer-facing hosted web app (that lives in `apron-web`). No customer accounts/signup/billing portal/tenant CRUD UI here; see [`docs/boundaries.md`](boundaries.md).
+
+Gateway-embedded dashboard for day-to-day Apron ops: seats & leases, workspaces & artifacts, recordings, plus **guarded actions** (workspace create/fork/delete, session recycle, watch-control arm/disable). It is plain HTML/CSS/JS (`gateway/admin/`), served same-origin by the gateway — no npm deps, no build step, no third-party scripts or fonts, no CDN, no LLM/inference.
 
 ## Open it
 

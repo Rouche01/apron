@@ -8,6 +8,8 @@ Self-hosted **computer-use** stack: warm Linux desktops (XFCE + Firefox) and opt
 
 Seat anatomy + pool lifecycle diagrams: [`docs/architecture.md`](docs/architecture.md).
 
+**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). Payment/billing/metering implementation is out of scope for now (`docs/metering-plan.md` is a proposal).
+
 Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEngager `REDDIT_TRANSPORT=computer`).
 
 ## Layout
@@ -32,6 +34,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `schemas/` + `BINDING.md` | OpenAI / Anthropic-shaped tool maps (incl. `computer_utility`) for any agent host |
 | `packages/client` · `packages/seat` | `@useapron/client` / `@useapron/seat` — typed HTTP + policy loop (utility from 0.1.3) |
 | `packages/mcp` | `@useapron/mcp` — stdio MCP server over `@useapron/client` (lifecycle, desktop + phone observe/act, workspaces; inference stays in the host) |
+| `gateway/admin/` | Internal operator console at `/admin` (read views + guarded ops actions; token-gated; not the customer portal — see `docs/boundaries.md`) |
 | `profile/` + `scripts/` | Firefox profile / launch helpers |
 
 ## Run (local)
