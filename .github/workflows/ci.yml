@@ -50,6 +50,7 @@ jobs:
             test_seat_state.py \
             test_tenancy.py \
             test_payg_allocation.py \
+            test_warm_floor.py \
             test_billing.py \
             test_abuse.py \
             test_system_info.py \

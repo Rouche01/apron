@@ -11,6 +11,7 @@ sweep), and HTTP proxy. Collaborator modules hold kind-specific I/O:
   cloud_phone_seats     — CloudPhoneProvider provision / bind / teardown
   physical_phone_seats  — physical phone register / bind / unbind / warm spawn / Watch udid
   burst_seats           — WorkerFactory ephemeral spawn / destroy
+  warm_floor            — global warm-floor spawn-to-free / retirement / reconcile
 
 Thin wrappers on SessionPool keep FastAPI + test monkeypatches stable.
 """
@@ -30,6 +31,7 @@ import httpx
 import burst_seats
 import cloud_phone_seats
 import physical_phone_seats
+import warm_floor
 from inventory import SeatKind, WorkerSpec
 from lease_state import (
     LeaseStateRow,
@@ -89,6 +91,7 @@ class WorkerSlot:
     cloud_unlock: str | None = None
     ephemeral: bool = False  # lease-burst seat (destroyed on recycle)
     warm_spawned: bool = False  # register-spawned reserved physical (kept until unregister)
+    spawned_warm: bool = False  # warm-floor replacement (free-to-free; retired above floor)
     factory_handle: str | None = None  # WorkerFactory.destroy id
     recording: bool = False  # opt-in journal capture (gateway RecordingStore)
     tenant_id: str | None = None  # soft tenancy owner while leased/parked
@@ -232,6 +235,8 @@ class SessionPool:
         desktop_burst_max: int | None = None,
         phone_burst_max: int | None = None,
         phone_warm_spawn_max: int | None = None,
+        desktop_warm_min: int | None = None,
+        phone_warm_min: int | None = None,
         lease_state_store: LeaseStateStore | None = None,
         usage_sink: Callable[..., None] | None = None,
     ) -> None:
@@ -256,6 +261,16 @@ class SessionPool:
             if phone_warm_spawn_max is not None
             else env_nonneg_int("PHONE_WARM_SPAWN_MAX", 0)
         )
+        self._desktop_warm_min = (
+            desktop_warm_min
+            if desktop_warm_min is not None
+            else env_nonneg_int("DESKTOP_WARM_MIN", 0)
+        )
+        self._phone_warm_min = (
+            phone_warm_min
+            if phone_warm_min is not None
+            else env_nonneg_int("PHONE_WARM_MIN", 0)
+        )
         self._lease_state = lease_state_store
         self._usage_sink = usage_sink
         self._lock = threading.Lock()
@@ -271,8 +286,14 @@ class SessionPool:
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
+        self._warm_floor_inflight: set[str] = set()
+        # Warm-floor warning throttle (per kind key + monotonic timestamp).
+        self._warm_floor_warn_key: dict[str, str] = {}
+        self._warm_floor_warn_at: dict[str, float] = {}
         # Ephemeral rows loaded from disk awaiting k3s reconcile (not in _slots yet).
         self._deferred_burst_rows: dict[str, LeaseStateRow] = {}
+        # Spawned-warm rows loaded from disk awaiting reconcile (not ephemeral).
+        self._deferred_warm_rows: dict[str, LeaseStateRow] = {}
         self._lease_state_dirty = False
         for i, w in enumerate(workers):
             if isinstance(w, WorkerSpec):
@@ -316,6 +337,20 @@ class SessionPool:
             self._deferred_burst_rows.pop(seat_id, None)
         self.persist_lease_state()
 
+    def deferred_warm_rows(self) -> dict[str, LeaseStateRow]:
+        """Spawned-warm LeaseState rows not yet adopted into _slots (reconcile)."""
+        with self._lock:
+            return dict(self._deferred_warm_rows)
+
+    def take_deferred_warm_row(self, seat_id: str) -> LeaseStateRow | None:
+        with self._lock:
+            return self._deferred_warm_rows.pop(seat_id, None)
+
+    def drop_deferred_warm_row(self, seat_id: str) -> None:
+        with self._lock:
+            self._deferred_warm_rows.pop(seat_id, None)
+        self.persist_lease_state()
+
     def _snapshot_rows_locked(self) -> dict[str, LeaseStateRow]:
         rows: dict[str, LeaseStateRow] = {}
         live_ids = {s.seat_id for s in self._slots}
@@ -324,6 +359,9 @@ class SessionPool:
             if row:
                 rows[row.seat_id] = row
         for seat_id, row in self._deferred_burst_rows.items():
+            if seat_id not in live_ids and seat_id not in rows:
+                rows[seat_id] = row
+        for seat_id, row in self._deferred_warm_rows.items():
             if seat_id not in live_ids and seat_id not in rows:
                 rows[seat_id] = row
         return rows
@@ -338,6 +376,9 @@ class SessionPool:
             for seat_id in list(self._deferred_burst_rows):
                 if self._find_seat_locked(seat_id):
                     self._deferred_burst_rows.pop(seat_id, None)
+            for seat_id in list(self._deferred_warm_rows):
+                if self._find_seat_locked(seat_id):
+                    self._deferred_warm_rows.pop(seat_id, None)
             rows = self._snapshot_rows_locked()
             self._lease_state_dirty = False
         try:
@@ -350,24 +391,38 @@ class SessionPool:
             self.persist_lease_state()
 
     def apply_lease_state(self) -> dict[str, int]:
-        """Load snapshot: restore inventory seats; defer ephemeral for reconcile.
+        """Load snapshot: restore inventory seats; defer ephemeral/warm for reconcile.
 
-        Does not talk to k3s. Returns counts applied / deferred_burst / dropped.
+        Does not talk to k3s. Returns counts applied / deferred_burst /
+        deferred_warm / dropped.
         """
         applied = 0
         deferred = 0
+        deferred_warm = 0
         dropped = 0
         if not self._lease_state:
-            return {"applied": 0, "deferred_burst": 0, "dropped": 0}
+            return {
+                "applied": 0,
+                "deferred_burst": 0,
+                "deferred_warm": 0,
+                "dropped": 0,
+            }
         loaded = self._lease_state.load()
         with self._lock:
             self._deferred_burst_rows.clear()
+            self._deferred_warm_rows.clear()
             for seat_id, row in loaded.items():
                 if row.ephemeral:
                     self._deferred_burst_rows[seat_id] = row
                     deferred += 1
                     continue
                 slot = self._find_seat_locked(seat_id)
+                if row.spawned_warm and not slot:
+                    # Warm-floor spawned seats are not static inventory; wait
+                    # for reconcile against factory.list_live().
+                    self._deferred_warm_rows[seat_id] = row
+                    deferred_warm += 1
+                    continue
                 if not slot:
                     dropped += 1
                     continue
@@ -396,20 +451,42 @@ class SessionPool:
                     self._mint_vnc_token_locked(slot, now)
         self.persist_lease_state()
         logger.info(
-            "lease state applied applied=%s deferred_burst=%s dropped=%s",
+            "lease state applied applied=%s deferred_burst=%s deferred_warm=%s dropped=%s",
             applied,
             deferred,
+            deferred_warm,
             dropped,
         )
         return {
             "applied": applied,
             "deferred_burst": deferred,
+            "deferred_warm": deferred_warm,
             "dropped": dropped,
         }
 
     def reconcile_pool(self) -> dict[str, int]:
-        """Adopt Ready burst ∩ LeaseState; destroy orphans / over-cap (k3s list_live)."""
-        return burst_seats.reconcile_burst(self)
+        """Reconcile burst + spawned-warm rows with factory.list_live()."""
+        warm_stats = warm_floor.reconcile_warm(self)
+        burst_stats = burst_seats.reconcile_burst(self)
+        stats = {
+            "listed": int(burst_stats.get("listed", 0))
+            + int(warm_stats.get("listed", 0)),
+            "adopted": int(burst_stats.get("adopted", 0))
+            + int(warm_stats.get("adopted", 0)),
+            "destroyed": int(burst_stats.get("destroyed", 0))
+            + int(warm_stats.get("destroyed", 0)),
+            "dropped_deferred": int(burst_stats.get("dropped_deferred", 0))
+            + int(warm_stats.get("dropped_deferred", 0)),
+            "list_failed": max(
+                int(burst_stats.get("list_failed", 0)),
+                int(warm_stats.get("list_failed", 0)),
+            ),
+        }
+        if stats["list_failed"] == 0:
+            for kind in ("desktop", "phone"):
+                self.retire_warm_extras(kind)  # type: ignore[arg-type]
+                self.ensure_warm_floor(kind)  # type: ignore[arg-type]
+        return stats
 
     @property
     def worker_count(self) -> int:
@@ -995,15 +1072,27 @@ class SessionPool:
         """
         with self._lock:
             self._park_expired_leases_locked(_utcnow())
-            n = 0
-            for s in self._slots:
-                if s.state != "free" or s.kind != kind:
-                    continue
-                if kind == "phone" and not s.provider:
-                    continue
-                n += 1
+            n = warm_floor.free_claimable_count_locked(self._slots, kind)
         self._flush_lease_state_if_dirty()
         return n
+
+    def warm_min_for(self, kind: SeatKind) -> int:
+        if kind == "phone":
+            return self._phone_warm_min
+        return self._desktop_warm_min
+
+    def ensure_warm_floor(self, kind: SeatKind) -> int:
+        """Synchronously spawn replacements for a short free-warm floor deficit."""
+        self.retire_warm_extras(kind)
+        return warm_floor.ensure_warm_floor(self, kind)
+
+    def _schedule_warm_floor(self, kind: SeatKind) -> int:
+        """Non-blocking floor trigger for lease/recycle request paths."""
+        return warm_floor.schedule_warm_floor(self, kind)
+
+    def retire_warm_extras(self, kind: SeatKind) -> int:
+        """Destroy free spawned-warm seats above the floor (static untouched)."""
+        return warm_floor.retire_warm_extras(self, kind)
 
     def burst_max_for(self, kind: SeatKind) -> int:
         if kind == "phone":
@@ -1015,7 +1104,11 @@ class SessionPool:
             return self._burst_in_use_locked(kind)
 
     def _burst_in_use_locked(self, kind: SeatKind) -> int:
-        return burst_seats.burst_in_use(self._slots, self._burst_inflight, kind)
+        total = burst_seats.burst_in_use(self._slots, self._burst_inflight, kind)
+        total += sum(1 for s in self._slots if s.spawned_warm and s.kind == kind)
+        prefix = "phone-warm-" if kind == "phone" else "desk-warm-"
+        total += sum(1 for sid in self._warm_floor_inflight if sid.startswith(prefix))
+        return total
 
     def _destroy_factory_handle(self, handle: str | None) -> None:
         burst_seats.destroy_factory_handle(self._factory, handle)
@@ -1239,6 +1332,9 @@ class SessionPool:
         for handle in destroy_handles:
             self._destroy_factory_handle(handle)
         self.persist_lease_state()
+        for kind in ("desktop", "phone"):
+            self.retire_warm_extras(kind)  # type: ignore[arg-type]
+            self.ensure_warm_floor(kind)  # type: ignore[arg-type]
         return urls
 
     def free_count(self) -> int:
@@ -1282,6 +1378,7 @@ class SessionPool:
                     "parked_at": slot.parked_at.isoformat() if slot.parked_at else None,
                     "ephemeral": slot.ephemeral,
                     "warm_spawned": slot.warm_spawned,
+                    "spawned_warm": slot.spawned_warm,
                 }
                 if slot.kind == "desktop":
                     seat["seat_work_capacity_bytes"] = slot.seat_work_capacity_bytes
@@ -1335,10 +1432,12 @@ class SessionPool:
         """Undo a claimed lease after cloud provision / burst failure."""
         destroy_handle: str | None = None
         teardown: dict[str, str] | None = None
+        kind: SeatKind | None = None
         with self._lock:
             slot = self._find_seat_locked(seat_id)
             if not slot or slot.state != "leased":
                 return
+            kind = slot.kind
             self._emit_usage_locked("recycle", slot, _utcnow())
             teardown = self._cloud_teardown_payload_locked(slot)
             if slot.ephemeral:
@@ -1351,6 +1450,9 @@ class SessionPool:
             self._teardown_cloud(teardown)
         self._destroy_factory_handle(destroy_handle)
         self.persist_lease_state()
+        if kind:
+            self.retire_warm_extras(kind)
+            self._schedule_warm_floor(kind)
 
     def lease(
         self,
@@ -1389,6 +1491,7 @@ class SessionPool:
         cloud_reattach_seat: str | None = None
         cloud_provision_seat: str | None = None
         info: LeaseInfo | None = None
+        claimed_from_free = False
         pin = (seat_id or "").strip() or None
         work_req = (
             int(seat_work_max_bytes)
@@ -1466,6 +1569,7 @@ class SessionPool:
                         code="seat_work_too_small",
                     )
                 if slot.state == "free":
+                    claimed_from_free = True
                     slot.session_id = str(uuid.uuid4())
                     slot.agent_id = agent_id
                     slot.job_id = job_id
@@ -1508,6 +1612,7 @@ class SessionPool:
                         continue
                     if not self._seat_fits_work_request(slot, work_req):
                         continue
+                    claimed_from_free = True
                     sid = str(uuid.uuid4())
                     slot.state = "leased"
                     slot.session_id = sid
@@ -1569,9 +1674,13 @@ class SessionPool:
                     return None
                 info = self._lease_info(slot)
             self.persist_lease_state()
+            if claimed_from_free:
+                self._schedule_warm_floor(kind)
             return info
 
         self.persist_lease_state()
+        if claimed_from_free:
+            self._schedule_warm_floor(kind)
         return info
 
     def _phone_burst_provider(self) -> str:
@@ -1722,6 +1831,7 @@ class SessionPool:
         teardown: dict[str, str] | None = None
         destroy_handle: str | None = None
         url: str | None = None
+        kind: SeatKind | None = None
         with self._lock:
             now = _utcnow()
             self._park_expired_leases_locked(now)
@@ -1729,6 +1839,7 @@ class SessionPool:
             if not slot or slot.state == "free":
                 pass
             else:
+                kind = slot.kind
                 self._emit_usage_locked("recycle", slot, now)
                 url = slot.base_url
                 teardown = self._cloud_teardown_payload_locked(slot)
@@ -1751,6 +1862,9 @@ class SessionPool:
             self._teardown_cloud(teardown)
         self._destroy_factory_handle(destroy_handle)
         self.persist_lease_state()
+        if kind:
+            self.retire_warm_extras(kind)
+            self._schedule_warm_floor(kind)
         return url
 
     def worker_for(self, session_id: str) -> WorkerSlot | None:

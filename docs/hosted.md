@@ -68,6 +68,7 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 | Reattach (`job_id` / parked pin) | Does **not** consume an extra concurrent slot |
 | No free seat in allowlist | **503** `no free … workers` (capacity) |
 | On-the-fly new computers | Allowlist tenants: **No** (cannot burst outside `seat_ids`). Shared-pool tenants: **Yes**, within global `*_BURST_MAX` |
+| Warm floor (shared PAYG) | `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off) keep free spare warm seats ready: below the floor the gateway spawns a replacement into `free` off the request path; above it spawned-warm seats are retired (static inventory never destroyed). Spawns count against the global `*_BURST_MAX` ceiling; with `SEAT_BURST_BACKEND=disabled` the floor stays unmet without crashing. Phone floor counts cloud-provider seats only |
 | Growing a customer | Ops adds seats to inventory + `seat_ids`, and/or raises `max_concurrent_leases` (cannot exceed seats they can actually claim) |
 
 Example: `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
@@ -78,7 +79,7 @@ Shared-pool example: `{"id": "payg", "api_keys": ["…"], "shared_pool": true, "
 
 ### What fuller elasticity would look like (later)
 
-1. Shared pool / optional empty allowlist + burst under the same concurrent cap — **partially implemented**: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; warm-floor spawning is still pending  
+1. Shared pool / optional empty allowlist + burst under the same concurrent cap + global warm floor — **implemented** (PR A: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor spawn/retire)  
 2. Cumulative seat-time billing / quotas (beyond per-lease TTL clamp)  
 3. Hard stacks per large customer  
 

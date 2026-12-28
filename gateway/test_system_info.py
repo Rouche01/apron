@@ -34,6 +34,7 @@ EXPECTED_GROUPS = [
     "gateway",
     "workspaces",
     "recordings",
+    "usage",
     "abuse",
     "tenancy",
     "burst",
@@ -73,6 +74,12 @@ EXPECTED_KEYS = {
     "RECORD_VIDEO_FPS",
     "RECORD_VIDEO_MAX_SEC",
     "RECORD_VIDEO_MAX_BYTES",
+    # usage / metering
+    "USAGE_ENABLED",
+    "USAGE_DIR",
+    "METER_MIN_ACTIVE_SEC",
+    "PARKED_FREE_GRACE_SEC",
+    "PARKED_RATE_FACTOR",
     # abuse
     "ABUSE_RATE_LIMIT_RPM",
     "ABUSE_RATE_LIMIT_OBSERVE_RPM",
@@ -86,12 +93,15 @@ EXPECTED_KEYS = {
     "SCRCPY_ADB_API_URL",
     "PHONE_HITL_URL",
     "PHONE_BURST_PROVIDER",
+    "TENANT_DEFAULT_MAX_CONCURRENT_LEASES",
     "PHONE_HARNESS_TIMEOUT_SEC",
     # burst
     "SEAT_BURST_BACKEND",
     "DESKTOP_BURST_MAX",
     "PHONE_BURST_MAX",
     "PHONE_WARM_SPAWN_MAX",
+    "DESKTOP_WARM_MIN",
+    "PHONE_WARM_MIN",
     "SEAT_BURST_NAMESPACE",
     "SEAT_BURST_MANIFEST_DIR",
     "GATEWAY_BURST_VNC_BASE",
@@ -135,6 +145,10 @@ DYNAMIC_KEYS = {
     "PHONE_HITL_URL",
     "PHONE_BURST_PROVIDER",
     "PHONE_HARNESS_TIMEOUT_SEC",
+    "TENANT_DEFAULT_MAX_CONCURRENT_LEASES",
+    "METER_MIN_ACTIVE_SEC",
+    "PARKED_FREE_GRACE_SEC",
+    "PARKED_RATE_FACTOR",
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
     "BILLING_SUCCESS_URL",
@@ -649,3 +663,87 @@ def test_system_info_copyable_only_for_urls_and_price_ids(
     assert copyable == expected
     for key in ("SESSION_TTL_SEC", "PARKED_TTL_SEC", "ADMIN_UI", "COMPUTER_API_TOKEN", "TENANTS_PATH"):
         assert "copyable" not in entries[key], key
+
+
+def test_system_info_usage_warm_and_concurrency_settings(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    for name in (
+        "USAGE_ENABLED",
+        "USAGE_DIR",
+        "METER_MIN_ACTIVE_SEC",
+        "PARKED_FREE_GRACE_SEC",
+        "PARKED_RATE_FACTOR",
+        "TENANT_DEFAULT_MAX_CONCURRENT_LEASES",
+        "DESKTOP_WARM_MIN",
+        "PHONE_WARM_MIN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = _settings(client.get("/v1/system-info").json())
+    assert settings["USAGE_ENABLED"]["value"] is False
+    assert settings["USAGE_ENABLED"]["default"] is False
+    assert settings["USAGE_ENABLED"]["source"] == "default"
+    assert settings["USAGE_ENABLED"]["restart_required"] is True
+    assert settings["USAGE_DIR"]["value_kind"] == "configured"
+    assert settings["USAGE_DIR"]["configured"] is False
+    assert settings["USAGE_DIR"]["value"] is None
+    assert settings["METER_MIN_ACTIVE_SEC"]["value"] == 30
+    assert settings["PARKED_FREE_GRACE_SEC"]["value"] == 300
+    assert settings["PARKED_RATE_FACTOR"]["value"] == 0.25
+    assert settings["TENANT_DEFAULT_MAX_CONCURRENT_LEASES"]["value"] == 0
+    assert settings["DESKTOP_WARM_MIN"]["value"] == 0
+    assert settings["PHONE_WARM_MIN"]["value"] == 0
+    for key in (
+        "METER_MIN_ACTIVE_SEC",
+        "PARKED_FREE_GRACE_SEC",
+        "PARKED_RATE_FACTOR",
+        "TENANT_DEFAULT_MAX_CONCURRENT_LEASES",
+    ):
+        assert settings[key]["restart_required"] is False
+        assert settings[key]["source"] == "default"
+
+    monkeypatch.setenv("USAGE_ENABLED", "1")
+    monkeypatch.setenv("USAGE_DIR", "/tmp/zqcanary-usage-dir")
+    monkeypatch.setenv("METER_MIN_ACTIVE_SEC", "45")
+    monkeypatch.setenv("PARKED_FREE_GRACE_SEC", "120")
+    monkeypatch.setenv("PARKED_RATE_FACTOR", "0.5")
+    monkeypatch.setenv("TENANT_DEFAULT_MAX_CONCURRENT_LEASES", "4")
+    monkeypatch.setenv("DESKTOP_WARM_MIN", "2")
+    monkeypatch.setenv("PHONE_WARM_MIN", "1")
+    r = client.get("/v1/system-info")
+    settings = _settings(r.json())
+    assert settings["USAGE_ENABLED"]["value"] is True
+    assert settings["USAGE_ENABLED"]["source"] == "env"
+    assert settings["USAGE_DIR"]["configured"] is True
+    assert settings["USAGE_DIR"]["value"] is None
+    assert "zqcanary-usage-dir" not in r.text
+    assert settings["METER_MIN_ACTIVE_SEC"]["value"] == 45
+    assert settings["PARKED_FREE_GRACE_SEC"]["value"] == 120
+    assert settings["PARKED_RATE_FACTOR"]["value"] == 0.5
+    assert settings["TENANT_DEFAULT_MAX_CONCURRENT_LEASES"]["value"] == 4
+    assert settings["TENANT_DEFAULT_MAX_CONCURRENT_LEASES"]["source"] == "env"
+    for key in ("METER_MIN_ACTIVE_SEC", "PARKED_FREE_GRACE_SEC", "PARKED_RATE_FACTOR"):
+        assert settings[key]["source"] == "env"
+
+    pool = SessionPool(
+        [WorkerSpec(id="desk1", kind="desktop", url="http://w1:8000", vnc_url="http://v1")],
+        desktop_warm_min=2,
+        phone_warm_min=1,
+    )
+    monkeypatch.setattr(app_mod, "pool", pool)
+    settings = _settings(client.get("/v1/system-info").json())
+    assert settings["DESKTOP_WARM_MIN"]["value"] == 2
+    assert settings["PHONE_WARM_MIN"]["value"] == 1
+    assert settings["DESKTOP_WARM_MIN"]["source"] == "env"
+    assert settings["PHONE_WARM_MIN"]["source"] == "env"
+
+    pool = SessionPool(
+        [WorkerSpec(id="desk1", kind="desktop", url="http://w1:8000", vnc_url="http://v1")],
+        desktop_warm_min=5,
+        phone_warm_min=6,
+    )
+    monkeypatch.setattr(app_mod, "pool", pool)
+    settings = _settings(client.get("/v1/system-info").json())
+    assert settings["DESKTOP_WARM_MIN"]["value"] == 5
+    assert settings["PHONE_WARM_MIN"]["value"] == 6

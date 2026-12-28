@@ -96,8 +96,9 @@ Rules:
 - **Shared pool + burst.** A tenant may lease any free warm seat. Claims are warm-first; when the
   free spare warm count is at the floor and replacements are still booting, a claim can wait for
   the replacement or take a direct burst seat within the global `DESKTOP_BURST_MAX` /
-  `PHONE_BURST_MAX` ceiling. Warm-floor spawns and burst seats are destroyed on recycle/reap
-  (ephemeral); static inventory stays.
+  `PHONE_BURST_MAX` ceiling. Warm-floor spawns are non-ephemeral (`spawned_warm`) and return to
+  `free` on recycle (retired above the floor); direct burst seats are destroyed on recycle/reap;
+  static inventory stays.
 - **Concurrency is flexible and layered.** `max_concurrent_leases` is resolved at lease time
   (counts leased + parked):
 
@@ -165,7 +166,7 @@ entitlement for pay-as-you-go tenants. Reserved-seat fields (`reserved_seats`, `
 4. **Caps** — hard cap enforcement + soft warning; test that the cap refuses a lease and that ops can still operate.
 5. **Stripe usage reporting** — scheduled poster + tests with a fake `StripeClient`.
 6. **Docs/ops** — `docs/hosted.md` pricing section; add metering to `docs/hosted-ops.md`.
-7. **Pay-as-you-go launch allocation** — **PR A implemented:** shared-pool tenant entitlement (`shared_pool: true`, requires empty `seat_ids`), burst `tenant_id` attribution (ledger + `/v1/usage`), layered `max_concurrent_leases` (tenant → plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited; optional = inherited); tests in `gateway/test_payg_allocation.py` + `gateway/test_tenancy.py`. **Remaining (PR B):** global warm-floor manager (spawn-to-`free` replacements at `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`, retire extras above floor), with floor spawn/retire tests, no-op at floor 0, no crash with burst disabled. Reserved seats / mixed tiers are deferred (see [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md)).
+7. **Pay-as-you-go launch allocation** — **PR A implemented:** shared-pool tenant entitlement (`shared_pool: true`, requires empty `seat_ids`), burst `tenant_id` attribution (ledger + `/v1/usage`), layered `max_concurrent_leases` (tenant → plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited; optional = inherited); tests in `gateway/test_payg_allocation.py` + `gateway/test_tenancy.py`. **PR B implemented:** global warm-floor manager (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) spawns replacement seats into `free` (`spawned_warm`, non-ephemeral, background spawn off the request path), counts them against `*_BURST_MAX`, retires spawned-warm seats above the floor, persists/reconciles them across restart, and triggers on lease/recycle/sweep/reconcile/reaper; tests in `gateway/test_warm_floor.py` (floor 0 no-op, spawn/reclaim, retirement, failure tolerance, ceiling, phone cloud-only, persistence/reconcile, burst-disabled no-crash). Reserved seats / mixed tiers are deferred (see [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md)).
 
 ## 9. Open questions
 

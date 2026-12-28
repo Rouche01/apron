@@ -403,12 +403,23 @@ async def lifespan(_app: FastAPI):
     t.start()
     _resume_pending_workspace_imports()
     # Burst Jobs ∩ deferred LeaseState (reserved already applied at import).
-    if getattr(_FACTORY, "name", "") == "k3s" or pool.deferred_burst_rows():
+    reconciled = False
+    if (
+        getattr(_FACTORY, "name", "") == "k3s"
+        or pool.deferred_burst_rows()
+        or pool.deferred_warm_rows()
+    ):
         try:
             stats = pool.reconcile_pool()
             logger.info("pool reconcile on startup: %s", stats)
+            reconciled = True
         except Exception as e:
             logger.warning("pool reconcile on startup failed: %s", e)
+    if not reconciled:
+        # Warm-floor ensure even without a burst backend (disabled backend logs once).
+        for _kind in ("desktop", "phone"):
+            pool.retire_warm_extras(_kind)
+            pool.ensure_warm_floor(_kind)
     if tenants:
         logger.info(
             "tenancy enabled: %d tenants (ops key %s)",

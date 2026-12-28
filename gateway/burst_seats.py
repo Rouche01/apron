@@ -39,6 +39,7 @@ class BurstSeatHost(Protocol):
     _desktop_burst_max: int
     _phone_burst_max: int
     _deferred_burst_rows: dict
+    _deferred_warm_rows: dict
     _parked_ttl: int
 
     def burst_max_for(self, kind: SeatKind) -> int: ...
@@ -229,10 +230,22 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
 
     with host._lock:
         deferred = dict(host._deferred_burst_rows)
+        deferred_warm_ids = set(getattr(host, "_deferred_warm_rows", {}) or {})
 
-        # Phone burst: destroy all listed Jobs; drop deferred (bind restore later).
+        def _is_warm_live(w: Any) -> bool:
+            if w.seat_id in deferred_warm_ids:
+                return True
+            if w.seat_id.startswith("desk-warm-") or w.seat_id.startswith("phone-warm-"):
+                return True
+            slot = host._find_seat_locked(w.seat_id)
+            return bool(slot is not None and getattr(slot, "spawned_warm", False))
+
+        # Phone burst: destroy all listed Jobs except adopted/deferred warm-floor
+        # seats; drop deferred (bind restore later).
         for w in live:
             if w.kind == "phone":
+                if _is_warm_live(w):
+                    continue
                 destroy_handles.append(w.handle)
                 if w.seat_id in host._deferred_burst_rows:
                     host._deferred_burst_rows.pop(w.seat_id, None)
@@ -241,6 +254,8 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
         # Desktop: not-Ready / Ready-without-state → destroy.
         for w in live:
             if w.kind != "desktop":
+                continue
+            if _is_warm_live(w):
                 continue
             row = deferred.get(w.seat_id)
             if not w.ready or row is None:
@@ -288,12 +303,14 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
                     host._deferred_burst_rows.pop(seat_id, None)
                     stats["dropped_deferred"] += 1
 
-        # Over DESKTOP_BURST_MAX: destroy oldest ephemeral desktops first.
+        # Over DESKTOP_BURST_MAX: destroy oldest ephemeral / spawned-warm
+        # desktops first (both draw from the same ceiling).
         max_n = host.burst_max_for("desktop")
         ephemeral = [
             s
             for s in host._slots
-            if s.ephemeral and s.kind == "desktop"
+            if s.kind == "desktop"
+            and (s.ephemeral or getattr(s, "spawned_warm", False))
         ]
         if max_n >= 0 and len(ephemeral) > max_n:
             def _age_key(s: Any) -> datetime:
@@ -312,6 +329,9 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
                     destroy_handles.append(slot.factory_handle)
                 host._slots.remove(slot)
                 host._deferred_burst_rows.pop(slot.seat_id, None)
+                deferred_warm = getattr(host, "_deferred_warm_rows", None)
+                if isinstance(deferred_warm, dict):
+                    deferred_warm.pop(slot.seat_id, None)
 
         now = _utcnow()
         host._park_expired_leases_locked(now)

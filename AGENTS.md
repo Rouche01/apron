@@ -145,12 +145,13 @@ Soft **park** keeps the cloud session (billing continues). **Recycle** / parked-
 
 Add another ADB+watch vendor later: new module under `gateway/providers/`, `register()`, add id to `KNOWN_CLOUD_PROVIDERS` in `gateway/inventory.py`, inventory `provider` string. Pool never imports vendor SDKs.
 
-Pool states: **free** → **leased** → **parked** (idle TTL) → free after reset (ephemeral **lease-burst** seats are **destroyed**, not returned to free; **warm-spawned** physical seats survive recycle until `POST /v1/devices/unregister`).
+Pool states: **free** → **leased** → **parked** (idle TTL) → free after reset (ephemeral **lease-burst** seats are **destroyed**, not returned to free; **warm-floor** spawned seats are non-ephemeral and return to free on recycle, retired only above their floor; **warm-spawned** physical seats survive recycle until `POST /v1/devices/unregister`).
 
 Capacity:
 
 - **Reserved** Compose inventory (desktop + optional physical/cloud phone)
 - **Lease burst** (opt-in): when claimable seats of a `kind` are full → k3s `WorkerFactory` (`DESKTOP_BURST_MAX` / `PHONE_BURST_MAX`, default `0`). Phone burst = phone worker Pod + `CloudPhoneProvider` (not a physical phone).
+- **Warm floor** (opt-in, hosted PAYG): `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off) keep that many free claimable warm seats; below the floor the gateway spawns a replacement into `state="free"` (`spawned_warm`), above it retires spawned-warm seats (static inventory is never destroyed). Spawns count against `*_BURST_MAX` and are spawned off the request path (background). Phone free claimable = cloud-provider seats only.
 - **Physical register** (ops): `POST /v1/devices/register` binds a physical phone; optional warm spawn when collection full (`PHONE_WARM_SPAWN_MAX`, default `0`). Agents pin with `seat_id`. Default `kind=phone` lease is **cloud-only**.
 
 Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.md) (desktop + burst factory) · [`.cursor/plans/phone_seat_flows_8a1a7577.plan.md`](.cursor/plans/phone_seat_flows_8a1a7577.plan.md) (phone cloud default, pin, register, phone burst). Constraints: one desktop worker per seat; one ADB bind per phone worker.
@@ -212,7 +213,8 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `ABUSE_RATE_LIMIT_*` / `ABUSE_DISABLED_TENANT_IDS` | Hosted rate limits + kill switch when tenancy on — [docs/hosted.md](docs/hosted.md) Abuse limits |
 | `COMPOSE_FILE` | Burst toggle: `docker-compose.yml:docker-compose.burst.yml` then `docker compose up` (overlay mounts kubeconfig + manifests) |
 | `SEAT_BURST_BACKEND` | `disabled` (default) or `k3s` — on-demand worker factory |
-| `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` | Max ephemeral seats beyond reserved (default `0`; burst overlay defaults desktop to `1`) |
+| `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` | Max ephemeral seats beyond reserved (default `0`; burst overlay defaults desktop to `1`). Spawned-warm floor seats count against this ceiling |
+| `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` | Target free spare warm seats (`0` = off); below the floor spawn replacements into `free` (needs `*_BURST_MAX ≥ floor` + headroom; disabled burst backend leaves floor unmet) |
 | `KUBECONFIG_FILE` | Host kubeconfig path for burst overlay (default `~/.kube/config` → `/kube/config` in gateway) |
 | `SEAT_BURST_KUBE_SERVER_HOST` | Rewrite kubeconfig `127.0.0.1`/`localhost` → this host inside gateway (OrbStack default `k8s.orb.local`) |
 | `SEAT_BURST_CONTROL_URL_TEMPLATE` | Burst worker control URL (`{service}` `{namespace}` `{job}`); default `*.svc.cluster.local:8000` |
