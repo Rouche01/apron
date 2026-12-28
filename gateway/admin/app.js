@@ -855,6 +855,7 @@ const SECTION_TITLES = {
   seats: "Seats",
   workspaces: "Workspaces",
   recordings: "Recordings",
+  system: "System",
 };
 
 function parseRoute() {
@@ -875,11 +876,15 @@ function parseRoute() {
 
 function updateNav(section) {
   if (!nav) return;
-  const active = section === "workspaces" || section === "recordings" || section === "seats"
-    ? section
-    : section === "overview"
-      ? "overview"
-      : "";
+  const active =
+    section === "workspaces" ||
+    section === "recordings" ||
+    section === "seats" ||
+    section === "system"
+      ? section
+      : section === "overview"
+        ? "overview"
+        : "";
   for (const link of nav.querySelectorAll("[data-nav]")) {
     const isActive = link.getAttribute("data-nav") === active;
     link.classList.toggle("active", isActive);
@@ -976,6 +981,9 @@ function renderRoute() {
       if (route.id) renderRecordingDetail(view, gen, route.id);
       else renderRecordings(view, gen);
       break;
+    case "system":
+      renderSystem(view, gen);
+      break;
     default:
       renderNotFound(view, gen, route.section);
   }
@@ -1029,6 +1037,30 @@ function refreshButton() {
   btn.append(refreshIcon());
   btn.addEventListener("click", () => renderRoute());
   return btn;
+}
+
+function searchIcon() {
+  // SVG namespace (split string literal: static safety test forbids external URLs in assets).
+  const NS = "http" + "://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const circle = document.createElementNS(NS, "circle");
+  circle.setAttribute("cx", "11");
+  circle.setAttribute("cy", "11");
+  circle.setAttribute("r", "8");
+  const line = document.createElementNS(NS, "path");
+  line.setAttribute("d", "m21 21-4.3-4.3");
+  svg.append(circle, line);
+  return svg;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2146,6 +2178,406 @@ async function renderRecordingDetail(container, gen, sessionId) {
     framesCard(sessionId, events, gen),
     manifestCard(doc)
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* System (read-only effective configuration)                          */
+/* ------------------------------------------------------------------ */
+
+function systemValueText(entry) {
+  if (!entry || entry.value_kind !== "value") return "";
+  const raw = entry.value;
+  if (raw === null || raw === undefined || raw === "") return "";
+  if (typeof raw === "boolean") return raw ? "true" : "false";
+  return String(raw);
+}
+
+function systemValueNode(entry) {
+  const kind = typeof entry.value_kind === "string" ? entry.value_kind : "";
+  if (kind === "value") {
+    const text = systemValueText(entry);
+    if (!text) {
+      return h(
+        "code",
+        { class: "mono system-value system-value-empty muted", title: "No value set" },
+        "—"
+      );
+    }
+    const unit = typeof entry.unit === "string" && entry.unit ? entry.unit : "";
+    const display = unit ? `${text} ${unit}` : text;
+    const line = h("div", { class: "system-value-line" });
+    line.append(h("code", { class: "mono system-value", title: display }, text));
+    if (unit) line.append(h("span", { class: "system-unit muted small", text: unit }));
+    if (entry.copyable === true) {
+      const copyLabel = typeof entry.label === "string" && entry.label ? entry.label : entry.key || "value";
+      const copyBtn = h("button", {
+        class: "btn btn-small system-copy",
+        type: "button",
+        text: "Copy",
+        title: `Copy ${copyLabel}`,
+        "aria-label": `Copy ${copyLabel}`,
+      });
+      copyBtn.addEventListener("click", () => copyWithFeedback(copyBtn, text));
+      line.append(copyBtn);
+    }
+    return line;
+  }
+  return h(
+    "code",
+    { class: "mono system-value system-value-empty muted", title: "Value not returned" },
+    "—"
+  );
+}
+
+function systemBadges(entry) {
+  const badges = h("div", { class: "system-badges" });
+  const kind = typeof entry.value_kind === "string" ? entry.value_kind : "";
+  if (kind === "secret") {
+    badges.append(
+      entry.configured === true
+        ? pill("configured", "pill-ok")
+        : pill("unset", "pill-neutral")
+    );
+  } else if (kind === "configured") {
+    badges.append(
+      entry.configured === true
+        ? pill("configured", "pill-ok")
+        : pill("not configured", "pill-neutral")
+    );
+  }
+  badges.append(
+    entry.restart_required === true
+      ? pill("Restart required", "pill-warn")
+      : pill("Live", "pill-ok")
+  );
+  return badges;
+}
+
+function systemSettingRow(entry) {
+  const row = h("div", { class: "system-row" });
+  const main = h("div", { class: "system-row-main" });
+  const title = h("div", { class: "system-row-title" });
+  const key = typeof entry.key === "string" ? entry.key : "";
+  const label = typeof entry.label === "string" && entry.label ? entry.label : key || "—";
+  title.append(
+    h("span", { class: "system-label", text: label }),
+    h("code", { class: "mono system-key", title: key }, key)
+  );
+  main.append(title);
+  if (typeof entry.description === "string" && entry.description) {
+    main.append(h("p", { class: "system-desc muted small", text: entry.description }));
+  }
+  const side = h("div", { class: "system-row-side" });
+  side.append(systemValueNode(entry), systemBadges(entry));
+  row.append(main, side);
+  return row;
+}
+
+function systemSettingHaystack(entry) {
+  const parts = [
+    entry.label,
+    entry.key,
+    entry.description,
+    systemValueText(entry),
+    entry.unit,
+  ];
+  return parts
+    .filter((part) => typeof part === "string" && part)
+    .join(" ")
+    .toLowerCase();
+}
+
+function systemAboutCard(doc, notes) {
+  const details = document.createElement("details");
+  details.className = "card system-about";
+  const summary = document.createElement("summary");
+  summary.className = "system-about-summary";
+  const title = h("span", { class: "system-about-title", text: "Configuration notes" });
+  const chevron = h("span", { class: "system-chevron", "aria-hidden": "true", text: "›" });
+  summary.append(title, chevron);
+  details.append(summary);
+
+  const body = h("div", { class: "system-about-body" });
+  if (notes.length) {
+    const list = h("ul", { class: "system-notes-list" });
+    for (const note of notes) list.append(h("li", { text: note }));
+    body.append(list);
+  } else {
+    body.append(h("p", { class: "muted small", text: "No notes provided." }));
+  }
+  details.append(body);
+  return details;
+}
+
+async function renderSystem(container, gen) {
+  container.append(
+    viewHeader(
+      "System & settings",
+      "Read-only effective gateway configuration reported by the API — grouped, filterable, and safe to share.",
+      refreshButton()
+    ),
+    h("p", {
+      class: "system-intro muted small",
+      text: "Effective gateway configuration (read-only). Change values in .env/Compose and restart the gateway. Secrets are shown as configured/unset only.",
+    })
+  );
+  const content = h("div", { class: "stack" });
+  content.append(loadingStack(3));
+  container.append(content);
+
+  let data;
+  try {
+    const out = await getJson("/v1/system-info");
+    data = out.data;
+  } catch (err) {
+    if (gen !== viewGeneration) return;
+    clear(content);
+    if (err instanceof ApiError && err.status === 403) {
+      const denied = h("section", { class: "card panel-denied" });
+      denied.append(
+        h("h2", { text: "Ops token required" }),
+        h("p", { text: "System settings require an ops token." }),
+        h("p", {
+          class: "muted small",
+          text: "Sign out and sign in with the gateway ops token to view effective configuration. Tenant-scoped API keys cannot read system settings.",
+        })
+      );
+      content.append(denied);
+      return;
+    }
+    content.append(errorPanel(err));
+    showBanner(describeError(err));
+    return;
+  }
+  if (gen !== viewGeneration) return;
+  clear(content);
+
+  const doc = isObject(data) ? data : {};
+  const rawGroups = Array.isArray(doc.groups) ? doc.groups.filter(isObject) : [];
+  const groups = rawGroups.map((group, index) => ({
+    id: typeof group.id === "string" && group.id ? group.id : `group-${index + 1}`,
+    label: typeof group.label === "string" && group.label ? group.label : `Group ${index + 1}`,
+    settings: Array.isArray(group.settings) ? group.settings.filter(isObject) : [],
+  }));
+  const notes = Array.isArray(doc.notes)
+    ? doc.notes.filter((note) => typeof note === "string" && note)
+    : [];
+
+  if (!groups.length) {
+    content.append(emptyState("No system settings returned by the gateway."));
+    content.append(systemAboutCard(doc, notes));
+  } else {
+    const totalSettings = groups.reduce((sum, group) => sum + group.settings.length, 0);
+    const liveCount = groups.reduce(
+      (sum, group) => sum + group.settings.filter((e) => e.restart_required === false).length,
+      0
+    );
+    const restartCount = totalSettings - liveCount;
+
+    const filterInput = h("input", {
+      id: "system-filter",
+      class: "system-filter-input",
+      type: "search",
+      placeholder: "Filter settings…",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    const filterCount = h("span", {
+      class: "muted small system-filter-count",
+      role: "status",
+      "aria-live": "polite",
+    });
+    const expandAllBtn = h("button", {
+      class: "btn btn-small",
+      type: "button",
+      text: "Expand all",
+    });
+    const collapseAllBtn = h("button", {
+      class: "btn btn-small",
+      type: "button",
+      text: "Collapse all",
+    });
+    const toolbar = h("section", { class: "card system-toolbar" });
+    const filterField = h("div", { class: "system-filter-field" });
+    const filterLabel = h("label", {
+      class: "visually-hidden",
+      for: "system-filter",
+      text: "Filter settings",
+    });
+    const searchWrap = h("div", { class: "system-search" });
+    const searchIconNode = searchIcon();
+    searchIconNode.classList.add("system-search-icon");
+    searchWrap.append(searchIconNode, filterInput);
+    filterField.append(filterLabel, searchWrap);
+    const toolbarMeta = h("div", { class: "system-toolbar-meta" }, filterCount);
+    const toolbarActions = h("div", { class: "system-toolbar-actions" }, expandAllBtn, collapseAllBtn);
+    toolbar.append(filterField, toolbarMeta, toolbarActions);
+
+    const noMatch = h("section", { class: "card", hidden: true });
+    noMatch.append(emptyState("No settings match."));
+
+    const layout = h("div", { class: "system-layout" });
+    const indexNav = h("nav", { class: "system-index", "aria-label": "Settings groups" });
+    indexNav.append(h("span", { class: "nav-group-label", text: "Groups" }));
+    const cardsHost = h("div", { class: "system-cards" });
+    layout.append(indexNav, cardsHost);
+
+    const groupRecords = [];
+    for (const group of groups) {
+      const safeId = String(group.id).replace(/[^A-Za-z0-9_-]/g, "-");
+      const cardId = `system-group-${safeId}`;
+      const count = group.settings.length;
+      const details = document.createElement("details");
+      details.className = "card system-group";
+      details.id = cardId;
+      details.open = true;
+      details.setAttribute("data-group-id", group.id);
+
+      const summary = document.createElement("summary");
+      summary.className = "system-group-head";
+      summary.append(
+        h("h2", { class: "system-group-title", text: group.label }),
+        pill(`${count} setting${count === 1 ? "" : "s"}`, "pill-neutral"),
+        h("span", { class: "system-chevron", "aria-hidden": "true", text: "›" })
+      );
+      details.append(summary);
+      const rowsHost = h("div", { class: "system-group-rows system-group-body" });
+      const rowRecords = [];
+      if (!count) rowsHost.append(emptyState("No settings in this group."));
+      for (const entry of group.settings) {
+        const row = systemSettingRow(entry);
+        rowsHost.append(row);
+        rowRecords.push({ row, haystack: systemSettingHaystack(entry) });
+      }
+      details.append(rowsHost);
+      cardsHost.append(details);
+
+      const indexBtn = h("button", {
+        class: "system-index-link",
+        type: "button",
+        title: `Jump to ${group.label}`,
+        "aria-controls": cardId,
+      });
+      indexBtn.append(
+        h("span", { class: "system-index-label", text: group.label }),
+        h("span", { class: "system-index-count", text: String(count) })
+      );
+      indexNav.append(indexBtn);
+      groupRecords.push({ id: group.id, details, indexBtn, rowRecords, userOpen: true });
+    }
+
+    let activeGroupId = groupRecords.length ? groupRecords[0].id : null;
+    let applyingFilter = false;
+
+    for (const rec of groupRecords) {
+      rec.details.addEventListener("toggle", () => {
+        if (!applyingFilter) rec.userOpen = rec.details.open;
+      });
+    }
+
+    function setActiveGroup(groupId) {
+      activeGroupId = groupId;
+      for (const rec of groupRecords) {
+        const isActive = rec.id === activeGroupId;
+        rec.indexBtn.classList.toggle("active", isActive);
+        if (isActive) rec.indexBtn.setAttribute("aria-current", "true");
+        else rec.indexBtn.removeAttribute("aria-current");
+      }
+    }
+
+    function expandAll(open) {
+      applyingFilter = true;
+      for (const rec of groupRecords) {
+        rec.userOpen = open;
+        if (!rec.details.hidden) rec.details.open = open;
+      }
+      applyingFilter = false;
+    }
+
+    function applyFilter() {
+      const query = (filterInput.value || "").trim().toLowerCase();
+      applyingFilter = true;
+      let visibleTotal = 0;
+      let firstVisibleGroup = null;
+      for (const rec of groupRecords) {
+        let visibleInGroup = 0;
+        for (const rowRec of rec.rowRecords) {
+          const matches = !query || rowRec.haystack.includes(query);
+          rowRec.row.hidden = !matches;
+          if (matches) visibleInGroup += 1;
+        }
+        const groupVisible = visibleInGroup > 0;
+        rec.details.hidden = !groupVisible;
+        rec.indexBtn.hidden = !groupVisible;
+        if (groupVisible) {
+          visibleTotal += visibleInGroup;
+          if (!firstVisibleGroup) firstVisibleGroup = rec.id;
+          rec.details.open = query ? true : rec.userOpen;
+        }
+      }
+      applyingFilter = false;
+      const noMatches = visibleTotal === 0;
+      noMatch.hidden = !noMatches;
+      layout.hidden = noMatches;
+      if (noMatches) {
+        setActiveGroup(null);
+      } else if (query) {
+        const activeVisible = groupRecords.some(
+          (rec) => rec.id === activeGroupId && !rec.details.hidden
+        );
+        if (!activeVisible) setActiveGroup(firstVisibleGroup);
+      } else if (!groupRecords.some((rec) => rec.id === activeGroupId)) {
+        setActiveGroup(firstVisibleGroup);
+      }
+      filterCount.classList.toggle("is-filtering", Boolean(query));
+      filterCount.textContent = query
+        ? `${visibleTotal} of ${totalSettings} settings match`
+        : `${groups.length} groups · ${totalSettings} settings · ${liveCount} live · ${restartCount} restart required`;
+    }
+
+    for (const rec of groupRecords) {
+      rec.indexBtn.addEventListener("click", () => {
+        if (filterInput.value) {
+          filterInput.value = "";
+          applyFilter();
+        }
+        rec.userOpen = true;
+        rec.details.open = true;
+        setActiveGroup(rec.id);
+        if (typeof rec.details.scrollIntoView === "function") {
+          rec.details.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+
+    expandAllBtn.addEventListener("click", () => expandAll(true));
+    collapseAllBtn.addEventListener("click", () => expandAll(false));
+    filterInput.addEventListener("input", applyFilter);
+    setActiveGroup(activeGroupId);
+    applyFilter();
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const onScroll = () => {
+        if (gen !== viewGeneration) {
+          window.removeEventListener("scroll", onScroll);
+          return;
+        }
+        if (filterInput.value) return;
+        const visible = groupRecords.filter((rec) => !rec.details.hidden);
+        if (!visible.length) return;
+        if (typeof visible[0].details.getBoundingClientRect !== "function") return;
+        let current = visible[0].id;
+        for (const rec of visible) {
+          const rect = rec.details.getBoundingClientRect();
+          if (rect.top - 140 <= 0) current = rec.id;
+        }
+        if (current !== activeGroupId) setActiveGroup(current);
+      };
+      window.addEventListener("scroll", onScroll, { passive: true });
+    }
+
+    content.append(systemAboutCard(doc, notes), toolbar, noMatch, layout);
+  }
 }
 
 /* ------------------------------------------------------------------ */

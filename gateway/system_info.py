@@ -175,6 +175,7 @@ def _value_entry(
     description: str,
     unit: str | None = None,
     configured: bool | None = None,
+    copyable: bool = False,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "key": key,
@@ -187,6 +188,8 @@ def _value_entry(
     entry["default"] = default
     if configured is not None:
         entry["configured"] = bool(configured)
+    if copyable:
+        entry["copyable"] = True
     entry["source"] = source
     entry["restart_required"] = bool(restart_required)
     entry["description"] = description
@@ -271,6 +274,7 @@ def _string_value_entry(
     restart_required: bool,
     description: str,
     unit: str | None = None,
+    copyable: bool = False,
 ) -> dict[str, Any]:
     return _value_entry(
         key,
@@ -282,6 +286,7 @@ def _string_value_entry(
         restart_required=restart_required,
         description=description,
         unit=unit,
+        copyable=copyable,
     )
 
 
@@ -319,6 +324,7 @@ def _gateway_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
             source=_env_source("GATEWAY_PUBLIC_BASE"),
             restart_required=True,
             description="Public origin baked into lease api_base URLs.",
+            copyable=True,
         ),
         _value_entry(
             "SESSION_TTL_SEC",
@@ -673,6 +679,7 @@ def _tenancy_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=PHONE_HARNESS_DEFAULT_API_BASE,
             restart_required=True,
             description="Phone Harness API base URL.",
+            copyable=True,
         ),
         _configured_env(
             "PHONE_HARNESS_PROFILE_ID",
@@ -743,6 +750,7 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=None,
             restart_required=False,
             description="Stripe Checkout success redirect URL.",
+            copyable=True,
         ),
         _string_value_entry(
             "BILLING_CANCEL_URL",
@@ -751,6 +759,7 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=None,
             restart_required=False,
             description="Stripe Checkout cancel redirect URL.",
+            copyable=True,
         ),
         _string_value_entry(
             "BILLING_PORTAL_RETURN_URL",
@@ -759,6 +768,7 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=None,
             restart_required=False,
             description="Stripe customer portal return URL.",
+            copyable=True,
         ),
         _string_value_entry(
             "STRIPE_PRICE_STARTER",
@@ -767,6 +777,7 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=None,
             restart_required=False,
             description="Stripe price id for the starter plan.",
+            copyable=True,
         ),
         _string_value_entry(
             "STRIPE_PRICE_PRO",
@@ -775,6 +786,7 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=None,
             restart_required=False,
             description="Stripe price id for the pro plan.",
+            copyable=True,
         ),
         _value_entry(
             "BILLING_DEFAULT_RECORDING_BYTES",

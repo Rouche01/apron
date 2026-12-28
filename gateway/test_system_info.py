@@ -625,3 +625,27 @@ def test_system_info_excludes_unlisted_and_worker_env(
     assert "zqcanaryvalue" not in r.text
     assert "123456789" not in r.text
     assert "k8s.zqcanary.internal" not in r.text
+
+
+def test_system_info_copyable_only_for_urls_and_price_ids(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("BILLING_SUCCESS_URL", "https://example.com/success")
+    monkeypatch.setenv("STRIPE_PRICE_STARTER", "price_starter_test")
+    resp = client.get("/v1/system-info")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    entries = {e["key"]: e for g in data["groups"] for e in g["settings"]}
+    expected = {
+        "GATEWAY_PUBLIC_BASE",
+        "PHONE_HARNESS_API_BASE",
+        "BILLING_SUCCESS_URL",
+        "BILLING_CANCEL_URL",
+        "BILLING_PORTAL_RETURN_URL",
+        "STRIPE_PRICE_STARTER",
+        "STRIPE_PRICE_PRO",
+    }
+    copyable = {k for k, e in entries.items() if e.get("copyable") is True}
+    assert copyable == expected
+    for key in ("SESSION_TTL_SEC", "PARKED_TTL_SEC", "ADMIN_UI", "COMPUTER_API_TOKEN", "TENANTS_PATH"):
+        assert "copyable" not in entries[key], key
