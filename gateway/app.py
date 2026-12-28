@@ -61,6 +61,7 @@ from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
+from system_info import get_system_info
 from workspace import (
     ReservedArtifactPath,
     WorkspaceNotFound,
@@ -1658,6 +1659,27 @@ def ready():
     if not accept_new:
         return JSONResponse(status_code=503, content=body)
     return body
+
+
+@app.get("/v1/system-info", tags=["ops"])
+def system_info(ctx: TenantDep):
+    """Read-only effective gateway configuration (ops-only; secrets masked)."""
+    if not ctx.is_ops:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "ok": False,
+                "error": "ops token required",
+                "code": "ops_required",
+            },
+        )
+    return get_system_info(
+        api_token=API_TOKEN,
+        workspace_store=workspaces,
+        recording_store=recordings,
+        rate_limiter=rate_limiter,
+        pool=pool,
+    )
 
 
 @app.post("/v1/sessions", response_model=LeaseResponse, tags=["sessions"])
