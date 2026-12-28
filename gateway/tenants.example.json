@@ -1,5 +1,5 @@
 {
-  "_comment": "seat_ids = reserved allowlist. Caps default: max_concurrent_leases = len(seat_ids). See docs/hosted.md.",
+  "_comment": "seat_ids = reserved allowlist. shared_pool: true = unrestricted PAYG seat access (requires empty seat_ids). Omit max_concurrent_leases to inherit (plan -> TENANT_DEFAULT_MAX_CONCURRENT_LEASES -> unlimited). See docs/hosted.md.",
   "tenants": [
     {
       "id": "acme",

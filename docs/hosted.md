@@ -1,6 +1,6 @@
 # Hosted mode (tenancy + public URLs)
 
-Invite-only / multi-customer mode on **one** gateway process. Each customer API key may only claim and see seats in its allowlist. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
+Invite-only / multi-customer mode on **one** gateway process. By default each customer API key may only claim and see seats in its allowlist (`seat_ids`); a pay-as-you-go tenant can opt into the shared pool with `shared_pool: true`. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
 
 Hard isolation (separate Compose stacks per customer) remains an ops escape hatch — not required for this MVP.
 
@@ -38,7 +38,7 @@ volumes:
 
 | Bearer | Access |
 |--------|--------|
-| Customer key from `tenants.json` | Only that tenant’s `seat_ids`; own sessions + recordings |
+| Customer key from `tenants.json` | Only that tenant’s `seat_ids` (or any seat when `shared_pool: true`); own sessions + recordings |
 | `COMPUTER_API_TOKEN` | Ops — all seats / sessions / recordings |
 | Missing / wrong | **401** |
 
@@ -48,8 +48,8 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 - Lease / pin only within allowlist (foreign pin → **404**)
 - Cross-tenant session id on screenshot/action/release → **404**
-- `GET /v1/seats` and recordings list are filtered per tenant
-- Lease-burst is **not** used for allowlisted customers (no spawn outside their seats)
+- `GET /v1/seats` and recordings list are filtered per tenant (shared-pool tenants see all seats, like ops minus ops-only data)
+- Lease-burst is **not** used for allowlisted customers (no spawn outside their seats); shared-pool tenants may burst within the global `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` ceiling
 
 ## Capacity model + metering
 
@@ -57,8 +57,9 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 | Field | Meaning |
 |-------|---------|
-| `seat_ids` | Fixed allowlist of inventory seats this tenant may claim |
-| `max_concurrent_leases` | Max **leased + parked** sessions owned by the tenant (default = `len(seat_ids)`) |
+| `seat_ids` | Fixed allowlist of inventory seats this tenant may claim (required empty when `shared_pool: true`) |
+| `shared_pool` | Optional bool (default `false`). Pay-as-you-go entitlement: any free warm seat + lease-burst; auth stays tenant-scoped |
+| `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/billing.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. A number ≥ 1 is an explicit override |
 | `max_lease_ttl_sec` | Optional clamp on lease / heartbeat / acquire TTL (min 30) |
 
 | Behavior | What happens |
@@ -66,16 +67,18 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 | New lease while at cap | **429** `tenant_lease_cap` (plan overage — not the same as pool empty) |
 | Reattach (`job_id` / parked pin) | Does **not** consume an extra concurrent slot |
 | No free seat in allowlist | **503** `no free … workers` (capacity) |
-| On-the-fly new computers | **No** — customers still cannot burst outside `seat_ids` |
+| On-the-fly new computers | Allowlist tenants: **No** (cannot burst outside `seat_ids`). Shared-pool tenants: **Yes**, within global `*_BURST_MAX` |
 | Growing a customer | Ops adds seats to inventory + `seat_ids`, and/or raises `max_concurrent_leases` (cannot exceed seats they can actually claim) |
 
 Example: `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
+
+Shared-pool example: `{"id": "payg", "api_keys": ["…"], "shared_pool": true, "plan": "starter"}` → any free seat, lease-burst when full; concurrency inherits plan `starter` (1) unless `max_concurrent_leases` is set or `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` applies. `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` unset/empty/`0` = unlimited; values ≥ 1 set the fallback only when neither an explicit tenant field nor a known `plan` supplies a cap.
 
 **Parked seats hold a slot.** A parked (soft-released) seat still counts against `max_concurrent_leases` and stays warm until `PARKED_TTL_SEC` (default 1800s). Hosted / pay-per-use deploys should prefer a shorter parked window (300–600s) so abandoned sessions free quickly; `APRON_ON_EXIT=recycle` on MCP hosts frees the seat immediately on exit. Parked seconds are not billed yet (metering is a proposal — see `docs/metering-plan.md`); cloud phone seats keep vendor billing while parked.
 
 ### What fuller elasticity would look like (later)
 
-1. Shared pool / optional empty allowlist + burst under the same concurrent cap  
+1. Shared pool / optional empty allowlist + burst under the same concurrent cap — **partially implemented**: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; warm-floor spawning is still pending  
 2. Cumulative seat-time billing / quotas (beyond per-lease TTL clamp)  
 3. Hard stacks per large customer  
 

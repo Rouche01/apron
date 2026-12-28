@@ -49,6 +49,7 @@ jobs:
             test_workspace_session_io.py \
             test_seat_state.py \
             test_tenancy.py \
+            test_payg_allocation.py \
             test_billing.py \
             test_abuse.py \
             test_system_info.py \
