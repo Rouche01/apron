@@ -93,6 +93,7 @@ def lease_burst(
     agent_id: str | None,
     job_id: str | None,
     ttl: int,
+    tenant_id: str | None = None,
     seat_work_max_bytes: int | None = None,
     preserve_state: bool = False,
 ) -> Any | None:
@@ -156,6 +157,7 @@ def lease_burst(
             ephemeral=True,
             factory_handle=spawned.handle,
             provider=provider,
+            tenant_id=tenant_id,
             preserve_state=bool(preserve_state),
             seat_work_capacity_bytes=inject_max,
             seat_work_max_bytes=inject_max,

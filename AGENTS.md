@@ -207,6 +207,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `RECORDING_BACKEND` | `local` (default) or `s3` (R2/S3) — [docs/hosted.md](docs/hosted.md) |
 | `RECORDING_S3_*` | Bucket / prefix / endpoint / keys when backend is `s3` |
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |
+| `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` | Hosted default lease concurrency when neither tenant field nor plan sets it; unset/empty/`0` = unlimited — [docs/hosted.md](docs/hosted.md) |
 | `STRIPE_SECRET_KEY` (+ webhook/prices/URLs) | Optional hosted billing; Checkout → webhook provisions tenant key + desktop seats — [docs/hosted.md](docs/hosted.md) Billing |
 | `ABUSE_RATE_LIMIT_*` / `ABUSE_DISABLED_TENANT_IDS` | Hosted rate limits + kill switch when tenancy on — [docs/hosted.md](docs/hosted.md) Abuse limits |
 | `COMPOSE_FILE` | Burst toggle: `docker-compose.yml:docker-compose.burst.yml` then `docker compose up` (overlay mounts kubeconfig + manifests) |
@@ -220,6 +221,8 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `SEAT_BURST_PHONE_IMAGE` | k3s phone worker image (default `apron-phone:local`) |
 | `PHONE_WARM_SPAWN_MAX` | Max register-spawned reserved physical seats (default `0` = bind existing only) |
 | `KUBECONFIG` | kubeconfig for k3s burst (when backend is `k3s`) |
+
+**Tenant fields (`tenants.json`):** `seat_ids` is the per-tenant allowlist. `shared_pool: true` marks a pay-as-you-go tenant as unrestricted for seat access (any free warm seat + burst within `*_BURST_MAX`); it requires empty `seat_ids` and auth stays tenant-scoped. `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. Concurrency counts leased + parked; reattach does not consume a slot.
 
 **Per-environment inventory:** do not reuse one `vnc_url` across hosts. Point `.env` at the right file:
 

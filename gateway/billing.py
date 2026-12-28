@@ -516,7 +516,7 @@ def suspend_tenant(registry: TenantRegistry, tenant: Tenant) -> Tenant:
         id=tenant.id,
         api_keys=frozenset(),
         seat_ids=frozenset(),
-        max_concurrent_leases=max(1, tenant.max_concurrent_leases),
+        max_concurrent_leases=tenant.max_concurrent_leases,
         max_lease_ttl_sec=tenant.max_lease_ttl_sec,
         max_recording_bytes=tenant.max_recording_bytes,
         email=tenant.email,
@@ -525,6 +525,7 @@ def suspend_tenant(registry: TenantRegistry, tenant: Tenant) -> Tenant:
         stripe_subscription_id=tenant.stripe_subscription_id,
         api_key_revealed_at=tenant.api_key_revealed_at,
         disabled=True,
+        shared_pool=tenant.shared_pool,
     )
     return registry.upsert_tenant(suspended)
 
@@ -613,6 +614,7 @@ def mark_api_key_revealed(registry: TenantRegistry, tenant: Tenant) -> Tenant:
         stripe_subscription_id=tenant.stripe_subscription_id,
         api_key_revealed_at=_utcnow_iso(),
         disabled=tenant.disabled,
+        shared_pool=tenant.shared_pool,
     )
     return registry.upsert_tenant(updated)
 

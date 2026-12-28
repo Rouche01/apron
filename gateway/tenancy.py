@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
-from parseutil import opt_bool, opt_str
+from parseutil import env_int, opt_bool, opt_str
 
 logger = logging.getLogger("computer.gateway.tenancy")
 
@@ -29,9 +29,10 @@ class Tenant:
     id: str
     api_keys: frozenset[str]
     seat_ids: frozenset[str]
-    max_concurrent_leases: int  # leased+parked held by this tenant
-    max_lease_ttl_sec: int | None  # clamp request TTL; None = no extra clamp
-    max_recording_bytes: int | None  # recording storage quota; None = unlimited
+    # leased+parked held by this tenant; None = inherit (plan → env → unlimited)
+    max_concurrent_leases: int | None = None
+    max_lease_ttl_sec: int | None = None  # clamp request TTL; None = no extra clamp
+    max_recording_bytes: int | None = None  # recording storage quota; None = unlimited
     # Optional billing / signup fields (auth remains api_keys only)
     email: str | None = None
     plan: str | None = None
@@ -39,6 +40,7 @@ class Tenant:
     stripe_subscription_id: str | None = None
     api_key_revealed_at: str | None = None  # ISO-8601 when key was shown once
     disabled: bool = False  # kill switch — auth resolves key then 403
+    shared_pool: bool = False  # PAYG: unrestricted seat access (empty seat_ids)
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,30 @@ def filter_seats(ctx: TenantContext, seats: list[dict[str, Any]]) -> list[dict[s
     return [s for s in seats if (s.get("id") or s.get("seat_id") or "") in ctx.seat_ids]
 
 
+def default_max_concurrent_leases_from_env() -> int | None:
+    """TENANT_DEFAULT_MAX_CONCURRENT_LEASES: >= 1; unset/empty/0 = unlimited."""
+    raw = os.environ.get("TENANT_DEFAULT_MAX_CONCURRENT_LEASES", "").strip()
+    if not raw:
+        return None
+    n = env_int("TENANT_DEFAULT_MAX_CONCURRENT_LEASES", 0)
+    return n if n >= 1 else None
+
+
+def effective_max_concurrent_leases(tenant: Tenant) -> int | None:
+    """Resolve concurrency: tenant explicit → plan → env default → unlimited."""
+    if tenant.max_concurrent_leases is not None:
+        return tenant.max_concurrent_leases
+    plan = (tenant.plan or "").strip().lower()
+    if plan:
+        # Lazy import: billing imports tenancy at module load.
+        from billing import PLANS
+
+        spec = PLANS.get(plan)
+        if spec is not None:
+            return spec.max_concurrent_leases
+    return default_max_concurrent_leases_from_env()
+
+
 def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
     if not isinstance(row, dict):
         raise ValueError(f"tenants[{index}] must be an object")
@@ -97,9 +123,14 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
     if not isinstance(seats_raw, list):
         raise ValueError(f"tenants[{index}].seat_ids must be a list")
     seats = frozenset(str(s).strip() for s in seats_raw if str(s).strip())
+    shared_pool = opt_bool(row, "shared_pool", default=False)
+    if shared_pool and seats:
+        raise ValueError(
+            f"tenants[{index}].shared_pool requires empty seat_ids"
+        )
     max_conc = row.get("max_concurrent_leases")
     if max_conc is None or max_conc == "":
-        concurrent = max(1, len(seats)) if seats else 1
+        concurrent: int | None = None
     else:
         try:
             concurrent = int(max_conc)
@@ -154,6 +185,7 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
         stripe_subscription_id=opt_str(row, "stripe_subscription_id"),
         api_key_revealed_at=opt_str(row, "api_key_revealed_at"),
         disabled=opt_bool(row, "disabled", default=False),
+        shared_pool=shared_pool,
     )
 
 
@@ -171,8 +203,9 @@ def _tenant_to_row(t: Tenant) -> dict[str, Any]:
         "id": t.id,
         "api_keys": sorted(t.api_keys),
         "seat_ids": sorted(t.seat_ids),
-        "max_concurrent_leases": t.max_concurrent_leases,
     }
+    if t.max_concurrent_leases is not None:
+        row["max_concurrent_leases"] = t.max_concurrent_leases
     if t.max_lease_ttl_sec is not None:
         row["max_lease_ttl_sec"] = t.max_lease_ttl_sec
     if t.max_recording_bytes is not None:
@@ -189,6 +222,8 @@ def _tenant_to_row(t: Tenant) -> dict[str, Any]:
         row["api_key_revealed_at"] = t.api_key_revealed_at
     if t.disabled:
         row["disabled"] = True
+    if t.shared_pool:
+        row["shared_pool"] = True
     return row
 
 
@@ -352,6 +387,8 @@ class TenantRegistry:
         tid = (tenant.id or "").strip()
         if not tid:
             raise ValueError("tenant.id is required")
+        if tenant.shared_pool and tenant.seat_ids:
+            raise ValueError("shared_pool requires empty seat_ids")
         tenant = replace(tenant, id=tid)
 
         by_id = {t.id: t for t in current}
@@ -399,9 +436,11 @@ class TenantRegistry:
                 return None
             return TenantContext(
                 id=t.id,
-                seat_ids=t.seat_ids,
+                # Shared-pool PAYG tenants are unrestricted for seat access like ops;
+                # auth stays tenant-scoped (ctx.id is the billing tenant).
+                seat_ids=None if t.shared_pool else t.seat_ids,
                 is_ops=False,
-                max_concurrent_leases=t.max_concurrent_leases,
+                max_concurrent_leases=effective_max_concurrent_leases(t),
                 max_lease_ttl_sec=t.max_lease_ttl_sec,
                 disabled=bool(t.disabled),
             )

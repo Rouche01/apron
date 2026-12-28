@@ -47,7 +47,7 @@ def test_registry_auth_and_duplicates(tmp_path: Path):
     assert acme.clamp_ttl_sec(9999) == 120
     assert acme.clamp_ttl_sec(None) == 120
     beta = reg.authenticate_key("key-beta")
-    assert beta is not None and beta.max_concurrent_leases == 1  # default len(seat_ids)
+    assert beta is not None and beta.max_concurrent_leases is None  # absent = inherit
     assert beta.clamp_ttl_sec(600) == 600
     assert reg.authenticate_key("nope") is None
 

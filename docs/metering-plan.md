@@ -1,6 +1,6 @@
 # Metering & pricing plan (hosted pay-per-use)
 
-Status: **partially implemented — build-order steps 1–2 (usage ledger + `GET /v1/usage`) are live.** Steps 3–6 (park auto-recycle policy, usage caps, Stripe usage reporting, hosted pricing docs) remain proposals pending owner decisions. Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
+Status: **partially implemented — build-order steps 1–2 (usage ledger + `GET /v1/usage`) are live; step 7 PR A (shared-pool `shared_pool` entitlement, burst `tenant_id` attribution, layered `max_concurrent_leases`) is implemented.** Step 7's warm-floor manager (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and steps 3–6 (park auto-recycle policy, usage caps, Stripe usage reporting, hosted pricing docs) remain pending. Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
 
 **Repo boundary:** the usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented here; Stripe usage reporting, metered pricing, usage caps, park auto-recycle policy and customer-facing usage/invoice/checkout UI remain deferred (customer-facing UI belongs in the separate `apron-web` repo, not `/admin` here) — see [`docs/boundaries.md`](boundaries.md).
 
@@ -88,7 +88,8 @@ same global warm pool and pays only for metered use (active/parked seat-seconds 
 rate that absorbs warm idle cost (§4). There is no monthly base fee and no seat reserved for a
 particular tenant. Reserved seats, mixed plans and per-tenant burst allowances are **deferred**
 (future design: [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md);
-not built now).
+not built now). Launch implementation plan:
+[`.pi/plans/payg-launch-allocation.md`](../.pi/plans/payg-launch-allocation.md).
 
 Rules:
 
@@ -164,7 +165,7 @@ entitlement for pay-as-you-go tenants. Reserved-seat fields (`reserved_seats`, `
 4. **Caps** — hard cap enforcement + soft warning; test that the cap refuses a lease and that ops can still operate.
 5. **Stripe usage reporting** — scheduled poster + tests with a fake `StripeClient`.
 6. **Docs/ops** — `docs/hosted.md` pricing section; add metering to `docs/hosted-ops.md`.
-7. **Pay-as-you-go launch allocation** — shared-pool tenant entitlement (wildcard/`pool: "shared"`), burst `tenant_id` attribution, layered `max_concurrent_leases` (tenant → plan → env default → unlimited, optional = inherited), global warm-floor manager (spawn-to-`free` replacements at `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`, retire extras above floor); tests for attribution, cap precedence, floor spawn/retire, no-op at floor 0, no crash with burst disabled. Reserved seats / mixed tiers are deferred (see [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md)).
+7. **Pay-as-you-go launch allocation** — **PR A implemented:** shared-pool tenant entitlement (`shared_pool: true`, requires empty `seat_ids`), burst `tenant_id` attribution (ledger + `/v1/usage`), layered `max_concurrent_leases` (tenant → plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited; optional = inherited); tests in `gateway/test_payg_allocation.py` + `gateway/test_tenancy.py`. **Remaining (PR B):** global warm-floor manager (spawn-to-`free` replacements at `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`, retire extras above floor), with floor spawn/retire tests, no-op at floor 0, no crash with burst disabled. Reserved seats / mixed tiers are deferred (see [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md)).
 
 ## 9. Open questions
 
