@@ -175,6 +175,9 @@ def test_admin_app_js_declares_action_requests(client: TestClient):
     js = client.get("/admin/app.js").text
     for needle in (
         "/v1/workspaces/${encodeURIComponent(workspaceId)}/fork",
+        "sendJson(\"/v1/workspaces\"",
+        "Create workspace",
+        "openCreateWorkspaceModal",
         "method: \"DELETE\"",
         "/v1/sessions/${encodeURIComponent(sessionId)}/recycle",
         "/v1/sessions/${encodeURIComponent(sessionId)}/watch-control",
@@ -206,6 +209,49 @@ def test_admin_js_contains_no_storage_of_control_code(client: TestClient):
         assert forbidden not in js
     # Copy code is clipboard-only; code lives in a DOM node cleared on close.
     assert "codeEl.textContent = \"\"" in js
+
+
+def test_admin_redesign_shell_markers(client: TestClient):
+    html = client.get("/admin").text
+    css = client.get("/admin/styles.css").text
+    js = client.get("/admin/app.js").text
+
+    # Sidebar app shell with hash routes, docs links, origin + token block.
+    assert 'id="app-shell"' in html
+    assert 'class="sidebar"' in html
+    for route in ("#/overview", "#/seats", "#/workspaces", "#/recordings"):
+        assert f'href="{route}"' in html, route
+    assert 'href="/docs"' in html
+    assert 'href="/openapi.json"' in html
+    assert "This origin" in html
+    assert "Token active" in html
+    assert "Sign out" in html
+    assert "Sign in to Apron Admin" in html
+
+    # Computer Blue tokens, dark mode, and the narrow-width responsive rules.
+    assert "prefers-color-scheme: dark" in css
+    assert 'data-theme="dark"' in css
+    assert 'id="theme-toggle"' in html
+    assert "oklch(" in css
+    assert "max-width: 900px" in css
+
+    # Redesigned labels and states kept in the vanilla JS.
+    for label in (
+        "Arm watch-control",
+        "Disable watch-control",
+        "Recycle session",
+        "Probe phone devices",
+        "Fork workspace",
+        "Delete workspace",
+        "This origin",
+        "Gateway healthy (global)",
+        "Ready (global)",
+        "Visible seats",
+        "No workspaces yet — create one via ",
+        "apron_workspace_create",
+        "id matches",
+    ):
+        assert label in js, label
 
 
 def test_admin_routes_do_not_shadow_existing_endpoints(client: TestClient):

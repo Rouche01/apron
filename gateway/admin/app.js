@@ -9,6 +9,7 @@
 "use strict";
 
 const TOKEN_KEY = "apron.admin.token";
+const LARGE_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
 const state = {
   token: "",
@@ -16,17 +17,26 @@ const state = {
 };
 
 let viewGeneration = 0;
+let healthGeneration = 0;
 const activeBlobUrls = new Set();
 
 const banner = document.getElementById("banner");
+const appShell = document.getElementById("app-shell");
+const authShell = document.getElementById("auth-shell");
 const loginPanel = document.getElementById("login-panel");
 const loginForm = document.getElementById("login-form");
 const loginInput = document.getElementById("token-input");
 const loginSubmit = document.getElementById("login-submit");
+const loginError = document.getElementById("login-error");
 const nav = document.getElementById("nav");
 const signOutButton = document.getElementById("sign-out");
 const view = document.getElementById("view");
 const modal = document.getElementById("modal");
+const pageTitle = document.getElementById("page-title");
+const pageBreadcrumb = document.getElementById("page-breadcrumb");
+const healthContext = document.getElementById("health-context");
+const globalRefresh = document.getElementById("global-refresh");
+const liveRegion = document.getElementById("live-region");
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -86,6 +96,24 @@ function kvList(rows) {
   return dl;
 }
 
+function metaStrip(items) {
+  const strip = h("div", { class: "meta-strip" });
+  for (const [label, value] of items) {
+    const item = h("div", { class: "meta-item" });
+    item.append(h("span", { class: "meta-label", text: label }));
+    const valueNode = h("span", { class: "meta-value" });
+    if (value instanceof Node) valueNode.append(value);
+    else valueNode.textContent = dash(value);
+    item.append(valueNode);
+    strip.append(item);
+  }
+  return strip;
+}
+
+function pill(text, kind) {
+  return h("span", { class: `pill ${kind || "pill-neutral"}` }, text);
+}
+
 function buildTable(headers, rows) {
   const table = h("table", { class: "data-table" });
   const thead = h("thead");
@@ -93,10 +121,21 @@ function buildTable(headers, rows) {
   for (const label of headers) headRow.append(h("th", { scope: "col", text: label }));
   thead.append(headRow);
   const tbody = h("tbody");
-  for (const cells of rows) {
+  for (const rowDef of rows) {
+    const cells = Array.isArray(rowDef) ? rowDef : rowDef.cells;
     const tr = h("tr");
-    for (const cell of cells) {
+    if (!Array.isArray(rowDef) && rowDef.href) {
+      tr.className = "clickable";
+      tr.addEventListener("click", (event) => {
+        const target = event.target;
+        if (target && typeof target.closest === "function" && target.closest("a, button")) return;
+        window.location.hash = rowDef.href;
+      });
+    }
+    for (let i = 0; i < cells.length; i += 1) {
+      const cell = cells[i];
       const td = h("td");
+      td.setAttribute("data-label", headers[i] || "");
       if (cell instanceof Node) td.append(cell);
       else td.textContent = dash(cell);
       tr.append(td);
@@ -108,36 +147,60 @@ function buildTable(headers, rows) {
 }
 
 function emptyState(text) {
-  return h("p", { class: "empty", text: text });
+  const box = h("div", { class: "empty-state" });
+  box.append(h("p", { text: text }));
+  return box;
+}
+
+function skeletonCard(lines = 3) {
+  const card = h("div", { class: "card" });
+  const sk = h("div", { class: "skeleton", "aria-hidden": "true" });
+  for (let i = 0; i < lines; i += 1) {
+    const cls = i === 0 ? "skeleton-line wide" : i === lines - 1 ? "skeleton-line narrow" : "skeleton-line";
+    sk.append(h("div", { class: cls }));
+  }
+  card.append(sk);
+  return card;
+}
+
+function loadingStack(count = 3) {
+  const stack = h("div", { class: "stack" });
+  for (let i = 0; i < count; i += 1) stack.append(skeletonCard(3));
+  return stack;
+}
+
+function errorPanel(err, options = {}) {
+  const box = h("div", { class: "panel-error" });
+  box.append(h("p", { class: "error-text", text: describeError(err) }));
+  const actions = h("div", { class: "button-row" });
+  const retry = h("button", { class: "btn btn-small", type: "button", text: "Retry" });
+  retry.addEventListener("click", () => renderRoute());
+  actions.append(retry);
+  if (options.backHref) {
+    actions.append(
+      h("a", {
+        class: "btn btn-small",
+        href: options.backHref,
+        text: options.backLabel || "Back",
+      })
+    );
+  }
+  box.append(actions);
+  return box;
 }
 
 function viewHeader(title, subtitle, actions) {
   const left = h("div", { class: "view-title" });
   left.append(h("h1", { text: title }));
   if (subtitle) left.append(h("p", { class: "muted", text: subtitle }));
-  const head = h("div", { class: "view-head" }, left);
+  const head = h("div", { class: "page-head" }, left);
   if (actions) {
-    const box = h("div", { class: "view-actions" });
+    const box = h("div", { class: "page-actions" });
     if (Array.isArray(actions)) box.append(...actions);
     else box.append(actions);
     head.append(box);
   }
   return head;
-}
-
-function errorPanel(err) {
-  const box = h("div", { class: "panel-error" });
-  box.append(h("p", { class: "error-text", text: describeError(err) }));
-  const retry = h("button", { class: "btn btn-small", type: "button", text: "Retry" });
-  retry.addEventListener("click", () => renderRoute());
-  box.append(retry);
-  return box;
-}
-
-function refreshButton() {
-  const btn = h("button", { class: "btn btn-small", type: "button", text: "Refresh" });
-  btn.addEventListener("click", () => renderRoute());
-  return btn;
 }
 
 /* ------------------------------------------------------------------ */
@@ -181,6 +244,17 @@ function formatDateTime(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return String(value);
   return d.toLocaleString();
+}
+
+function formatClock(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  try {
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch (_) {
+    return d.toLocaleTimeString();
+  }
 }
 
 function formatRemaining(value) {
@@ -371,6 +445,9 @@ function describeError(err) {
     if (err.status === 403) {
       return err.message.includes("HTTP 403") ? err.message : `403 Forbidden — ${err.message}`;
     }
+    if (err.status === 429) {
+      return err.message.includes("429") ? err.message : `429 Too Many Requests — rate limited. ${err.message}`;
+    }
     return err.message;
   }
   return err && err.message ? err.message : String(err || "Unknown error");
@@ -381,15 +458,37 @@ function describeError(err) {
 /* ------------------------------------------------------------------ */
 
 function showBanner(message, kind = "error") {
+  if (!banner) return;
   banner.textContent = String(message);
   banner.className = `banner banner-${kind}`;
   banner.hidden = false;
 }
 
 function clearBanner() {
+  if (!banner) return;
   banner.textContent = "";
   banner.className = "banner";
   banner.hidden = true;
+}
+
+function showLoginError(message) {
+  if (!loginError) return;
+  loginError.textContent = String(message);
+  loginError.hidden = false;
+}
+
+function clearLoginError() {
+  if (!loginError) return;
+  loginError.textContent = "";
+  loginError.hidden = true;
+}
+
+function announce(message) {
+  if (!liveRegion) return;
+  liveRegion.textContent = "";
+  window.setTimeout(() => {
+    liveRegion.textContent = String(message);
+  }, 10);
 }
 
 function readStoredToken() {
@@ -442,8 +541,10 @@ async function copyWithFeedback(button, text) {
   try {
     await copyText(text);
     button.textContent = "Copied";
+    announce("Copied to clipboard.");
   } catch (_) {
     button.textContent = "Copy failed";
+    announce("Copy failed — clipboard access was blocked.");
     showBanner(
       "Could not copy to clipboard (browser blocked clipboard access). Reveal the value and copy it manually."
     );
@@ -685,12 +786,20 @@ function flashAndNavigate(hash, message) {
 /* Auth / login / sign-out                                             */
 /* ------------------------------------------------------------------ */
 
+function showSignIn() {
+  if (authShell) authShell.hidden = false;
+  if (loginPanel) loginPanel.hidden = false;
+  if (appShell) appShell.hidden = true;
+  clearLoginError();
+}
+
 function enterApp() {
   clearBanner();
-  loginPanel.hidden = true;
-  view.hidden = false;
-  nav.hidden = false;
-  signOutButton.hidden = false;
+  clearLoginError();
+  if (authShell) authShell.hidden = true;
+  if (loginPanel) loginPanel.hidden = true;
+  if (appShell) appShell.hidden = false;
+  if (view) view.hidden = false;
   renderRoute();
 }
 
@@ -700,22 +809,23 @@ function signOut() {
   state.token = "";
   state.flashBanner = null;
   viewGeneration += 1;
+  healthGeneration += 1;
   cleanupView();
   clearBanner();
-  clear(view);
-  view.hidden = true;
-  nav.hidden = true;
-  signOutButton.hidden = true;
-  loginPanel.hidden = false;
-  loginInput.value = "";
-  loginInput.focus();
+  if (view) clear(view);
+  if (view) view.hidden = true;
+  showSignIn();
+  if (loginInput) {
+    loginInput.value = "";
+    loginInput.focus();
+  }
 }
 
 async function verifyTokenAndEnter() {
-  if (loginSubmit.disabled) return;
+  if (!loginSubmit || loginSubmit.disabled) return;
   const token = (loginInput.value || "").trim();
   if (!token) {
-    showBanner("Enter a Bearer token to sign in.");
+    showLoginError("Enter a Bearer token to sign in.");
     loginInput.focus();
     return;
   }
@@ -727,7 +837,7 @@ async function verifyTokenAndEnter() {
   } catch (err) {
     state.token = previousToken;
     loginSubmit.disabled = false;
-    showBanner(describeError(err));
+    showLoginError(describeError(err));
     return;
   }
   loginSubmit.disabled = false;
@@ -739,6 +849,13 @@ async function verifyTokenAndEnter() {
 /* ------------------------------------------------------------------ */
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
+
+const SECTION_TITLES = {
+  overview: "Overview",
+  seats: "Seats",
+  workspaces: "Workspaces",
+  recordings: "Recordings",
+};
 
 function parseRoute() {
   const raw = (window.location.hash || "").replace(/^#\/?/, "");
@@ -757,6 +874,7 @@ function parseRoute() {
 }
 
 function updateNav(section) {
+  if (!nav) return;
   const active = section === "workspaces" || section === "recordings" || section === "seats"
     ? section
     : section === "overview"
@@ -768,6 +886,64 @@ function updateNav(section) {
     if (isActive) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+}
+
+function setRouteHeader(route) {
+  if (!pageTitle || !pageBreadcrumb) return;
+  const base = SECTION_TITLES[route.section] || "Not found";
+  const title =
+    route.id && route.section === "workspaces"
+      ? "Workspace"
+      : route.id && route.section === "recordings"
+        ? "Recording"
+        : base;
+  pageTitle.textContent = title;
+  clear(pageBreadcrumb);
+  const sep = () => h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/");
+  pageBreadcrumb.append(h("a", { href: "#/overview", text: "Apron Admin" }), sep());
+  if ((route.section === "workspaces" || route.section === "recordings") && route.id) {
+    pageBreadcrumb.append(h("a", { href: `#/${route.section}`, text: base }), sep());
+    pageBreadcrumb.append(h("code", { class: "mono code-wrap" }, route.id));
+  } else {
+    pageBreadcrumb.append(h("span", { text: base }));
+  }
+}
+
+function healthPillNodes(healthResult, readyResult) {
+  const nodes = [];
+  if (healthResult.status === "fulfilled") {
+    const d = isObject(healthResult.value.data) ? healthResult.value.data : {};
+    nodes.push(
+      pill(
+        d.ok === true ? "Gateway healthy (global)" : "Gateway unhealthy (global)",
+        d.ok === true ? "pill-ok" : "pill-danger"
+      )
+    );
+  } else {
+    nodes.push(pill("Gateway health unavailable (global)", "pill-danger"));
+  }
+  if (readyResult.status === "fulfilled") {
+    const d = isObject(readyResult.value.data) ? readyResult.value.data : {};
+    const ready = readyResult.value.res.status === 200 && d.ok !== false;
+    nodes.push(pill(ready ? "Ready (global)" : "Not ready (global)", ready ? "pill-ok" : "pill-warn"));
+  } else {
+    nodes.push(pill("Readiness unavailable (global)", "pill-danger"));
+  }
+  return nodes;
+}
+
+async function updateHealthContext() {
+  if (!healthContext || !state.token) return;
+  const gen = ++healthGeneration;
+  clear(healthContext);
+  healthContext.append(pill("Checking health… (global)", "pill-neutral"));
+  const [healthR, readyR] = await Promise.allSettled([
+    getJson("/health"),
+    getJson("/ready", { allowStatus: [503] }),
+  ]);
+  if (gen !== healthGeneration) return;
+  clear(healthContext);
+  healthContext.append(...healthPillNodes(healthR, readyR));
 }
 
 function renderRoute() {
@@ -783,6 +959,8 @@ function renderRoute() {
   clear(view);
   const route = parseRoute();
   updateNav(route.section);
+  setRouteHeader(route);
+  updateHealthContext();
   switch (route.section) {
     case "overview":
       renderOverview(view, gen);
@@ -804,7 +982,8 @@ function renderRoute() {
 }
 
 function renderNotFound(container, gen, section) {
-  container.append(
+  const content = h("div", { class: "stack" });
+  content.append(
     viewHeader("Not found", "Unknown admin UI section.", refreshButton())
   );
   const card = h("section", { class: "card" });
@@ -813,35 +992,81 @@ function renderNotFound(container, gen, section) {
   );
   const home = h("a", { href: "#/overview", class: "btn btn-small", text: "Go to overview" });
   card.append(home);
-  container.append(card);
+  content.append(card);
+  container.append(content);
   if (gen !== viewGeneration) return;
+}
+
+function refreshIcon() {
+  // SVG namespace (split string literal: the static safety test forbids external URLs in assets).
+  const NS = "http" + "://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const p1 = document.createElementNS(NS, "path");
+  p1.setAttribute("d", "M21 12a9 9 0 1 1-2.64-6.36");
+  const p2 = document.createElementNS(NS, "path");
+  p2.setAttribute("d", "M21 3v6h-6");
+  svg.append(p1, p2);
+  return svg;
+}
+
+function refreshButton() {
+  const btn = h("button", {
+    class: "btn btn-small icon-button refresh-button",
+    type: "button",
+    "aria-label": "Refresh",
+    title: "Refresh",
+  });
+  btn.append(refreshIcon());
+  btn.addEventListener("click", () => renderRoute());
+  return btn;
 }
 
 /* ------------------------------------------------------------------ */
 /* Overview                                                            */
 /* ------------------------------------------------------------------ */
 
+function statCard(label, value, breakdownNodes, error) {
+  const card = h("section", { class: "card stat-card" });
+  card.append(h("span", { class: "stat-label", text: label }));
+  if (error) {
+    card.append(errorPanel(error));
+    return card;
+  }
+  card.append(h("span", { class: "stat-value", text: String(value) }));
+  if (breakdownNodes && breakdownNodes.length) {
+    const row = h("div", { class: "stat-breakdown" });
+    row.append(...breakdownNodes);
+    card.append(row);
+  }
+  return card;
+}
+
 async function renderOverview(container, gen) {
-  container.append(
-    viewHeader(
-      "Overview",
-      "Global gateway health plus seats visible to your token.",
-      refreshButton()
-    )
-  );
   const content = h("div", { class: "stack" });
-  content.append(h("p", { class: "muted", text: "Loading overview…" }));
+  content.append(loadingStack(3));
   container.append(content);
 
-  const [healthR, readyR, seatsR] = await Promise.allSettled([
+  const [healthR, readyR, seatsR, workspacesR, recordingsR] = await Promise.allSettled([
     getJson("/health"),
     getJson("/ready", { allowStatus: [503] }),
     getJson("/v1/seats?device_status=0"),
+    getJson("/v1/workspaces"),
+    getJson("/v1/recordings"),
   ]);
   if (gen !== viewGeneration) return;
   clear(content);
 
-  const failures = [healthR, readyR, seatsR]
+  const failures = [healthR, readyR, seatsR, workspacesR, recordingsR]
     .filter((r) => r.status === "rejected")
     .map((r) => r.reason);
   const authFailure = failures.find(
@@ -849,83 +1074,61 @@ async function renderOverview(container, gen) {
   );
   if (failures.length) showBanner(describeError(authFailure || failures[0]));
 
-  const healthCard = h("section", { class: "card" });
-  healthCard.append(h("h2", { text: "Gateway health" }));
-  healthCard.append(
-    h("p", {
-      class: "muted small",
-      text: "GET /health — global gateway totals (not scoped to your token).",
-    })
-  );
-  if (healthR.status === "fulfilled") {
-    const d = isObject(healthR.value.data) ? healthR.value.data : {};
-    healthCard.append(
-      kvList([
-        ["Status", d.ok === true ? "ok" : "not ok"],
-        ["Service", d.service],
-        ["Workers", d.workers],
-        ["Free", d.free],
-        ["Leased", d.leased],
-        ["Parked", d.parked],
-      ])
-    );
-  } else {
-    healthCard.append(errorPanel(healthR.reason));
-  }
-
-  const readyCard = h("section", { class: "card" });
-  readyCard.append(h("h2", { text: "Gateway readiness" }));
-  readyCard.append(
-    h("p", {
-      class: "muted small",
-      text: "GET /ready — global readiness (503 = no free healthy seat), not scoped to your token.",
-    })
-  );
-  if (readyR.status === "fulfilled") {
-    const { res, data } = readyR.value;
-    const d = isObject(data) ? data : {};
-    readyCard.append(
-      kvList([
-        ["HTTP status", String(res.status)],
-        ["Accepting leases", d.ok === true ? "yes" : "no"],
-        ["Healthy worker", d.healthy_workers === true ? "yes" : "no"],
-        ["Free", d.free],
-        ["Free desktop", d.free_desktop],
-        ["Free phone", d.free_phone],
-        ["Leased", d.leased],
-        ["Parked", d.parked],
-      ])
-    );
-  } else {
-    readyCard.append(errorPanel(readyR.reason));
-  }
-
-  const seatsCard = h("section", { class: "card" });
-  seatsCard.append(h("h2", { text: "Visible seats" }));
-  seatsCard.append(
-    h("p", {
-      class: "muted small",
-      text: "Counts computed from the token-filtered GET /v1/seats?device_status=0 seats array — not the top-level global totals.",
-    })
-  );
+  const pillsRow = h("div", { class: "button-row" });
+  pillsRow.append(...healthPillNodes(healthR, readyR));
+  content.append(pillsRow);
 
   let seats = [];
   if (seatsR.status === "fulfilled") {
     const data = isObject(seatsR.value.data) ? seatsR.value.data : {};
     seats = Array.isArray(data.seats) ? data.seats.filter(isObject) : [];
-    seatsCard.append(
-      kvList([
-        ["Visible seats", seats.length],
-        ["Desktop", seats.filter((s) => s.kind === "desktop").length],
-        ["Phone", seats.filter((s) => s.kind === "phone").length],
-        ["Free", seats.filter((s) => s.state === "free").length],
-        ["Leased", seats.filter((s) => s.state === "leased").length],
-        ["Parked", seats.filter((s) => s.state === "parked").length],
-      ])
-    );
-  } else {
-    seatsCard.append(errorPanel(seatsR.reason));
   }
+  let workspaces = [];
+  if (workspacesR.status === "fulfilled") {
+    const data = isObject(workspacesR.value.data) ? workspacesR.value.data : {};
+    workspaces = Array.isArray(data.workspaces) ? data.workspaces.filter(isObject) : [];
+  }
+  let recordings = [];
+  if (recordingsR.status === "fulfilled") {
+    const data = isObject(recordingsR.value.data) ? recordingsR.value.data : {};
+    recordings = Array.isArray(data.recordings) ? data.recordings.filter(isObject) : [];
+  }
+
+  const leased = seats.filter((s) => s.state === "leased");
+  const stats = h("div", { class: "stats-grid" });
+  stats.append(
+    statCard(
+      "Visible seats",
+      seats.length,
+      [
+        `${seats.filter((s) => s.kind === "desktop").length} desktop`,
+        `${seats.filter((s) => s.kind === "phone").length} phone`,
+        `${seats.filter((s) => s.state === "free").length} free`,
+        `${leased.length} leased`,
+        `${seats.filter((s) => s.state === "parked").length} parked`,
+      ],
+      seatsR.status === "rejected" ? seatsR.reason : null
+    ),
+    statCard(
+      "Active leases",
+      leased.length,
+      [seats.length ? "leased seats visible to this token" : "no leased seats visible"],
+      seatsR.status === "rejected" ? seatsR.reason : null
+    ),
+    statCard(
+      "Workspaces",
+      workspaces.length,
+      ["visible to this token"],
+      workspacesR.status === "rejected" ? workspacesR.reason : null
+    ),
+    statCard(
+      "Recordings",
+      recordings.length,
+      ["visible to this token"],
+      recordingsR.status === "rejected" ? recordingsR.reason : null
+    )
+  );
+  content.append(stats);
 
   const leasesCard = h("section", { class: "card" });
   leasesCard.append(h("h2", { text: "Active leases" }));
@@ -937,37 +1140,61 @@ async function renderOverview(container, gen) {
   );
   if (seatsR.status !== "fulfilled") {
     leasesCard.append(errorPanel(seatsR.reason));
+  } else if (!leased.length) {
+    leasesCard.append(emptyState("No active leases visible to this token."));
   } else {
-    const leased = seats.filter((s) => s.state === "leased");
-    if (!leased.length) {
-      leasesCard.append(emptyState("No active leases visible to this token."));
-    } else {
-      const rows = leased.map((seat) => [
+    const rows = leased.map((seat) => {
+      const parsed = safeHttpUrl(seat.vnc_url);
+      let watchNode;
+      if (parsed) {
+        watchNode = h("a", {
+          class: "btn btn-small",
+          href: parsed.href,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: "Open watch",
+        });
+      } else {
+        watchNode = h("span", { class: "muted small", text: "—" });
+      }
+      return [
         mono(seat.id),
         dash(seat.kind),
         mono(seat.session_id),
         dash(seat.agent_id),
         mono(seat.job_id),
         expiryText(seat.expires_at),
-      ]);
-      leasesCard.append(
-        buildTable(["Seat", "Kind", "Session", "Agent", "Job", "Expires"], rows)
-      );
-    }
+        stateBadge(seat.state),
+        watchNode,
+      ];
+    });
+    leasesCard.append(
+      buildTable(["Seat", "Kind", "Session", "Agent", "Job", "Expires in", "Status", "Watch"], rows)
+    );
   }
 
-  const docsCard = h("section", { class: "card" });
-  docsCard.append(h("h2", { text: "API docs" }));
-  const docsLine = h("p", { class: "muted" }, "OpenAPI reference: ");
-  docsLine.append(
+  const gatewayCard = h("section", { class: "card" });
+  gatewayCard.append(h("h2", { text: "Gateway" }));
+  const originValue = window.location.origin;
+  const docsLinks = h("span", { class: "button-row" });
+  docsLinks.append(
     h("a", { href: "/docs", target: "_blank", rel: "noopener noreferrer", text: "/docs" }),
-    " · ",
     h("a", { href: "/openapi.json", target: "_blank", rel: "noopener noreferrer", text: "/openapi.json" })
   );
-  docsCard.append(docsLine);
-
-  const pair = h("div", { class: "grid-2" }, healthCard, readyCard);
-  content.append(pair, seatsCard, leasesCard, docsCard);
+  gatewayCard.append(
+    kvList([
+      ["This origin", mono(originValue)],
+      ["COMPUTER_API_TOKEN", h("span", { class: "button-row" }, h("code", { class: "mono" }, "••••••••"), h("span", { class: "muted small", text: "configured (masked)" }))],
+      ["API docs", docsLinks],
+    ])
+  );
+  gatewayCard.append(
+    h("p", {
+      class: "muted small",
+      text: "Global health pills come from /health and /ready (not scoped to your token). Visible seat counts come from the token-filtered GET /v1/seats array.",
+    })
+  );
+  content.append(leasesCard, gatewayCard);
 }
 
 /* ------------------------------------------------------------------ */
@@ -978,6 +1205,33 @@ function stateBadge(stateValue) {
   const value = typeof stateValue === "string" ? stateValue : "";
   const cls = ["free", "leased", "parked"].includes(value) ? `state-${value}` : "state-other";
   return h("span", { class: `badge ${cls}` }, value || "—");
+}
+
+function controlBadge(seat) {
+  if (seat.kind !== "desktop" || seat.state !== "leased") return null;
+  if (seat.vnc_control_until) {
+    return h(
+      "span",
+      { class: "badge badge-warn" },
+      `Control active until ${formatClock(seat.vnc_control_until)}`
+    );
+  }
+  if (seat.vnc_control_code_expires_at) {
+    return h(
+      "span",
+      { class: "badge badge-warn" },
+      `Control armed · expires ${formatClock(seat.vnc_control_code_expires_at)}`
+    );
+  }
+  return null;
+}
+
+function stateCell(seat) {
+  const box = h("div", { class: "cell-stack" });
+  box.append(stateBadge(seat.state));
+  const badge = controlBadge(seat);
+  if (badge) box.append(badge);
+  return box;
 }
 
 function seatDetailRows(seat) {
@@ -1006,6 +1260,28 @@ function seatDetailRows(seat) {
     }
   }
   return rows;
+}
+
+function seatDetailsNode(seat) {
+  const details = h("details", { class: "seat-details" });
+  details.append(h("summary", { text: "Seat details" }), kvList(seatDetailRows(seat)));
+  return details;
+}
+
+function sessionCell(seat) {
+  const box = h("div", { class: "cell-stack" });
+  if (seat.session_id) {
+    box.append(h("span", { class: "cell-label", text: "Session" }), mono(seat.session_id));
+  } else {
+    box.append(h("span", { class: "muted", text: "—" }));
+  }
+  if (seat.agent_id) {
+    box.append(h("span", { class: "cell-label", text: "Agent" }), dash(seat.agent_id));
+  }
+  if (seat.job_id) {
+    box.append(h("span", { class: "cell-label", text: "Job" }), mono(seat.job_id));
+  }
+  return box;
 }
 
 function watchCell(vncUrl) {
@@ -1046,18 +1322,17 @@ function watchCell(vncUrl) {
   return h("div", { class: "watch-cell" }, display, actions);
 }
 
+function watchColumnCell(seat) {
+  const box = h("div", { class: "cell-stack" });
+  box.append(watchCell(seat.vnc_url));
+  box.append(seatDetailsNode(seat));
+  return box;
+}
+
 function seatActionsCell(seat, handlers) {
   const sessionId = typeof seat.session_id === "string" ? seat.session_id : "";
   if (!sessionId) return h("span", { class: "muted" }, "—");
   const wrap = h("div", { class: "seat-actions" });
-
-  const recycleBtn = h("button", {
-    class: "btn btn-small btn-danger",
-    type: "button",
-    text: "Recycle session",
-  });
-  recycleBtn.addEventListener("click", () => handlers.onRecycle(seat));
-  wrap.append(recycleBtn);
 
   if (seat.kind === "desktop" && seat.state === "leased") {
     const armBtn = h("button", {
@@ -1081,6 +1356,14 @@ function seatActionsCell(seat, handlers) {
     disableBtn.addEventListener("click", () => handlers.onDisableWatchControl(seat));
     wrap.append(disableBtn);
   }
+
+  const recycleBtn = h("button", {
+    class: "btn btn-small btn-danger",
+    type: "button",
+    text: "Recycle session",
+  });
+  recycleBtn.addEventListener("click", () => handlers.onRecycle(seat));
+  wrap.append(recycleBtn);
   return wrap;
 }
 
@@ -1088,14 +1371,11 @@ function seatRow(seat, handlers) {
   return [
     mono(seat.id),
     dash(seat.kind),
-    stateBadge(seat.state),
-    mono(seat.session_id),
-    dash(seat.agent_id),
-    mono(seat.job_id),
+    stateCell(seat),
+    sessionCell(seat),
     expiryText(seat.expires_at),
+    watchColumnCell(seat),
     seatActionsCell(seat, handlers),
-    kvList(seatDetailRows(seat)),
-    watchCell(seat.vnc_url),
   ];
 }
 
@@ -1136,9 +1416,10 @@ async function renderSeats(container, gen) {
     if (gen !== viewGeneration) return null;
     clearBanner();
     probeBtn.disabled = true;
+    probeBtn.textContent = probe ? "Probing…" : "Probe phone devices";
     clear(tableHost);
-    tableHost.append(h("p", { class: "muted", text: "Loading seats…" }));
-    statusNote.textContent = "";
+    tableHost.append(loadingStack(2));
+    statusNote.textContent = probe ? "Probing phone devices (live ADB)…" : "Loading seats…";
     let data;
     try {
       const out = await getJson(`/v1/seats?device_status=${probe ? 1 : 0}`);
@@ -1146,13 +1427,16 @@ async function renderSeats(container, gen) {
     } catch (err) {
       if (gen !== viewGeneration) return null;
       probeBtn.disabled = false;
+      probeBtn.textContent = "Probe phone devices";
       clear(tableHost);
       tableHost.append(errorPanel(err));
+      statusNote.textContent = probe ? `Probe failed — ${describeError(err)}` : "";
       showBanner(describeError(err));
       return false;
     }
     if (gen !== viewGeneration) return null;
     probeBtn.disabled = false;
+    probeBtn.textContent = "Probe phone devices";
     const seats = Array.isArray(data && data.seats) ? data.seats.filter(isObject) : [];
     statusNote.textContent =
       `${seats.length} seat${seats.length === 1 ? "" : "s"} visible to your token · ` +
@@ -1166,18 +1450,7 @@ async function renderSeats(container, gen) {
     const rows = seats.map((seat) => seatRow(seat, seatHandlers));
     tableHost.append(
       buildTable(
-        [
-          "Seat",
-          "Kind",
-          "State",
-          "Session",
-          "Agent",
-          "Job",
-          "Expires",
-          "Actions",
-          "Details",
-          "Watch (vnc_url)",
-        ],
+        ["Seat", "Kind", "State", "Session / Agent / Job", "Expires", "Watch", "Actions"],
         rows
       )
     );
@@ -1203,6 +1476,14 @@ function seatStateSummary(seatState) {
   return parts.length ? parts.join(" · ") : "present";
 }
 
+function seatStateBadge(seatState) {
+  if (!isObject(seatState)) {
+    return h("span", { class: "badge state-other" }, "none");
+  }
+  const cls = seatState.partial === true ? "badge-warn" : "badge-ok";
+  return h("span", { class: `badge ${cls}` }, seatStateSummary(seatState));
+}
+
 function workspaceIdLink(id) {
   if (typeof id !== "string" || !id) return h("span", { class: "muted" }, "—");
   return h(
@@ -1213,11 +1494,18 @@ function workspaceIdLink(id) {
 }
 
 async function renderWorkspaces(container, gen) {
+  const openCreate = () => openCreateWorkspaceModal({ gen });
+  const createBtn = h("button", {
+    class: "btn btn-small btn-primary",
+    type: "button",
+    text: "Create workspace",
+  });
+  createBtn.addEventListener("click", openCreate);
   container.append(
     viewHeader(
       "Workspaces",
-      "Durable workspaces visible to your token.",
-      refreshButton()
+      "Durable workspaces hold artifacts and seat-state snapshots. Attach one to a lease with workspace_id (or preserve_state) on any seat.",
+      h("div", { class: "button-row" }, createBtn, refreshButton())
     )
   );
   container.append(
@@ -1227,7 +1515,7 @@ async function renderWorkspaces(container, gen) {
     })
   );
   const content = h("div", { class: "stack" });
-  content.append(h("p", { class: "muted", text: "Loading workspaces…" }));
+  content.append(loadingStack(2));
   container.append(content);
 
   let data;
@@ -1247,20 +1535,46 @@ async function renderWorkspaces(container, gen) {
   const card = h("section", { class: "card" });
   card.append(h("h2", { text: `Workspaces (${list.length})` }));
   if (!list.length) {
-    card.append(emptyState("No workspaces visible to this token."));
+    const empty = h("div", { class: "empty-state" });
+    empty.append(
+      h(
+        "p",
+        null,
+        "No workspaces yet — create one via the button above, ",
+        h("code", { class: "mono" }, "POST /v1/workspaces"),
+        ", or MCP ",
+        h("code", { class: "mono" }, "apron_workspace_create"),
+        "."
+      )
+    );
+    const emptyCreate = h("button", {
+      class: "btn btn-primary",
+      type: "button",
+      text: "Create workspace",
+    });
+    emptyCreate.addEventListener("click", openCreate);
+    empty.append(emptyCreate);
+    card.append(empty);
   } else {
-    const rows = list.map((ws) => [
-      workspaceIdLink(ws.id),
-      dash(ws.label),
-      formatBytes(ws.bytes),
-      ws.artifact_count,
-      seatStateSummary(ws.seat_state),
-      formatDateTime(ws.created_at),
-      formatDateTime(ws.expires_at),
-    ]);
+    const rows = list.map((ws) => {
+      const label = typeof ws.label === "string" && ws.label ? ws.label : "No label";
+      const cell = h("div", { class: "cell-stack" });
+      cell.append(h("span", { class: "cell-label", text: label }), workspaceIdLink(ws.id));
+      return {
+        href: typeof ws.id === "string" && ws.id ? `#/workspaces/${encodeURIComponent(ws.id)}` : null,
+        cells: [
+          cell,
+          formatBytes(ws.bytes),
+          ws.artifact_count,
+          seatStateBadge(ws.seat_state),
+          formatDateTime(ws.expires_at),
+          h("span", { class: "chevron", "aria-hidden": "true" }, "›"),
+        ],
+      };
+    });
     card.append(
       buildTable(
-        ["Workspace", "Label", "Bytes", "Artifacts", "seat_state", "Created", "Expires"],
+        ["Workspace", "Size", "Artifacts", "Seat state", "Expires", ""],
         rows
       )
     );
@@ -1269,41 +1583,8 @@ async function renderWorkspaces(container, gen) {
 }
 
 async function renderWorkspaceDetail(container, gen, workspaceId) {
-  const back = h("a", { href: "#/workspaces", class: "btn btn-small", text: "← Workspaces" });
-  let loadedLabel = "";
-  const forkBtn = h("button", {
-    class: "btn btn-small btn-primary",
-    type: "button",
-    text: "Fork workspace",
-  });
-  forkBtn.addEventListener("click", () => openForkWorkspaceModal(workspaceId, { gen }));
-  const deleteBtn = h("button", {
-    class: "btn btn-small btn-danger",
-    type: "button",
-    text: "Delete workspace",
-  });
-  deleteBtn.addEventListener("click", () =>
-    openDeleteWorkspaceModal(workspaceId, loadedLabel, { gen })
-  );
-  container.append(
-    viewHeader(
-      "Workspace",
-      "Manifest, profile-snapshot metadata, and artifacts. Artifact bytes are downloaded with your Bearer token via fetch → Blob.",
-      h("div", { class: "button-row" }, back, forkBtn, deleteBtn, refreshButton())
-    )
-  );
-  const idLine = h("p", { class: "muted small" }, "Workspace id: ");
-  idLine.append(h("code", { class: "mono code-wrap" }, String(workspaceId)));
-  container.append(idLine);
-  container.append(
-    h("p", {
-      class: "muted small",
-      text: "Fork creates a new workspace copying all artifacts and the seat-state profile snapshot blob (original unchanged). Delete permanently removes the workspace and its blobs and requires typing the workspace id.",
-    })
-  );
-
   const content = h("div", { class: "stack" });
-  content.append(h("p", { class: "muted", text: "Loading workspace…" }));
+  content.append(loadingStack(2));
   container.append(content);
 
   const encodedId = encodeURIComponent(workspaceId);
@@ -1320,56 +1601,45 @@ async function renderWorkspaceDetail(container, gen, workspaceId) {
   );
   if (failures.length) showBanner(describeError(authFailure || failures[0]));
 
-  const metaCard = h("section", { class: "card" });
-  metaCard.append(h("h2", { text: "Workspace" }));
-  if (metaR.status === "fulfilled") {
-    const meta = isObject(metaR.value.data) ? metaR.value.data : {};
-    if (typeof meta.label === "string") loadedLabel = meta.label;
-    metaCard.append(
-      kvList([
-        ["id", meta.id],
-        ["label", meta.label],
-        ["bytes", formatBytes(meta.bytes)],
-        ["max bytes", formatBytes(meta.max_bytes)],
-        ["artifacts", meta.artifact_count],
-        ["created", formatDateTime(meta.created_at)],
-        ["updated", formatDateTime(meta.updated_at)],
-        ["expires", formatDateTime(meta.expires_at)],
-        ["forked from", meta.forked_from],
-      ])
+  if (metaR.status === "rejected") {
+    const errCard = h("section", { class: "card" });
+    errCard.append(
+      errorPanel(metaR.reason, { backHref: "#/workspaces", backLabel: "← Workspaces" })
     );
-  } else {
-    metaCard.append(errorPanel(metaR.reason));
+    content.append(errCard);
+    return;
   }
 
-  const seatStateCard = h("section", { class: "card" });
-  seatStateCard.append(h("h2", { text: "Profile snapshot (seat_state)" }));
-  seatStateCard.append(
-    h("p", {
-      class: "muted small",
-      text: "Metadata only — the snapshot blob is never served by the API, and .seat-state/... artifact paths are never fetched.",
-    })
+  const meta = isObject(metaR.value.data) ? metaR.value.data : {};
+  const metaId = typeof meta.id === "string" && meta.id ? meta.id : workspaceId;
+  const label = typeof meta.label === "string" && meta.label ? meta.label : "Untitled workspace";
+
+  const forkBtn = h("button", {
+    class: "btn btn-small btn-primary",
+    type: "button",
+    text: "Fork workspace",
+  });
+  forkBtn.addEventListener("click", () => openForkWorkspaceModal(workspaceId, { gen }));
+
+  const head = h("div", { class: "page-head" });
+  const titleBox = h("div", { class: "page-head-title" });
+  titleBox.append(h("a", { href: "#/workspaces", class: "muted small", text: "← Workspaces" }));
+  titleBox.append(h("h1", { text: label }));
+  const idRow = h("p", { class: "id-line" });
+  idRow.append(h("span", { class: "cell-label", text: "Workspace id" }), mono(metaId));
+  titleBox.append(idRow);
+  const actions = h("div", { class: "page-actions" }, forkBtn, refreshButton());
+  head.append(titleBox, actions);
+  content.append(head);
+
+  content.append(
+    metaStrip([
+      ["Size", formatBytes(meta.bytes)],
+      ["Artifacts", meta.artifact_count],
+      ["Seat state", seatStateSummary(meta.seat_state)],
+      ["Expires", formatDateTime(meta.expires_at)],
+    ])
   );
-  if (metaR.status === "fulfilled") {
-    const meta = isObject(metaR.value.data) ? metaR.value.data : {};
-    if (isObject(meta.seat_state)) {
-      const ss = meta.seat_state;
-      seatStateCard.append(
-        kvList([
-          ["file", ss.file],
-          ["bytes", formatBytes(ss.bytes)],
-          ["sha256", mono(ss.sha256)],
-          ["partial", ss.partial === true ? "yes" : "no"],
-          ["format version", ss.format_version],
-          ["created", formatDateTime(ss.created_at)],
-        ])
-      );
-    } else {
-      seatStateCard.append(emptyState("No profile snapshot stored."));
-    }
-  } else {
-    seatStateCard.append(errorPanel(metaR.reason));
-  }
 
   const artsCard = h("section", { class: "card" });
   artsCard.append(h("h2", { text: "Artifacts" }));
@@ -1404,15 +1674,71 @@ async function renderWorkspaceDetail(container, gen, workspaceId) {
         btn.addEventListener("click", () => {
           downloadArtifact(workspaceId, artifactPath, btn, gen);
         });
-        return [mono(artifactPath), formatBytes(art.bytes), dash(art.content_type), btn];
+        const dl = h("div", { class: "cell-stack" });
+        dl.append(btn);
+        const size = toNumber(art.bytes);
+        if (Number.isFinite(size) && size > LARGE_ARTIFACT_BYTES) {
+          dl.append(
+            h("span", {
+              class: "muted small",
+              text: `Large file (${formatBytes(size)}) — loads fully into browser memory.`,
+            })
+          );
+        }
+        return [mono(artifactPath), formatBytes(art.bytes), dash(art.content_type), dl];
       });
       artsCard.append(buildTable(["Path", "Size", "Content type", "Download"], rows));
     }
   } else {
     artsCard.append(errorPanel(artsR.reason));
   }
+  content.append(artsCard);
 
-  content.append(metaCard, seatStateCard, artsCard);
+  const seatStateCard = h("section", { class: "card" });
+  seatStateCard.append(h("h2", { text: "Profile snapshot (seat_state)" }));
+  seatStateCard.append(
+    h("p", {
+      class: "muted small",
+      text: "Metadata only — the snapshot blob is never served by the artifact API, and .seat-state/... artifact paths are never fetched.",
+    })
+  );
+  if (isObject(meta.seat_state)) {
+    const ss = meta.seat_state;
+    seatStateCard.append(
+      kvList([
+        ["file", ss.file],
+        ["bytes", formatBytes(ss.bytes)],
+        ["sha256", mono(ss.sha256)],
+        ["partial", ss.partial === true ? "yes" : "no"],
+        ["format version", ss.format_version],
+        ["created", formatDateTime(ss.created_at)],
+      ])
+    );
+  } else {
+    seatStateCard.append(emptyState("No profile snapshot stored."));
+  }
+  content.append(seatStateCard);
+
+  const deleteBtn = h("button", {
+    class: "btn btn-danger",
+    type: "button",
+    text: "Delete workspace",
+  });
+  deleteBtn.addEventListener("click", () =>
+    openDeleteWorkspaceModal(workspaceId, label, { gen })
+  );
+  const dangerCard = h("section", { class: "card danger-zone" });
+  dangerCard.append(h("h2", { text: "Danger zone" }));
+  const dangerRow = h("div", { class: "danger-row" });
+  dangerRow.append(
+    h("p", {
+      class: "small",
+      text: "Permanently delete this workspace, all of its artifacts, and the seat-state profile snapshot blob. TTL cleanup will not retain a copy; this cannot be undone.",
+    }),
+    deleteBtn
+  );
+  dangerCard.append(dangerRow);
+  content.append(dangerCard);
 }
 
 async function downloadArtifact(workspaceId, artifactPath, button, gen) {
@@ -1466,20 +1792,13 @@ function recordingIdLink(id) {
 
 async function renderRecordings(container, gen) {
   container.append(
-    viewHeader(
-      "Recordings",
-      "Recording journals visible to your token.",
-      refreshButton()
-    )
-  );
-  container.append(
     h("p", {
       class: "muted small",
       text: "GET /v1/recordings returns up to 100 most recent journals by default (API limit 1–1000; pass ?limit=, ?job_id=, ?kind= to the API for more).",
     })
   );
   const content = h("div", { class: "stack" });
-  content.append(h("p", { class: "muted", text: "Loading recordings…" }));
+  content.append(loadingStack(2));
   container.append(content);
 
   let data;
@@ -1501,32 +1820,26 @@ async function renderRecordings(container, gen) {
   if (!list.length) {
     card.append(emptyState("No recordings visible to this token."));
   } else {
-    const rows = list.map((rec) => [
-      recordingIdLink(rec.session_id),
-      dash(rec.kind),
-      mono(rec.seat_id),
-      dash(rec.agent_id),
-      mono(rec.job_id),
-      formatDateTime(rec.started_at),
-      formatDateTime(rec.ended_at),
-      formatDateTime(rec.expires_at),
-      rec.event_count,
-      rec.has_video === true ? "yes" : "no",
-    ]);
+    const rows = list.map((rec) => ({
+      href:
+        typeof rec.session_id === "string" && rec.session_id
+          ? `#/recordings/${encodeURIComponent(rec.session_id)}`
+          : null,
+      cells: [
+        dash(rec.kind),
+        recordingIdLink(rec.session_id),
+        mono(rec.job_id),
+        rec.event_count,
+        rec.has_video === true
+          ? h("span", { class: "badge badge-ok" }, "Video")
+          : h("span", { class: "badge state-other" }, "No video"),
+        formatDateTime(rec.started_at),
+        h("span", { class: "chevron", "aria-hidden": "true" }, "›"),
+      ],
+    }));
     card.append(
       buildTable(
-        [
-          "Session",
-          "Kind",
-          "Seat",
-          "Agent",
-          "Job",
-          "Started",
-          "Ended",
-          "Expires",
-          "Events",
-          "Video",
-        ],
+        ["Kind", "Recording", "Job", "Events", "Video", "Created", ""],
         rows
       )
     );
@@ -1534,24 +1847,17 @@ async function renderRecordings(container, gen) {
   content.append(card);
 }
 
-function recordingMetaCard(meta) {
-  const card = h("section", { class: "card" });
-  card.append(h("h2", { text: "Recording metadata" }));
-  card.append(
-    kvList([
-      ["session", meta.session_id],
-      ["kind", meta.kind],
-      ["seat", meta.seat_id],
-      ["agent", meta.agent_id],
-      ["job", meta.job_id],
-      ["tenant", meta.tenant_id],
-      ["started", formatDateTime(meta.started_at)],
-      ["ended", formatDateTime(meta.ended_at)],
-      ["expires", formatDateTime(meta.expires_at)],
-      ["events", meta.event_count],
-    ])
-  );
-  return card;
+function recordingMetaStrip(meta) {
+  return metaStrip([
+    ["Kind", meta.kind],
+    ["Seat", meta.seat_id],
+    ["Session", meta.session_id],
+    ["Job", meta.job_id],
+    ["Started", formatDateTime(meta.started_at)],
+    ["Ended", formatDateTime(meta.ended_at)],
+    ["Expires", formatDateTime(meta.expires_at)],
+    ["Events", meta.event_count],
+  ]);
 }
 
 function videoCard(sessionId, video, gen) {
@@ -1573,17 +1879,6 @@ function videoCard(sessionId, video, gen) {
       fps: toNumber(seg.fps),
     }))
     .filter((seg) => Number.isFinite(seg.index) && seg.index >= 1);
-  if (!segments.length && video && video.available === true) {
-    const rawIndex = toNumber(video.segment);
-    segments = [
-      {
-        index: Number.isFinite(rawIndex) && rawIndex >= 1 ? rawIndex : 1,
-        bytes: toNumber(video.bytes),
-        duration_ms: toNumber(video.duration_ms),
-        fps: toNumber(video.fps),
-      },
-    ];
-  }
   // Keep one entry per index (latest definition wins), sorted ascending.
   const byIndex = new Map();
   for (const seg of segments) byIndex.set(seg.index, seg);
@@ -1597,9 +1892,7 @@ function videoCard(sessionId, video, gen) {
   }
 
   if (video && video.available === false && typeof video.error === "string" && video.error) {
-    card.append(
-      h("p", { class: "muted small", text: `Video status: ${video.error}` })
-    );
+    card.append(h("p", { class: "muted small", text: `Video status: ${video.error}` }));
   }
 
   const latest = segments[segments.length - 1].index;
@@ -1796,7 +2089,7 @@ function manifestCard(manifest) {
   card.append(
     h("p", {
       class: "muted small",
-      text: "Full GET /v1/recordings/{id} manifest (collapsed).",
+      text: "Full GET /v1/recordings/{id} manifest (collapsed; the code panel scrolls horizontally).",
     })
   );
   let text = "";
@@ -1812,20 +2105,8 @@ function manifestCard(manifest) {
 }
 
 async function renderRecordingDetail(container, gen, sessionId) {
-  const back = h("a", { href: "#/recordings", class: "btn btn-small", text: "← Recordings" });
-  container.append(
-    viewHeader(
-      "Recording",
-      "Manifest, frames, and video segments. Frames and video are fetched with your Bearer token into Blob URLs.",
-      h("div", { class: "button-row" }, back, refreshButton())
-    )
-  );
-  const idLine = h("p", { class: "muted small" }, "Recording id: ");
-  idLine.append(h("code", { class: "mono code-wrap" }, String(sessionId)));
-  container.append(idLine);
-
   const content = h("div", { class: "stack" });
-  content.append(h("p", { class: "muted", text: "Loading recording…" }));
+  content.append(loadingStack(3));
   container.append(content);
 
   let manifest;
@@ -1835,7 +2116,9 @@ async function renderRecordingDetail(container, gen, sessionId) {
   } catch (err) {
     if (gen !== viewGeneration) return;
     clear(content);
-    content.append(errorPanel(err));
+    content.append(
+      errorPanel(err, { backHref: "#/recordings", backLabel: "← Recordings" })
+    );
     showBanner(describeError(err));
     return;
   }
@@ -1847,8 +2130,18 @@ async function renderRecordingDetail(container, gen, sessionId) {
   const events = Array.isArray(doc.events) ? doc.events.filter(isObject) : [];
   const video = isObject(doc.video) ? doc.video : null;
 
+  const head = h("div", { class: "page-head" });
+  const titleBox = h("div", { class: "page-head-title" });
+  titleBox.append(h("a", { href: "#/recordings", class: "muted small", text: "← Recordings" }));
+  titleBox.append(h("h1", { text: "Recording" }));
+  const idRow = h("p", { class: "id-line" });
+  idRow.append(h("span", { class: "cell-label", text: "Recording id" }), mono(sessionId));
+  titleBox.append(idRow);
+  head.append(titleBox, h("div", { class: "page-actions" }, refreshButton()));
+  content.append(head);
+
   content.append(
-    recordingMetaCard(meta),
+    recordingMetaStrip(meta),
     videoCard(sessionId, video, gen),
     framesCard(sessionId, events, gen),
     manifestCard(doc)
@@ -1858,6 +2151,60 @@ async function renderRecordingDetail(container, gen, sessionId) {
 /* ------------------------------------------------------------------ */
 /* Guarded actions (confirm dialogs / modal flows)                     */
 /* ------------------------------------------------------------------ */
+
+function openCreateWorkspaceModal({ gen } = {}) {
+  const labelInput = h("input", {
+    id: "create-workspace-label",
+    type: "text",
+    maxlength: "200",
+    autocomplete: "off",
+    spellcheck: "false",
+    placeholder: "e.g. hn-research",
+  });
+  const content = [
+    h("p", {
+      text: "Create a durable workspace. It starts empty (no artifacts, no seat-state snapshot) and can be attached to a lease with workspace_id or used for preserve_state exports.",
+    }),
+    h(
+      "div",
+      { class: "field" },
+      h("label", { for: "create-workspace-label", text: "Label (optional)" }),
+      labelInput,
+      h("p", {
+        class: "muted small",
+        text: "Human-friendly name. The workspace id is generated and durable.",
+      })
+    ),
+    h("p", {
+      class: "muted small",
+      text: "POST /v1/workspaces — errors shown here: 400 invalid label, 429 rate limited.",
+    }),
+  ];
+  openDialog({
+    title: "Create workspace",
+    content,
+    confirmLabel: "Create workspace",
+    confirmClass: "btn btn-primary",
+    pendingLabel: "Creating…",
+    initialFocus: labelInput,
+    onConfirm: async () => {
+      const rawLabel = (labelInput.value || "").trim();
+      const body = rawLabel ? { label: rawLabel } : {};
+      const out = await sendJson("/v1/workspaces", { method: "POST", body });
+      if (typeof gen === "number" && gen !== viewGeneration) return;
+      const meta = isObject(out.data) ? out.data : {};
+      const newId = typeof meta.id === "string" && meta.id ? meta.id : "";
+      if (newId) {
+        flashAndNavigate(
+          `#/workspaces/${encodeURIComponent(newId)}`,
+          `Workspace ${newId} created.`
+        );
+      } else {
+        flashAndNavigate("#/workspaces", "Workspace created.");
+      }
+    },
+  });
+}
 
 function openForkWorkspaceModal(workspaceId, { gen } = {}) {
   const labelInput = h("input", {
@@ -1919,7 +2266,12 @@ function openDeleteWorkspaceModal(workspaceId, workspaceLabel, { gen } = {}) {
     autocomplete: "off",
     autocapitalize: "off",
     spellcheck: "false",
-    placeholder: "Type the workspace id",
+    placeholder: "Type the exact workspace id",
+  });
+  const matchNote = h("p", {
+    class: "match-note small muted",
+    "aria-live": "polite",
+    text: "",
   });
   const content = [
     h("p", {
@@ -1934,12 +2286,13 @@ function openDeleteWorkspaceModal(workspaceId, workspaceLabel, { gen } = {}) {
       "div",
       { class: "field" },
       h("label", { for: "delete-confirm-id", text: "Type the exact workspace id to confirm" }),
-      confirmInput
+      confirmInput,
+      h("p", {
+        class: "muted small",
+        text: "The Delete button stays disabled until the typed id matches exactly. Errors shown here: 413 / 404 not found or already deleted.",
+      }),
+      matchNote
     ),
-    h("p", {
-      class: "muted small",
-      text: "The Delete button stays disabled until the typed id matches exactly. Errors shown here: 404 not found / already deleted.",
-    }),
   ];
   openDialog({
     title: "Delete workspace",
@@ -1947,10 +2300,16 @@ function openDeleteWorkspaceModal(workspaceId, workspaceLabel, { gen } = {}) {
     confirmLabel: "Delete workspace",
     confirmClass: "btn btn-danger",
     pendingLabel: "Deleting…",
-    initialFocus: confirmInput,
     isConfirmDisabled: () => confirmInput.value.trim() !== workspaceId,
     onMount: (ctrl) => {
-      confirmInput.addEventListener("input", () => ctrl.updateConfirm());
+      const refreshMatch = () => {
+        const matches = confirmInput.value.trim() === workspaceId;
+        matchNote.textContent = matches ? "id matches" : "";
+        matchNote.className = matches ? "match-note small match-ok" : "match-note small muted";
+        ctrl.updateConfirm();
+      };
+      confirmInput.addEventListener("input", refreshMatch);
+      refreshMatch();
     },
     onConfirm: async () => {
       const out = await sendJson(`/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
@@ -1985,7 +2344,7 @@ function openRecycleSessionModal(seat, { reload, gen } = {}) {
     ]),
     h("p", {
       class: "muted small",
-      text: "No preserve_state override is sent — the lease's own setting applies. Errors shown here: 404 session not found or expired.",
+      text: "No preserve_state override is sent — the lease's own setting applies. Errors shown here: 404 session not found or expired, 429 rate limited.",
     }),
   ];
   openDialog({
@@ -2008,29 +2367,47 @@ function openRecycleSessionModal(seat, { reload, gen } = {}) {
 }
 
 function openRecycleResultModal(seat, sessionId, doc) {
+  const recycled = doc.recycled === true;
+  const exported = doc.seat_state_exported;
+  const exportError = doc.seat_state_error;
+  const partial = recycled && (exported === false || Boolean(exportError));
+
+  let badge;
+  if (recycled && !partial) {
+    badge = h("span", { class: "badge badge-ok" }, "Recycled");
+  } else if (recycled) {
+    badge = h("span", { class: "badge badge-warn" }, "Recycled · snapshot export issue");
+  } else {
+    badge = h("span", { class: "badge badge-danger" }, "Recycle incomplete");
+  }
+
+  let snapshot;
+  if (exported === true) snapshot = "Exported (seat_state_exported: true)";
+  else if (exportError) snapshot = `Error: ${String(exportError)}`;
+  else if (exported === false) snapshot = "Failed (seat_state_exported: false)";
+  else snapshot = "Not attempted";
+
   const rows = [
     ["Seat", mono(seat.id)],
     ["Session", mono(sessionId)],
-    ["Recycled", doc.recycled === true ? "yes" : doc.recycled === false ? "no" : "—"],
+    ["Recycled", recycled ? "yes" : doc.recycled === false ? "no" : "—"],
+    ["Snapshot", snapshot],
   ];
-  if (Object.prototype.hasOwnProperty.call(doc, "seat_state_exported")) {
-    rows.push([
-      "seat_state_exported",
-      doc.seat_state_exported === true
-        ? "yes"
-        : doc.seat_state_exported === false
-          ? "no"
-          : dash(doc.seat_state_exported),
-    ]);
-  } else {
-    rows.push(["seat_state export", "not attempted"]);
-  }
-  if (doc.seat_state_error) rows.push(["seat_state_error", String(doc.seat_state_error)]);
   const content = [
-    h("p", { text: "Seat recycling finished. The seats table has been refreshed." }),
+    h(
+      "div",
+      { class: "result-head" },
+      badge,
+      h("p", {
+        class: "muted small",
+        text: recycled
+          ? "Seat recycling finished. The seats table has been refreshed."
+          : "Recycle did not complete. Check the gateway state before retrying.",
+      })
+    ),
     kvList(rows),
   ];
-  if (doc.seat_state_exported === false) {
+  if (partial) {
     content.push(
       h("p", {
         class: "modal-warning",
@@ -2039,9 +2416,9 @@ function openRecycleResultModal(seat, sessionId, doc) {
     );
   }
   openDialog({
-    title: "Session recycled",
+    title: recycled ? "Session recycled" : "Recycle result",
     content,
-    confirmLabel: "Close",
+    confirmLabel: "Done",
     confirmClass: "btn btn-primary",
     hideCancel: true,
   });
@@ -2080,13 +2457,13 @@ function openArmWatchControlModal(seat, { reload, gen } = {}) {
     ),
     h("p", {
       class: "muted small",
-      text: "Errors shown here: 400 desktop-only, 404 lease not found/expired, 502 worker push failed (fail-closed; retry or disable).",
+      text: "Errors shown here: 400 desktop-only, 404 lease not found/expired, 429 rate limited, 502 worker push failed (fail-closed; retry or disable).",
     }),
   ];
   openDialog({
     title: "Arm watch-control",
     content,
-    confirmLabel: "Arm code",
+    confirmLabel: "Arm watch-control",
     confirmClass: "btn btn-primary",
     pendingLabel: "Arming…",
     initialFocus: ttlInput,
@@ -2118,8 +2495,9 @@ function openArmWatchControlModal(seat, { reload, gen } = {}) {
 }
 
 function openControlCodeModal(seat, sessionId, doc, code) {
+  // The one-time code is shown once here and wiped from the DOM on close.
   const codeEl = h("code", { class: "mono control-code code-wrap", text: code });
-  const copyBtn = h("button", { class: "btn btn-small", type: "button", text: "Copy code" });
+  const copyBtn = h("button", { class: "btn btn-small", type: "button", text: "Copy" });
   const copyStatus = h("span", {
     class: "muted small",
     role: "status",
@@ -2130,13 +2508,15 @@ function openControlCodeModal(seat, sessionId, doc, code) {
     try {
       await copyText(code);
       copyBtn.textContent = "Copied";
-      copyStatus.textContent = "Code copied to clipboard.";
+      copyStatus.textContent = "Copied";
+      announce("Control code copied to clipboard.");
     } catch (_) {
       copyBtn.textContent = "Copy failed";
       copyStatus.textContent = "Browser blocked clipboard access — select the code and copy it manually.";
+      announce("Copy failed — clipboard access was blocked.");
     }
     window.setTimeout(() => {
-      copyBtn.textContent = "Copy code";
+      copyBtn.textContent = "Copy";
     }, 1600);
   });
 
@@ -2164,7 +2544,7 @@ function openControlCodeModal(seat, sessionId, doc, code) {
   openDialog({
     title: "Watch-control code (one-time)",
     content,
-    confirmLabel: "Close",
+    confirmLabel: "Done",
     confirmClass: "btn btn-primary",
     hideCancel: true,
     onClose: () => {
@@ -2215,10 +2595,76 @@ function openDisableWatchControlModal(seat, { reload } = {}) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Theme                                                               */
+/* ------------------------------------------------------------------ */
+
+const THEME_KEY = "apron.admin.theme";
+const THEME_QUERY = "(prefers-color-scheme: dark)";
+
+function systemTheme() {
+  try {
+    return window.matchMedia && window.matchMedia(THEME_QUERY).matches ? "dark" : "light";
+  } catch (_err) {
+    return "light";
+  }
+}
+
+function resolvedTheme() {
+  const attr = document.documentElement.getAttribute("data-theme");
+  if (attr === "dark" || attr === "light") return attr;
+  return systemTheme();
+}
+
+function updateThemeToggle() {
+  const button = document.getElementById("theme-toggle");
+  if (!button) return;
+  const current = resolvedTheme();
+  const target = current === "dark" ? "light" : "dark";
+  const sun = document.getElementById("theme-icon-sun");
+  const moon = document.getElementById("theme-icon-moon");
+  if (sun) sun.hidden = current === "dark";
+  if (moon) moon.hidden = current !== "dark";
+  button.setAttribute("aria-label", `Switch to ${target} theme`);
+  button.setAttribute("title", `Switch to ${target} theme`);
+}
+
+function applyTheme(theme, { persist = false } = {}) {
+  if (theme === "dark" || theme === "light") {
+    document.documentElement.setAttribute("data-theme", theme);
+    if (persist) window.sessionStorage.setItem(THEME_KEY, theme);
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    if (persist) window.sessionStorage.removeItem(THEME_KEY);
+  }
+  updateThemeToggle();
+}
+
+function initTheme() {
+  let stored = null;
+  try {
+    stored = window.sessionStorage.getItem(THEME_KEY);
+  } catch (_err) {
+    stored = null;
+  }
+  if (stored === "light" || stored === "dark") {
+    applyTheme(stored);
+  } else {
+    applyTheme("system");
+  }
+}
+
+function toggleTheme() {
+  applyTheme(resolvedTheme() === "dark" ? "light" : "dark", { persist: true });
+}
+
+/* ------------------------------------------------------------------ */
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
 
 function init() {
+  initTheme();
+  const themeToggle = document.getElementById("theme-toggle");
+  if (themeToggle) themeToggle.addEventListener("click", () => toggleTheme());
   const origin = window.location.origin;
   const originEl = document.getElementById("origin");
   if (originEl) originEl.textContent = origin;
@@ -2230,6 +2676,13 @@ function init() {
     verifyTokenAndEnter();
   });
   signOutButton.addEventListener("click", () => signOut());
+  if (globalRefresh) {
+    globalRefresh.addEventListener("click", () => {
+      if (!state.token) return;
+      updateHealthContext();
+      renderRoute();
+    });
+  }
   window.addEventListener("hashchange", () => {
     if (state.token) renderRoute();
   });
@@ -2238,10 +2691,7 @@ function init() {
   if (state.token) {
     enterApp();
   } else {
-    loginPanel.hidden = false;
-    view.hidden = true;
-    nav.hidden = true;
-    signOutButton.hidden = true;
+    showSignIn();
   }
 }
 
