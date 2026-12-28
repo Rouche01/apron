@@ -47,13 +47,15 @@ Pin for Compose / docs / “this OSS tree.” Not an npm publish. Creates the Gi
 | [`docs/releases/vX.Y.Z.md`](releases/) | **yes** | Release body (start at `## Highlights`; no H1) |
 | [`docs/releases/vX.Y.Z.name`](releases/) | no | One-line GitHub title (else the tag) |
 
+**Use absolute links in release notes.** The GitHub Release page renders the body outside the repository file tree, so relative links (`../v1.md`, `../../CHANGELOG.md`) break there. Link to files on `main` with full URLs, e.g. `https://github.com/Rouche01/apron/blob/main/docs/v1.md`. `scripts/release-runtime.sh` rejects relative markdown links in the notes file.
+
 See [releases/README.md](releases/README.md) and [`releases/_TEMPLATE.md`](releases/_TEMPLATE.md).
 
 ### Checklist
 
 - [ ] Decide SemVer for the **repo** (independent of client/seat package versions)
 - [ ] Update [CHANGELOG.md](../CHANGELOG.md) for this tag (move **Unreleased** bullets as needed)
-- [ ] Commit `docs/releases/vX.Y.Z.md` (+ optional `.name`) on `main`
+- [ ] Commit `docs/releases/vX.Y.Z.md` (+ optional `.name`) on `main` — links must be absolute GitHub URLs (see above)
 - [ ] Preferred (clean `origin/main`, notes on HEAD, dry-run first):
 
 ```bash

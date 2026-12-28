@@ -91,6 +91,14 @@ if ! git cat-file -e "HEAD:${NOTES_PATH}" 2>/dev/null; then
   exit 1
 fi
 
+# GitHub Release bodies render outside the repository tree: relative links
+# (../docs/v1.md etc.) break on the release page. Require absolute URLs.
+if grep -nE '\[[^]]+\]\(\.\.?/[^)]+\)' "$NOTES_PATH" >&2; then
+  echo "relative markdown links found in $NOTES_PATH; use absolute URLs" >&2
+  echo "(e.g. https://github.com/Rouche01/apron/blob/main/docs/v1.md) — see docs/release.md" >&2
+  exit 1
+fi
+
 RELEASE_NAME="$TAG"
 if [[ -f "$NAME_PATH" ]]; then
   if ! git cat-file -e "HEAD:${NAME_PATH}" 2>/dev/null; then
