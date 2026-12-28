@@ -20,7 +20,7 @@ logger = logging.getLogger("computer.gateway.lease_state")
 SCHEMA_VERSION = 1
 SNAPSHOT_NAME = "leases.json"
 
-SlotStateName = Literal["leased", "parked"]
+SlotStateName = Literal["free", "leased", "parked"]
 
 
 def _utcnow() -> datetime:
@@ -89,6 +89,7 @@ class LeaseStateRow:
     parked_at: datetime | None = None
     tenant_id: str | None = None
     ephemeral: bool = False
+    spawned_warm: bool = False
     factory_handle: str | None = None
     base_url: str = ""
     vnc_url: str = ""
@@ -125,6 +126,7 @@ class LeaseStateRow:
             "parked_at": _fmt_dt(self.parked_at),
             "tenant_id": self.tenant_id,
             "ephemeral": bool(self.ephemeral),
+            "spawned_warm": bool(self.spawned_warm),
             "factory_handle": self.factory_handle,
             "base_url": self.base_url,
             "vnc_url": self.vnc_url,
@@ -157,7 +159,14 @@ class LeaseStateRow:
         seat_id = str(raw.get("seat_id") or "").strip()
         session_id = str(raw.get("session_id") or "").strip()
         state = str(raw.get("state") or "").strip()
-        if not seat_id or not session_id or state not in ("leased", "parked"):
+        spawned_warm = bool(raw.get("spawned_warm"))
+        if not seat_id or state not in ("free", "leased", "parked"):
+            return None
+        if state == "free":
+            # Only spawned-warm seats may persist without a session (floor restore).
+            if not spawned_warm:
+                return None
+        elif not session_id:
             return None
         kind = str(raw.get("kind") or "desktop").strip() or "desktop"
         return cls(
@@ -171,6 +180,7 @@ class LeaseStateRow:
             parked_at=_parse_dt(raw.get("parked_at")),
             tenant_id=(str(raw["tenant_id"]) if raw.get("tenant_id") is not None else None),
             ephemeral=bool(raw.get("ephemeral")),
+            spawned_warm=spawned_warm,
             factory_handle=(
                 str(raw["factory_handle"]) if raw.get("factory_handle") is not None else None
             ),
@@ -302,16 +312,26 @@ class LeaseStateStore:
 
 
 def row_from_slot(slot: Any) -> LeaseStateRow | None:
-    """Build a snapshot row from a WorkerSlot; None if free / missing session."""
+    """Build a snapshot row from a WorkerSlot.
+
+    Static free seats are not persisted; free spawned-warm seats are persisted so
+    the floor survives a gateway restart (reconciled against factory live jobs).
+    """
     state = getattr(slot, "state", None)
     session_id = getattr(slot, "session_id", None)
     seat_id = getattr(slot, "seat_id", None)
-    if state not in ("leased", "parked") or not session_id or not seat_id:
+    spawned_warm = bool(getattr(slot, "spawned_warm", False))
+    if not seat_id:
+        return None
+    if state == "free":
+        if not spawned_warm:
+            return None
+    elif state not in ("leased", "parked") or not session_id:
         return None
     return LeaseStateRow(
         seat_id=str(seat_id),
         state=state,
-        session_id=str(session_id),
+        session_id=str(session_id or ""),
         kind=str(getattr(slot, "kind", "desktop") or "desktop"),
         agent_id=getattr(slot, "agent_id", None),
         job_id=getattr(slot, "job_id", None),
@@ -319,6 +339,7 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         parked_at=getattr(slot, "parked_at", None),
         tenant_id=getattr(slot, "tenant_id", None),
         ephemeral=bool(getattr(slot, "ephemeral", False)),
+        spawned_warm=spawned_warm,
         factory_handle=getattr(slot, "factory_handle", None),
         base_url=str(getattr(slot, "base_url", "") or "").rstrip("/"),
         vnc_url=str(getattr(slot, "vnc_url", "") or ""),
@@ -370,7 +391,8 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
 def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
     """Copy durable fields from a row onto an existing inventory WorkerSlot."""
     slot.state = row.state
-    slot.session_id = row.session_id
+    slot.session_id = row.session_id or None
+    slot.spawned_warm = bool(row.spawned_warm)
     slot.agent_id = row.agent_id
     slot.job_id = row.job_id
     slot.expires_at = row.expires_at

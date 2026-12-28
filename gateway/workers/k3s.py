@@ -301,7 +301,7 @@ class K3sWorkerFactory:
             if not any(job_name.startswith(p) for p in allowed):
                 job_name = f"phone-burst-{job_name}"
         else:
-            if not job_name.startswith("desk-burst"):
+            if not (job_name.startswith("desk-burst") or job_name.startswith("desk-warm")):
                 job_name = f"desk-burst-{job_name}"
         job_name = "".join(c if c.isalnum() or c == "-" else "-" for c in job_name)[:63]
         return job_name
