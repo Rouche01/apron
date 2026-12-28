@@ -1,0 +1,205 @@
+{
+  "timestamp": "2026-12-28T16:45:44Z",
+  "environment": {
+    "worker_container": "apron-worker-2-1",
+    "firefox": "Mozilla Firefox 153.9.0esr (Debian 12 bookworm package)",
+    "scratch_profile": "/tmp/bidi-probe-profile (deleted after probe); also verified against an empty profile with no user.js",
+    "launch": "DISPLAY=:1 HOME=/home/agent firefox-esr -profile <scratch> --no-remote --remote-debugging-port 9222"
+  },
+  "minimal_enablement": {
+    "flag": "--remote-debugging-port 9222",
+    "prefs_required": [],
+    "profile_pref_note": "Worked with an empty scratch profile (no prefs) and with a copy of profile/user.js (no remote prefs present).",
+    "endpoint": "ws://127.0.0.1:9222/session",
+    "status_endpoint": "GET /status returns 404; GET / returns 200 (non-WebSocket); use the /session WebSocket path directly.",
+    "system_access_check": {
+      "no_origin_header": "HTTP/1.1 101 Switching Protocols (accepted; server-side/worker connection)",
+      "with_origin_http_example_com": "HTTP/1.1 400 Bad Request (blocked by remote.system-access-check)",
+      "note": "No pref change needed when connecting from the worker/gateway (no Origin header). Browser-origin WebSocket access is blocked by default."
+    },
+    "cdp": {
+      "attempt": "Launched with user_pref(\"remote.active-protocols\", 3) and --remote-debugging-port 9222; GET /json/version, /json/list, /json/protocol all 404 and log only prints \"WebDriver BiDi listening on ws://127.0.0.1:9222\". CDP is not exposed by this firefox-esr build; BiDi only."
+    }
+  },
+  "bidi_probe": {
+    "endpoint": "ws://127.0.0.1:9222/session",
+    "handshake_ms": 2.91,
+    "session_new_ms": 10.52,
+    "session_id_present": true,
+    "accessibility_commands": {
+      "browsingContext.getAccessibilityTree": "unknown command",
+      "browsingContext.getDOMTree": "unknown command",
+      "script.getAccessibilityTree": "unknown command",
+      "note": "This Firefox ESR build exposes no BiDi accessibility-tree or DOM-snapshot command; structured observation is script.evaluate over the DOM (outerHTML / innerText / JSON DOM summary)."
+    },
+    "pages": {
+      "fixture": {
+        "context": "6a16d45f-74b5-432b-91e4-56059334dcb5",
+        "navigate_ms": 22.26,
+        "navigate_ok": true,
+        "outerHTML": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 1.72,
+            "p95": 22.58,
+            "min": 0.78,
+            "max": 22.58
+          },
+          "value_bytes": 1064,
+          "wire_response_bytes": 1229
+        },
+        "innerText": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 0.7,
+            "p95": 0.81,
+            "min": 0.57,
+            "max": 0.81
+          },
+          "value_bytes": 794,
+          "wire_response_bytes": 955
+        },
+        "dom_summary": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 0.95,
+            "p95": 1.63,
+            "min": 0.89,
+            "max": 1.63
+          },
+          "value_bytes": 7411,
+          "wire_response_bytes": 7676
+        },
+        "bidi_screenshot": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 20.34,
+            "p95": 55.54,
+            "min": 11.94,
+            "max": 55.54
+          },
+          "png_bytes_p50": 69047
+        }
+      },
+      "example.com": {
+        "context": "f1a14d72-8930-421f-8dc4-bea98136989e",
+        "navigate_ms": 116.12,
+        "navigate_ok": true,
+        "outerHTML": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 2.69,
+            "p95": 13.3,
+            "min": 1.48,
+            "max": 13.3
+          },
+          "value_bytes": 2358,
+          "wire_response_bytes": 3892
+        },
+        "innerText": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 1.55,
+            "p95": 2.26,
+            "min": 0.78,
+            "max": 2.26
+          },
+          "value_bytes": 1301,
+          "wire_response_bytes": 2786
+        },
+        "dom_summary": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 1.23,
+            "p95": 2.31,
+            "min": 0.81,
+            "max": 2.31
+          },
+          "value_bytes": 1499,
+          "wire_response_bytes": 3014
+        },
+        "bidi_screenshot": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 63.72,
+            "p95": 64.69,
+            "min": 58.86,
+            "max": 64.69
+          },
+          "png_bytes_p50": 72037
+        }
+      },
+      "news.ycombinator.com": {
+        "context": "913c55fa-f99c-4603-b6b0-10939aca7555",
+        "navigate_ms": 904.34,
+        "navigate_ok": true,
+        "outerHTML": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 43.09,
+            "p95": 45.68,
+            "min": 6.58,
+            "max": 45.68
+          },
+          "value_bytes": 32338,
+          "wire_response_bytes": 34537
+        },
+        "innerText": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 1.74,
+            "p95": 3.5,
+            "min": 1.56,
+            "max": 3.5
+          },
+          "value_bytes": 3832,
+          "wire_response_bytes": 4349
+        },
+        "dom_summary": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 3.22,
+            "p95": 3.93,
+            "min": 2.8,
+            "max": 3.93
+          },
+          "value_bytes": 12179,
+          "wire_response_bytes": 13748
+        },
+        "bidi_screenshot": {
+          "latency_ms": {
+            "n": 5,
+            "p50": 15.79,
+            "p95": 56.27,
+            "min": 14.07,
+            "max": 56.27
+          },
+          "png_bytes_p50": 143697
+        }
+      }
+    }
+  },
+  "comparison_to_screenshot_baseline": {
+    "gateway_screenshot_baseline": {
+      "bytes_p50": 35500,
+      "latency_ms_p50": 40,
+      "source": "docs/benchmarks.md prior baseline (1280x720 PNG)"
+    },
+    "live_run_screenshot_p50": {
+      "bytes_p50": 32247,
+      "latency_ms_p50": 45.4,
+      "source": "docs/benchmarks/firefox-esr-baseline-2026-12-28.json"
+    },
+    "bidi_dom_summary_on_hn": {
+      "value_bytes": 12179,
+      "wire_response_bytes": 13748,
+      "latency_ms_p50": 3.22
+    },
+    "bidi_inner_text_on_hn": {
+      "value_bytes": 3832,
+      "wire_response_bytes": 4349,
+      "latency_ms_p50": 1.74
+    }
+  },
+  "feasibility": "Feasible with no image change and no app code change in this probe: launch flag --remote-debugging-port exposes WebDriver BiDi on ws://127.0.0.1:9222/session; script.evaluate returns a structured DOM snapshot in ~1-3 ms (1-12 KB typical) vs ~40-45 ms / ~32-36 KB for a gateway screenshot. No native BiDi AX-tree command; accessibility-style data must be derived via JS in the page."
+}

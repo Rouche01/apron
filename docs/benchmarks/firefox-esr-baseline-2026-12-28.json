@@ -1,0 +1,223 @@
+{
+  "gateway": "http://localhost:9000",
+  "timestamp": "2026-12-28T16:42:15Z",
+  "plumbing": {
+    "iterations": 10,
+    "latency_ms": {
+      "lease": {
+        "n": 1,
+        "min_ms": 70.05,
+        "p50_ms": 70.05,
+        "p95_ms": 70.05,
+        "max_ms": 70.05
+      },
+      "first_screenshot": {
+        "n": 1,
+        "min_ms": 265.42,
+        "p50_ms": 265.42,
+        "p95_ms": 265.42,
+        "max_ms": 265.42
+      },
+      "screenshot": {
+        "n": 10,
+        "min_ms": 36.57,
+        "p50_ms": 45.4,
+        "p95_ms": 61.92,
+        "max_ms": 61.92
+      },
+      "click": {
+        "n": 10,
+        "min_ms": 116.3,
+        "p50_ms": 121.14,
+        "p95_ms": 126.13,
+        "max_ms": 126.13
+      },
+      "type": {
+        "n": 10,
+        "min_ms": 76.12,
+        "p50_ms": 82.41,
+        "p95_ms": 93.94,
+        "max_ms": 93.94
+      },
+      "key": {
+        "n": 10,
+        "min_ms": 29.37,
+        "p50_ms": 37.99,
+        "p95_ms": 41.8,
+        "max_ms": 41.8
+      },
+      "scroll": {
+        "n": 10,
+        "min_ms": 329.92,
+        "p50_ms": 336.49,
+        "p95_ms": 344.31,
+        "max_ms": 344.31
+      },
+      "workspace_export": {
+        "n": 10,
+        "min_ms": 7.96,
+        "p50_ms": 14.89,
+        "p95_ms": 32.97,
+        "max_ms": 32.97
+      },
+      "workspace_import": {
+        "n": 10,
+        "min_ms": 7.93,
+        "p50_ms": 13.28,
+        "p95_ms": 19.73,
+        "max_ms": 19.73
+      }
+    },
+    "screenshot": {
+      "dimensions": [
+        [
+          1280,
+          720
+        ]
+      ],
+      "bytes": {
+        "n": 11,
+        "min_bytes": 32247.0,
+        "p50_bytes": 32247.0,
+        "p95_bytes": 37812.0,
+        "max_bytes": 37812.0
+      }
+    },
+    "workspace_id": "b7c5c26a13784838bbb5c012bae40958"
+  },
+  "e2e": {
+    "wall_ms": 6416.81,
+    "tool_calls": 19,
+    "settle_ms": 2000,
+    "url": "https://news.ycombinator.com",
+    "mode": "key_type_key",
+    "workspace_id": "c8367a9203c248f3a281525da87148d1"
+  },
+  "e2e_open_url": {
+    "wall_ms": 6424.86,
+    "tool_calls": 17,
+    "settle_ms": 2000,
+    "url": "https://news.ycombinator.com",
+    "mode": "open_url",
+    "workspace_id": "01077fd45bbe40598ada55aff77d1386"
+  },
+  "preserve_state": {
+    "repeats": 3,
+    "save_seat": "desk1",
+    "restore_seat": "desk2",
+    "url": "https://example.com",
+    "latency_ms": {
+      "baseline_ready": {
+        "n": 3,
+        "min_ms": 90.28,
+        "p50_ms": 92.53,
+        "p95_ms": 282.38,
+        "max_ms": 282.38
+      },
+      "baseline_first_screenshot": {
+        "n": 3,
+        "min_ms": 37.92,
+        "p50_ms": 38.61,
+        "p95_ms": 44.12,
+        "max_ms": 44.12
+      },
+      "baseline_recycle": {
+        "n": 3,
+        "min_ms": 20.57,
+        "p50_ms": 21.43,
+        "p95_ms": 22.53,
+        "max_ms": 22.53
+      },
+      "cold_ready": {
+        "n": 3,
+        "min_ms": 86.48,
+        "p50_ms": 89.7,
+        "p95_ms": 93.66,
+        "max_ms": 93.66
+      },
+      "cold_first_screenshot": {
+        "n": 3,
+        "min_ms": 36.06,
+        "p50_ms": 37.49,
+        "p95_ms": 41.02,
+        "max_ms": 41.02
+      },
+      "export_recycle": {
+        "n": 3,
+        "min_ms": 527.98,
+        "p50_ms": 554.42,
+        "p95_ms": 566.21,
+        "max_ms": 566.21
+      },
+      "restore_ready": {
+        "n": 3,
+        "min_ms": 153.82,
+        "p50_ms": 165.07,
+        "p95_ms": 351.88,
+        "max_ms": 351.88
+      },
+      "restore_first_screenshot": {
+        "n": 3,
+        "min_ms": 36.32,
+        "p50_ms": 36.87,
+        "p95_ms": 39.75,
+        "max_ms": 39.75
+      },
+      "restore_recycle": {
+        "n": 3,
+        "min_ms": 83.39,
+        "p50_ms": 85.34,
+        "p95_ms": 87.51,
+        "max_ms": 87.51
+      }
+    },
+    "seat_state_bytes": {
+      "n": 3,
+      "min_bytes": 60804.0,
+      "p50_bytes": 60890.0,
+      "p95_bytes": 60956.0,
+      "max_bytes": 60956.0
+    },
+    "iterations": [
+      {
+        "iteration": 0,
+        "cold_lease_http_ms": 12.82,
+        "cold_ready_ms": 93.66,
+        "cold_seat_state_status": "none",
+        "export_recycle_ms": 554.42,
+        "seat_state_exported": true,
+        "seat_state_partial": false,
+        "restore_initial_seat_state_status": "restoring",
+        "restore_ready_ms": 165.07,
+        "restore_seat_state_status": "ready",
+        "restore_recycle_ms": 87.51
+      },
+      {
+        "iteration": 1,
+        "cold_lease_http_ms": 11.12,
+        "cold_ready_ms": 89.7,
+        "cold_seat_state_status": "none",
+        "export_recycle_ms": 527.98,
+        "seat_state_exported": true,
+        "seat_state_partial": false,
+        "restore_initial_seat_state_status": "restoring",
+        "restore_ready_ms": 153.82,
+        "restore_seat_state_status": "ready",
+        "restore_recycle_ms": 83.39
+      },
+      {
+        "iteration": 2,
+        "cold_lease_http_ms": 9.46,
+        "cold_ready_ms": 86.48,
+        "cold_seat_state_status": "none",
+        "export_recycle_ms": 566.21,
+        "seat_state_exported": true,
+        "seat_state_partial": false,
+        "restore_initial_seat_state_status": "restoring",
+        "restore_ready_ms": 351.88,
+        "restore_seat_state_status": "ready",
+        "restore_recycle_ms": 85.34
+      }
+    ]
+  }
+}
