@@ -81,14 +81,63 @@ So the pricing is really a capacity decision:
 
 Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisation is u = 10%, a break-even active rate is about $0.60/hr. Low utilisation means a high per-second price — or fewer warm seats.
 
-## 5. Caps and guardrails
+## 5. Launch model — shared pay-as-you-go
+
+Launch with **one hosted tenant shape: shared pay-as-you-go**. Any paying tenant leases from the
+same global warm pool and pays only for metered use (active/parked seat-seconds + storage) at a
+rate that absorbs warm idle cost (§4). There is no monthly base fee and no seat reserved for a
+particular tenant. Reserved seats, mixed plans and per-tenant burst allowances are **deferred**
+(future design: [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md);
+not built now).
+
+Rules:
+
+- **Shared pool + burst.** A tenant may lease any free warm seat. Claims are warm-first; when the
+  free spare warm count is at the floor and replacements are still booting, a claim can wait for
+  the replacement or take a direct burst seat within the global `DESKTOP_BURST_MAX` /
+  `PHONE_BURST_MAX` ceiling. Warm-floor spawns and burst seats are destroyed on recycle/reap
+  (ephemeral); static inventory stays.
+- **Concurrency is flexible and layered.** `max_concurrent_leases` is resolved at lease time
+  (counts leased + parked):
+
+  | Priority | Source | Set by |
+  |---|---|---|
+  | 1 | Explicit tenant field (`max_concurrent_leases`) | Ops (or `apron-web` self-service within plan max) |
+  | 2 | Plan default (`gateway/billing.py` `PLANS`) | Product/owner |
+  | 3 | `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` (unset = unlimited) | Hosted config |
+  | 4 | Unlimited | Ops token / OSS single-token mode |
+
+  `Tenant.max_concurrent_leases` becomes optional (`None` = inherit); existing numeric rows stay
+  explicit overrides. Self-service, if enabled, is bounded by the plan maximum.
+- **Minimum warm-seat floor (global).** `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off)
+  set how many **free spare** warm seats to keep ready. When a lease drops the free spare count
+  below the floor, the gateway spawns a replacement seat that joins the pool in `free` state
+  (spawn-to-warm path on `WorkerFactory`; today `lease_burst` spawns straight into `leased`) —
+  ready for the next tenant. Spawned seats above the floor are retired on scale-down; static
+  inventory stays. If the burst backend is disabled (`SEAT_BURST_BACKEND=disabled`) the manager
+  logs and does nothing — never crashes the gateway.
+- **Every lease must be attributed, including burst.** The ledger's `tenant_id` is currently not
+  passed on the burst path (`lease_burst()`); fixing that is a prerequisite for billing ANY
+  tenant usage on burst seats.
+- **Shared-pool entitlement.** Today a tenant with `seat_ids: []` is denied all claims; pay-as-you-go
+  needs a simple tenant-level "shared pool access" entitlement (wildcard / `pool: "shared"`) —
+  no per-tenant reservations needed. Existing `seat_ids` stays as an ops pin option.
+- **Self-host stays neutral by default.** All hosted mechanics are opt-in and off when unset:
+  `TENANTS_PATH` unset → single-token mode with no concurrency cap, no billing, no allowlist;
+  `USAGE_ENABLED=0` (ledger off); warm floor `0`. Same worker image, same `/v1`; self-hosters can
+  enable any piece via env. Out of the box a self-host gateway behaves exactly as today.
+- **Existing subscription plans** (`starter`/`pro`) remain as-is for now; whether they stay as
+  manual/legacy plans or are retired from self-serve before hosted pricing launch is an open
+  question (see §9).
+
+## 6. Caps and guardrails
 
 - **Hard usage cap** per tenant (`max_active_seconds_per_period`, optional): once hit, refuse new leases (403) and let existing ones expire. Reuse the `Tenant.disabled` / `abuse.py` kill-switch path rather than inventing a new one.
 - **Soft warning** at 80% (log + response field on `/v1/usage`).
 - **Stripe reporting:** add a metered price (Stripe Meter / usage-based billing item) alongside the existing plan price; `StripeClient` posts usage records on a schedule (daily or hourly) via the same raw HTTP pattern as `billing.py`. Alternatives: a periodic invoice job (`scripts/`) if Stripe meters are not wanted. Choose during implementation.
 - **No new secrets**: reuse `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`; add `STRIPE_USAGE_PRICE_*` only if the meter is a separate price.
 
-## 6. Env and data additions (proposed)
+## 7. Env and data additions (proposed)
 
 | Name | Default | Meaning |
 |---|---|---|
@@ -98,10 +147,16 @@ Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisa
 | `PARKED_FREE_GRACE_SEC` | `300` | Free parked time before billing/recycling |
 | `PARKED_RATE_FACTOR` | `0.25` | Parked seconds billed at this fraction of active rate |
 | `USAGE_HARD_CAP_DEFAULT_SEC` | unset (off) | Fallback cap for tenants without one |
+| `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` | unset (unlimited) | Default lease concurrency for hosted tenants when neither tenant field nor plan sets it |
+| `DESKTOP_WARM_MIN` | `0` (off) | Target number of free spare warm desktop seats; spawn replacements below it |
+| `PHONE_WARM_MIN` | `0` (off) | Same for phone seats |
 
-`tenants.json` (`gateway/tenancy.py` `Tenant`) would gain optional `max_active_seconds_per_period`. Nothing else changes for existing tenants.
+`tenants.json` (`gateway/tenancy.py` `Tenant`) would gain optional `max_active_seconds_per_period`,
+an optional `max_concurrent_leases` (`None` = inherit plan / env default) and a shared-pool
+entitlement for pay-as-you-go tenants. Reserved-seat fields (`reserved_seats`, `reservation_kind`,
+`burst_max`) are deferred. Nothing else changes for existing tenants.
 
-## 7. Build order
+## 8. Build order
 
 1. **Ledger** — `gateway/usage.py`, `usage_sink` on `SessionPool`, env switch, unit tests (`gateway/test_usage.py`): false→leased→parked→recycle interval math, expiry, restart with an unclosed interval, thread safety. — **implemented**
 2. **Read API** — `GET /v1/usage` in `gateway/app.py` + `docs/v1.md` + API tests (tenant scoping, ops bypass). — **implemented**
@@ -109,10 +164,15 @@ Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisa
 4. **Caps** — hard cap enforcement + soft warning; test that the cap refuses a lease and that ops can still operate.
 5. **Stripe usage reporting** — scheduled poster + tests with a fake `StripeClient`.
 6. **Docs/ops** — `docs/hosted.md` pricing section; add metering to `docs/hosted-ops.md`.
+7. **Pay-as-you-go launch allocation** — shared-pool tenant entitlement (wildcard/`pool: "shared"`), burst `tenant_id` attribution, layered `max_concurrent_leases` (tenant → plan → env default → unlimited, optional = inherited), global warm-floor manager (spawn-to-`free` replacements at `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`, retire extras above floor); tests for attribution, cap precedence, floor spawn/retire, no-op at floor 0, no crash with burst disabled. Reserved seats / mixed tiers are deferred (see [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md)).
 
-## 8. Open questions
+## 9. Open questions
 
 - Stripe Meter/usage records vs. an internal invoice job — pick one before phase 5.
 - Free grace default: 5 minutes vs 10 minutes (UX vs idle cost).
 - Whether active rate should differ by seat kind (desktop vs cloud phone) — likely yes, since cloud phone has a real per-session vendor cost.
 - Multi-replica gateway (`docs/goal.md` gap): the ledger file assumes one writer today. When the gateway becomes multi-replica, the ledger moves to a shared store (SQLite/Postgres or object storage) — out of scope here.
+- Launch commercial model (§5) is locked: shared pay-as-you-go, layered concurrency, global warm floor, self-host-neutral defaults; reserved/mixed tiers deferred. Open items:
+  - Default warm floor per seat kind (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and retirement rule/speed for spawned seats above the floor.
+  - Default hosted pay-as-you-go concurrency (`TENANT_DEFAULT_MAX_CONCURRENT_LEASES`) and whether tenants may self-serve raise it within plan limits.
+  - Price points / per-kind rates; whether existing `starter`/`pro` subscription plans stay as manual/legacy tiers or are retired from self-serve.
