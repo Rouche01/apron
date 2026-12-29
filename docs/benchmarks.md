@@ -186,3 +186,32 @@ DISPLAY=:1 HOME=/home/agent firefox-esr -profile /tmp/bidi-probe-profile --no-re
 
 - Navigation: fixture 22.26 ms, `example.com` 116.12 ms, HN 904.34 ms; `browsingContext.create` 48.48 ms; `browsingContext.captureScreenshot` via BiDi on the same pages: 69,047 B / 20.34 ms (fixture), 72,037 B / 63.72 ms (example), 143,697 B / 15.79 ms (HN).
 - **vs screenshot baseline** (~35.5 KB PNG, ~40–45 ms via gateway): a structured DOM summary is **~1–3 ms and 1–14 KB** on these pages (HN `innerText` 4.3 KB wire, `dom_summary` 13.7 KB wire) — ~10–30× faster and ~2.5–8× smaller than the PNG, with no image-token cost. **Feasible with no image change and no app/worker code change in this probe**, but requires wiring the launch flag and a worker observe path in a follow-up (not done here).
+
+
+## Observe-vs-screenshot A/B — 2026-12-29 (desktop Firefox, spike prototype)
+
+Follow-up to the Firefox baseline + BiDi probe (`.pi/plans/observe-vs-screenshot-ab.md`): does giving the model structured page text (desktop `GET /v1/sessions/{id}/observe` → Firefox BiDi `script.evaluate` innerText, capped 12,000 chars) reduce turns/tokens/wall vs screenshots only? Raw JSON: [`benchmarks/observe-ab-2026-12-29.json`](benchmarks/observe-ab-2026-12-29.json). Harness: `scripts/bench-observe-ab.py` (headless `pi --mode json`, local `@useapron/mcp` build, temp agent dir, local fixture HTTP server, per-run random facts below the fold in a ~24 KB page) — prototype code + harness were evaluated on the spike branch and reverted (archived in a git stash), not merged.
+
+- Task (same prompt both arms): lease desktop + workspace, open fixture URL, read codename/budget/deadline, write `/home/agent/work/finding.txt` via GUI terminal, export, recycle, report facts. Artifact + final answer verified per run; fresh workspace/lease each run; arm order alternating; model `openrouter/deepseek/deepseek-v4.1-flash-1214`; 3 repeats per arm; 240s timeout, 60s stall watchdog (no run needed an infra retry; attempt=1 for all).
+- **Arm A:** screenshot-only (Apron MCP desktop tools; `computer_observe` excluded).
+- **Arm B:** same tools + `computer_observe` (desktop text observe; screenshots still allowed).
+- Spike prototype (evaluated on `spike/firefox-baseline-bidi-probe`, then reverted; archived in git stash): Firefox launched with `--remote-debugging-port 9222`; worker `GET /observe` desktop via stdlib BiDi WebSocket client (`server/bidi_observe.py`); gateway `max_chars` passthrough; client/MCP desktop observe text result.
+
+| Arm | Run | OK | Turns | Tools | Shots | Observe | Total tokens | Wall (s) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| A | r1 | yes | 13 | 12 | 4 | 0 | 114,603 | 29.7 |
+| A | r2 | yes | 13 | 12 | 4 | 0 | 121,571 | 30.4 |
+| A | r3 | yes | 16 | 15 | 5 | 0 | 162,086 | 44.0 |
+| B | r1 | yes | 10 | 9 | 1 | 1 | 104,892 | 25.9 |
+| B | r2 | **no** | 12 | 11 | 4 | 1 | 125,622 | 28.6 |
+| B | r3 | yes | 11 | 10 | 1 | 2 | 140,506 | 24.7 |
+
+| Arm | Success | Turns (median [min..max]) | Tools (median) | Shots (median) | Observe (median) | Total tokens (median [min..max]) | Wall s (median [min..max]) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **A** screenshot-only | 3/3 | 13 [13..16] | 12 | 4 | 0 | 121,571 [114,603..162,086] | 30.4 [29.7..44.0] |
+| **B** + text observe | 2/3 | 11 [10..12] | 10 | 1 | 1 | 125,622 [104,892..140,506] | 25.9 [24.7..28.6] |
+
+- **B median turns −15%, wall −15%, tokens +3%** (vs A). Per-run B tokens were lower in 2/3 runs (104,892 / 140,506 vs A 114,603–162,086) but the median was slightly higher; B used fewer screenshots (1 vs 4 median) and 1–2 observe calls.
+- **B r2 failure:** the model ended its turn early with final text “Confirmed visually. Now opening a terminal to write the file.” after 11 tools — no `finding.txt`, no export/recycle (harness cleaned up). Not an infra error; a model control failure on the text-heavy task.
+- **Decision (pre-registered rule): do NOT add desktop observe to the seat default and do NOT switch browsers for observation.** The bar was: success not worse AND median tokens or turns down ≥25% with wall not worse >25%. Success was worse (2/3 vs 3/3), tokens +3%, turns only −15%. Kill criterion #2 applies: observation alone does not justify switching to Chromium. Keep screenshot-only; the desktop observe prototype stays on the spike branch (not promoted).
+- Caveats: n=3 per arm (small; single fixture task; one model); B still took screenshots (1–4) — it didn’t fully rely on text; fixture page is plain HTML text (no canvas/dynamic UI); provider stream stalls were handled by the harness timeout/retry but none of the recorded runs used a retry. Chromium measurements (steps 2–3) remain unbuilt — revisit only for site compatibility/RSS reasons, not observation.
