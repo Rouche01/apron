@@ -1,10 +1,10 @@
 # Metering & pricing plan (hosted pay-per-use)
 
-Status: **partially implemented — build-order steps 1–2 (usage ledger + `GET /v1/usage`) are live; step 7 PR A (shared-pool `shared_pool` entitlement, burst `tenant_id` attribution, layered `max_concurrent_leases`) is implemented.** Step 7's warm-floor manager (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and steps 3–6 (park auto-recycle policy, usage caps, Stripe usage reporting, hosted pricing docs) remain pending. Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
+Status: **partially implemented — build-order steps 1–2 (usage ledger + `GET /v1/usage`) and step 7 (PR A: shared-pool `shared_pool` entitlement, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor manager) are live.** Steps 3–6 (park policy + per-tenant parked TTL, billable parked output, prepaid wallet + Stripe top-ups, hosted pricing docs) remain pending. Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
 
-**Repo boundary:** the usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented here; Stripe usage reporting, metered pricing, usage caps, park auto-recycle policy and customer-facing usage/invoice/checkout UI remain deferred (customer-facing UI belongs in the separate `apron-web` repo, not `/admin` here) — see [`docs/boundaries.md`](boundaries.md).
+**Repo boundary (locked 2026-12-29):** **gateway owns wallet mechanics; `apron-web` owns the customer experience.** This repo implements the usage ledger (`gateway/usage.py`) + `GET /v1/usage` and, when built, the wallet ledger (`gateway/wallet.py`), usage charging, low-balance warning, lease enforcement (`402 insufficient_balance`), one-off Stripe Checkout top-ups + webhook credit, and minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`) — no HTML/customer pages. `apron-web` owns pricing/wallet pages, top-up buttons, balance/transactions display, receipts/invoices and portal links. Enforcement stays local next to `pool.lease` (no web call on the lease path), and `gateway/wallet.py` stays behind a small interface so the balance source could move later. Self-host stays `WALLET_ENABLED=0` (no wallet endpoints/charging/enforcement). Park policy/TTL and rates/policy remain deferred; see [`docs/boundaries.md`](boundaries.md) (update it when implemented).
 
-Today `gateway/billing.py` is subscription-plan shaped: Stripe Checkout for a `price_id` → webhook → provision / resize / suspend a tenant in `tenants.json`. The usage ledger records what each tenant consumes; pricing/Stripe reporting over it is still to come. This plan adds a meter without changing the `/v1` contract.
+Today `gateway/billing.py` is subscription-plan shaped: Stripe Checkout for a `price_id` → webhook → provision / resize / suspend a tenant in `tenants.json`. The usage ledger records what each tenant consumes; prepaid wallet charging/top-ups over it are still to come. This plan adds a meter without changing the `/v1` contract.
 
 ## 1. What we meter
 
@@ -13,7 +13,7 @@ Three meters, each attributable to a tenant, a session and a seat.
 | Meter | Unit | Source of truth | How it is priced |
 |---|---|---|---|
 | **Active** | seat-seconds while `leased` | pool state transitions | the main charge; the rate must cover warm idle capacity (§4) |
-| **Parked** | seat-seconds while `parked` | pool state transitions | free for a short grace window, then a cheaper rate — or auto-recycle (recommended) |
+| **Parked** | seat-seconds while `parked` | pool state transitions | free for 300 s grace, then 0.25× active; per-tenant parked TTL controls recycle (auto-recycle-at-grace opt-in via TTL=300) |
 | **Storage** | workspace bytes + recording bytes | `WorkspaceStore` / `RecordingStore` usage | GB-month, sampled once per billing period |
 
 Rules:
@@ -75,11 +75,11 @@ active_rate ≥ C / u
 So the pricing is really a capacity decision:
 
 1. **Size the warm pool to expected peak concurrency**, not the worst case. Use lease-burst (`deploy/k3s`, `SEAT_BURST_*`) for spikes — burst seats have no idle cost and are billed at the same active rate.
-2. **Make park short and auto-recycle.** `PARKED_FREE_GRACE_SEC` (e.g. 300s) is free for resume UX; after that the existing parked-idle sweep recycles the seat and cost stops. A tenant that wants to keep a seat warm pays `PARKED_RATE_FACTOR` (e.g. 0.25× active) — never 0 for cloud phone seats.
-3. **Retune `PARKED_TTL_SEC` / `SESSION_TTL_SEC` together with the rate.** `SESSION_TTL_SEC` gates lease expiry; `PARKED_TTL_SEC` gates the idle sweep (`gateway/pool.py`). Keep the free grace ≤ parked TTL.
+2. **Make park short (locked: 300s free grace).** `PARKED_FREE_GRACE_SEC=300` is free for resume UX; beyond the grace, parked seconds are billed at `PARKED_RATE_FACTOR=0.25` of active (cloud phone parked is never free-graced — it keeps a paid vendor session). `PARKED_TTL_SEC` (default `1800` s) is when the parked-idle sweep recycles the seat; auto-recycle-at-grace is **off by default** and is opt-in per tenant by setting `parked_ttl_sec` equal to the grace (e.g. `300`) so the seat is recycled right as free grace ends and no parked billing accrues. A tenant that wants a longer resume window can raise it (billed 0.25× after grace). Setting TTL below the grace (minimum 30 s) recycles before grace ends — harmless, no parked billing.
+3. **Retune `PARKED_TTL_SEC` / `SESSION_TTL_SEC` together with the rate.** `SESSION_TTL_SEC` gates lease expiry; `PARKED_TTL_SEC` (default `1800` s) gates the idle sweep (`gateway/pool.py`). **Per-tenant override (locked):** optional `Tenant.parked_ttl_sec` (`None` = inherit), resolved like concurrency: explicit tenant → plan default (optional) → global `PARKED_TTL_SEC`; minimum 30 s; stored on the `WorkerSlot` when parked and persisted in lease state so the sweep uses it. Keep the free grace ≤ parked TTL.
 4. **Storage is not free.** Workspaces and recordings outlive leases; charge GB-month against the existing per-tenant quotas.
 
-Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisation is u = 10%, a break-even active rate is about $0.60/hr. Low utilisation means a high per-second price — or fewer warm seats.
+Illustrative only: if holding a warm seat costs C = $0.06/hr and average utilisation is u = 10%, a break-even active rate is about $0.60/hr. For a target margin `m`, price at `rate = C / (u × (1 − margin))` (e.g. 50% margin → $1.20/hr at those numbers). Low utilisation means a high per-second price — or fewer warm seats.
 
 ## 5. Launch model — shared pay-as-you-go
 
@@ -88,8 +88,8 @@ same global warm pool and pays only for metered use (active/parked seat-seconds 
 rate that absorbs warm idle cost (§4). There is no monthly base fee and no seat reserved for a
 particular tenant. Reserved seats, mixed plans and per-tenant burst allowances are **deferred**
 (future design: [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md);
-not built now). Launch implementation plan:
-[`.pi/plans/payg-launch-allocation.md`](../.pi/plans/payg-launch-allocation.md).
+not built now). Launch allocation implementation:
+[`.pi/plans/payg-launch-allocation.md`](../.pi/plans/payg-launch-allocation.md) (shipped in PR #44/#45).
 
 Rules:
 
@@ -109,21 +109,22 @@ Rules:
   | 3 | `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` (unset = unlimited) | Hosted config |
   | 4 | Unlimited | Ops token / OSS single-token mode |
 
-  `Tenant.max_concurrent_leases` becomes optional (`None` = inherit); existing numeric rows stay
+  `Tenant.max_concurrent_leases` is optional (`None` = inherit); existing numeric rows are
   explicit overrides. Self-service, if enabled, is bounded by the plan maximum.
 - **Minimum warm-seat floor (global).** `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off)
   set how many **free spare** warm seats to keep ready. When a lease drops the free spare count
   below the floor, the gateway spawns a replacement seat that joins the pool in `free` state
-  (spawn-to-warm path on `WorkerFactory`; today `lease_burst` spawns straight into `leased`) —
+  (`spawned_warm`, non-ephemeral — recycle returns it to `free`; retired only above the floor) —
   ready for the next tenant. Spawned seats above the floor are retired on scale-down; static
   inventory stays. If the burst backend is disabled (`SEAT_BURST_BACKEND=disabled`) the manager
   logs and does nothing — never crashes the gateway.
-- **Every lease must be attributed, including burst.** The ledger's `tenant_id` is currently not
-  passed on the burst path (`lease_burst()`); fixing that is a prerequisite for billing ANY
-  tenant usage on burst seats.
-- **Shared-pool entitlement.** Today a tenant with `seat_ids: []` is denied all claims; pay-as-you-go
-  needs a simple tenant-level "shared pool access" entitlement (wildcard / `pool: "shared"`) —
-  no per-tenant reservations needed. Existing `seat_ids` stays as an ops pin option.
+- **Every lease is attributed, including burst.** `tenant_id` is passed through
+  `lease()` → `_lease_burst()` → `burst_seats.lease_burst()` and stored on the burst `WorkerSlot`,
+  so ledger events and `/v1/usage` attribute burst seat-seconds to the tenant.
+- **Shared-pool entitlement.** A hosted PAYG tenant uses `shared_pool: true` (requires empty
+  `seat_ids`) → unrestricted seat access + burst within `*_BURST_MAX` (same entitlement path as
+  ops for seat claims), while `ctx.id` stays the tenant id. Existing `seat_ids` stays as an ops
+  pin/allowlist option.
 - **Self-host stays neutral by default.** All hosted mechanics are opt-in and off when unset:
   `TENANTS_PATH` unset → single-token mode with no concurrency cap, no billing, no allowlist;
   `USAGE_ENABLED=0` (ledger off); warm floor `0`. Same worker image, same `/v1`; self-hosters can
@@ -132,12 +133,38 @@ Rules:
   manual/legacy plans or are retired from self-serve before hosted pricing launch is an open
   question (see §9).
 
-## 6. Caps and guardrails
+## 6. Prepaid wallet, top-ups and guardrails
 
-- **Hard usage cap** per tenant (`max_active_seconds_per_period`, optional): once hit, refuse new leases (403) and let existing ones expire. Reuse the `Tenant.disabled` / `abuse.py` kill-switch path rather than inventing a new one.
-- **Soft warning** at 80% (log + response field on `/v1/usage`).
-- **Stripe reporting:** add a metered price (Stripe Meter / usage-based billing item) alongside the existing plan price; `StripeClient` posts usage records on a schedule (daily or hourly) via the same raw HTTP pattern as `billing.py`. Alternatives: a periodic invoice job (`scripts/`) if Stripe meters are not wanted. Choose during implementation.
-- **No new secrets**: reuse `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`; add `STRIPE_USAGE_PRICE_*` only if the meter is a separate price.
+Hosted pay-as-you-go is **prepaid** (locked 2026-12-29): a tenant tops up a USD wallet balance and
+usage deducts from it. The balance **is the spending limit** — no monthly active-seconds cap at
+launch; optional caps remain a later enterprise guardrail. Stripe is used for **one-off top-up
+payments** (Checkout `mode=payment`) and webhooks — not postpaid metered invoices at launch.
+
+- **Wallet ledger:** append-only `$USAGE_DIR/wallet.jsonl` (single-writer lock, same pattern as
+  the usage ledger): `topup` (keyed by Stripe Checkout session/payment id), `charge` (billable
+  active/parked/storage since cursor, with breakdown) and optional ops `adjust`. Balance =
+  credits − charges in integer units (micro-USD proposed; display in cents). Idempotent: replays
+  or retries never double-credit or double-charge.
+- **Charging:** the reaper (or a dedicated cadence) computes billable usage since the last cursor
+  via `build_usage_report`, converts with wallet rates, appends a charge, advances the cursor.
+  Active leases accrue charges while running; parked uses `billable_parked_seconds` (grace/factor
+  applied, cloud phone never graced); storage is pro-rated from the latest snapshot.
+- **Rates (gateway env, not code):** `WALLET_RATE_DESKTOP_USD_PER_HOUR`,
+  `WALLET_RATE_PHONE_USD_PER_HOUR`, `WALLET_RATE_STORAGE_USD_PER_GB_MONTH`; formula
+  `rate ≥ C / (u × (1 − margin))`, cloud phone = vendor cost + margin. Numeric values pending
+  measured host cost `C`.
+- **Enforcement:** `POST /v1/sessions` refuses with **402 Payment Required**
+  (`insufficient_balance`) when the balance is below the lease reserve/minimum; running leases
+  are not killed (small negative balance allowed, blocks new leases until top-up). Ops token /
+  OSS / self-host are never charged or blocked. Low-balance warning log + `low_balance` flag on
+  `GET /v1/wallet`.
+- **Top-ups:** `POST /v1/billing/topup` (tenant-authenticated) creates a Stripe Checkout one-off
+  payment (`mode=payment`, metadata `tenant_id`/`kind=wallet_topup`); the signed webhook
+  (`checkout.session.completed`, paid only) credits the wallet idempotently by session id.
+  Customer UI (top-up buttons, balance, receipts) lives in `apron-web`.
+- **No new secrets:** reuse `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`; add
+  `STRIPE_TOPUP_PRICE_*` only for preset top-up prices. Postpaid Stripe meters/usage records and
+  monthly usage caps are deferred (postpaid/invoice tier later if a customer asks).
 
 ## 7. Env and data additions (proposed)
 
@@ -146,35 +173,55 @@ Rules:
 | `USAGE_ENABLED` | `0` (unset/0 = off; set `1` to record) | Record the ledger |
 | `USAGE_DIR` | `$POOL_STATE_DIR/usage` | Ledger location (Compose volume `/data/usage`) |
 | `METER_MIN_ACTIVE_SEC` | `30` | Minimum billed per lease |
-| `PARKED_FREE_GRACE_SEC` | `300` | Free parked time before billing/recycling |
+| `PARKED_FREE_GRACE_SEC` | `300` | Free parked time before parked billing (recycling governed by PARKED_TTL_SEC / per-tenant parked_ttl_sec) |
 | `PARKED_RATE_FACTOR` | `0.25` | Parked seconds billed at this fraction of active rate |
-| `USAGE_HARD_CAP_DEFAULT_SEC` | unset (off) | Fallback cap for tenants without one |
+| `PARKED_TTL_SEC` | `1800` | Global parked-idle sweep TTL before recycle; per-tenant `parked_ttl_sec` overrides (None = inherit) |
+| `WALLET_ENABLED` | `0` (hosted `1`) | Wallet charging + lease enforcement |
+| `WALLET_RATE_DESKTOP_USD_PER_HOUR` | unset | Desktop billable active rate (wallet credits) |
+| `WALLET_RATE_PHONE_USD_PER_HOUR` | unset | Cloud-phone billable active rate |
+| `WALLET_RATE_STORAGE_USD_PER_GB_MONTH` | unset | Storage GB-month rate |
+| `WALLET_LOW_BALANCE_USD` | unset | Low-balance warning threshold |
+| `WALLET_MIN_LEASE_RESERVE_USD` | unset | Required balance headroom before a new lease |
+| `WALLET_CHARGE_INTERVAL_SEC` | `60` | Wallet deduction cadence |
 | `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` | unset (unlimited) | Default lease concurrency for hosted tenants when neither tenant field nor plan sets it |
 | `DESKTOP_WARM_MIN` | `0` (off) | Target number of free spare warm desktop seats; spawn replacements below it |
 | `PHONE_WARM_MIN` | `0` (off) | Same for phone seats |
 
-`tenants.json` (`gateway/tenancy.py` `Tenant`) would gain optional `max_active_seconds_per_period`,
-an optional `max_concurrent_leases` (`None` = inherit plan / env default) and a shared-pool
-entitlement for pay-as-you-go tenants. Reserved-seat fields (`reserved_seats`, `reservation_kind`,
-`burst_max`) are deferred. Nothing else changes for existing tenants.
+`tenants.json` (`gateway/tenancy.py` `Tenant`) would gain an optional
+`max_concurrent_leases` (`None` = inherit plan / env default), an optional
+`parked_ttl_sec` (`None` = inherit: tenant → plan → `PARKED_TTL_SEC`; setting it to `300` =
+opt-in auto-recycle at grace) and a shared-pool entitlement for pay-as-you-go tenants. Reserved-seat fields (`reserved_seats`, `reservation_kind`,
+`burst_max`) are deferred. Wallet balance lives in the wallet ledger (not a tenant field);
+optional `max_active_seconds_per_period` caps are deferred. Nothing else changes for existing tenants.
 
 ## 8. Build order
 
 1. **Ledger** — `gateway/usage.py`, `usage_sink` on `SessionPool`, env switch, unit tests (`gateway/test_usage.py`): false→leased→parked→recycle interval math, expiry, restart with an unclosed interval, thread safety. — **implemented**
 2. **Read API** — `GET /v1/usage` in `gateway/app.py` + `docs/v1.md` + API tests (tenant scoping, ops bypass). — **implemented**
-3. **Policy** — `PARKED_FREE_GRACE_SEC` / auto-recycle / parked pricing factor; tests on the sweep path.
-4. **Caps** — hard cap enforcement + soft warning; test that the cap refuses a lease and that ops can still operate.
-5. **Stripe usage reporting** — scheduled poster + tests with a fake `StripeClient`.
-6. **Docs/ops** — `docs/hosted.md` pricing section; add metering to `docs/hosted-ops.md`.
+3. **Policy** — locked `PARKED_FREE_GRACE_SEC=300`, parked billing factor 0.25× applied in `/v1/usage` reporting (cloud phone never free-graced); per-tenant `parked_ttl_sec` (layered tenant → plan → `PARKED_TTL_SEC=1800`, min 30 s, persisted on the parked `WorkerSlot`, used by the parked-idle sweep); opt-in auto-recycle-at-grace via `parked_ttl_sec=300` (default off); tests on parked billing/window math, sweep TTL resolution/persistence, and opt-in grace recycle.
+4. **Prepaid wallet** — `gateway/wallet.py` ledger (topup/charge/adjust, idempotent, integer accounting), rating/charging from usage ledger (active/parked/storage) with cursor, lease enforcement (402 `insufficient_balance` + low-balance warning), `GET /v1/wallet`; tests incl. ops/self-host unaffected.
+5. **Stripe top-ups** — `POST /v1/billing/topup` one-off Checkout (`mode=payment`) + signed webhook idempotent wallet credit; fake `StripeClient`/webhook tests. Postpaid Stripe meters and monthly caps deferred.
+6. **Docs/ops** — `docs/hosted.md` pricing + wallet/top-up/park policy; add wallet+usage ops to `docs/hosted-ops.md`.
 7. **Pay-as-you-go launch allocation** — **PR A implemented:** shared-pool tenant entitlement (`shared_pool: true`, requires empty `seat_ids`), burst `tenant_id` attribution (ledger + `/v1/usage`), layered `max_concurrent_leases` (tenant → plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited; optional = inherited); tests in `gateway/test_payg_allocation.py` + `gateway/test_tenancy.py`. **PR B implemented:** global warm-floor manager (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) spawns replacement seats into `free` (`spawned_warm`, non-ephemeral, background spawn off the request path), counts them against `*_BURST_MAX`, retires spawned-warm seats above the floor, persists/reconciles them across restart, and triggers on lease/recycle/sweep/reconcile/reaper; tests in `gateway/test_warm_floor.py` (floor 0 no-op, spawn/reclaim, retirement, failure tolerance, ceiling, phone cloud-only, persistence/reconcile, burst-disabled no-crash). Reserved seats / mixed tiers are deferred (see [`.pi/plans/reserved-seats-and-burst.md`](../.pi/plans/reserved-seats-and-burst.md)).
 
-## 9. Open questions
+Steps 3–6 implementation detail (park policy + per-tenant `parked_ttl_sec`, billable parked reporting, prepaid wallet + top-ups) is planned in [`.pi/plans/payg-wallet-billing.md`](../.pi/plans/payg-wallet-billing.md).
 
-- Stripe Meter/usage records vs. an internal invoice job — pick one before phase 5.
-- Free grace default: 5 minutes vs 10 minutes (UX vs idle cost).
-- Whether active rate should differ by seat kind (desktop vs cloud phone) — likely yes, since cloud phone has a real per-session vendor cost.
+## 9. Decisions and remaining questions
+
+### Locked (2026-12-29)
+
+- **Park grace & parked TTL:** `PARKED_FREE_GRACE_SEC=300` (5 minutes free parked time). Beyond grace, parked seconds bill at `PARKED_RATE_FACTOR=0.25` of active; cloud-phone parked is never free-graced. `PARKED_TTL_SEC` (default `1800` s) controls when the parked-idle sweep recycles the seat; the parked TTL is **editable per tenant** via optional `Tenant.parked_ttl_sec` (None = inherit; tenant → plan → global `PARKED_TTL_SEC`; min 30 s), stored on the parked slot and persisted in lease state. **Auto-recycle-at-grace is off by default** and is opt-in per tenant by setting `parked_ttl_sec` to the grace time (`300` s) so the seat is recycled as free grace ends (saves cost; no parked billing); longer TTLs keep the seat resumable and bill 0.25× after grace.
+- **Billing shape — prepaid wallet:** hosted PAYG uses a **prepaid USD wallet**; the balance is the spending limit, so **no monthly active-seconds cap at launch** (optional caps deferred as an enterprise guardrail). Top-ups are **Stripe Checkout one-off payments** (`mode=payment`, webhook credit, idempotent by session/payment id); Stripe provides receipts/checkout/portal, no postpaid metered invoices at launch.
+- **Rates — structure:** wallet rates in gateway env per seat kind (desktop vs cloud phone); active seconds billed from `billable_active_seconds` (`METER_MIN_ACTIVE_SEC=30`), parked seconds after grace at 0.25×, storage GB-month; integer wallet accounting (micro-USD proposed). Numeric rates live in env, never code; derive from measured host cost: `rate ≥ C / (u × (1 − margin))` (C = warm seat cost/hour, u = utilization); cloud phone = vendor session cost + margin. Initial numbers come after measuring C on real hosting.
+- **Launch commercial model (§5):** shared pay-as-you-go, layered `max_concurrent_leases`, global warm floor, self-host-neutral defaults; reserved/mixed tiers deferred.
+- **Observation/browser spike (2026-12-29):** stay on Firefox ESR screenshot-only; desktop observe text channel not adopted (A/B: no token win, success 2/3 vs 3/3); no Chromium switch for observation.
+
+### Remaining open questions
+
+- **Numeric wallet rates:** desktop active, cloud phone active, storage GB-month, low-balance threshold, lease reserve — set from measured host cost C and target margin; configured in env.
+- **Wallet mechanics:** accounting unit/rounding (micro-USD proposed), charge cadence, overspend policy (allow small negative bounded by TTL vs reserve full-lease cost), storage deduction vs included quota, top-up presets/minimum and `apron-web` UI.
+- **Postpaid/invoice tier:** deferred; whether to revive Stripe meters + caps later for customers who want monthly invoices.
+- Default warm floor per seat kind (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and retirement rule/speed for spawned seats above the floor.
+- Default hosted pay-as-you-go concurrency (`TENANT_DEFAULT_MAX_CONCURRENT_LEASES`) and whether tenants may self-serve raise it within plan limits.
+- Whether existing `starter`/`pro` subscription plans stay as manual/legacy tiers or are retired from self-serve before hosted pricing launch.
 - Multi-replica gateway (`docs/goal.md` gap): the ledger file assumes one writer today. When the gateway becomes multi-replica, the ledger moves to a shared store (SQLite/Postgres or object storage) — out of scope here.
-- Launch commercial model (§5) is locked: shared pay-as-you-go, layered concurrency, global warm floor, self-host-neutral defaults; reserved/mixed tiers deferred. Open items:
-  - Default warm floor per seat kind (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and retirement rule/speed for spawned seats above the floor.
-  - Default hosted pay-as-you-go concurrency (`TENANT_DEFAULT_MAX_CONCURRENT_LEASES`) and whether tenants may self-serve raise it within plan limits.
-  - Price points / per-kind rates; whether existing `starter`/`pro` subscription plans stay as manual/legacy tiers or are retired from self-serve.

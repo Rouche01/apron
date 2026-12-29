@@ -223,7 +223,7 @@ Grow workers + inventory before marketing a plan tier you cannot fulfill. Phone 
 ### Not in this pack
 
 - Shared-pool / burst elasticity beyond the seat allowlist  
-- Metered seat-hour Stripe usage records (caps remain `max_concurrent_leases`)  
+- Prepaid wallet / usage-based charging (planned separately — see `docs/metering-plan.md` §6; caps remain `max_concurrent_leases`)  
 - Phone seats in auto-claim  
 
 ## Abuse limits

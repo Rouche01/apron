@@ -8,7 +8,7 @@ Self-hosted **computer-use** stack: warm Linux desktops (XFCE + Firefox) and opt
 
 Seat anatomy + pool lifecycle diagrams: [`docs/architecture.md`](docs/architecture.md).
 
-**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). The usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented (opt-in via `USAGE_ENABLED=1`; see [`docs/metering-plan.md`](docs/metering-plan.md)); Stripe usage reporting, metered pricing, usage caps, park auto-recycle policy and customer-facing usage/billing UI in `apron-web` remain deferred.
+**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). The usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented (opt-in via `USAGE_ENABLED=1`; see [`docs/metering-plan.md`](docs/metering-plan.md)); prepaid wallet/top-ups (gateway mechanics), park policy/per-tenant parked TTL and customer-facing wallet/billing UI in `apron-web` are planned/deferred — postpaid Stripe meters and monthly usage caps are deferred.
 
 Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEngager `REDDIT_TRANSPORT=computer`).
 
