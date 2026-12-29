@@ -1,0 +1,478 @@
+{
+  "timestamp": "2026-12-28T16:45:44Z",
+  "environment": {
+    "host": "macOS dev host (Apple Silicon / arm64)",
+    "worker_container": "apron-worker-2-1",
+    "worker_os": "Debian GNU/Linux 12 (bookworm)",
+    "firefox": "Mozilla Firefox 153.9.0esr",
+    "display": "Xvfb :1 1280x720x24",
+    "worker_image": {
+      "name": "apron-worker:local",
+      "id": "81e623f41a5f",
+      "size_bytes": 1802274703,
+      "size_human": "1.8GB"
+    }
+  },
+  "startup": {
+    "lease_http_ms": 11.88,
+    "lease_to_ready_ms": 279.57,
+    "lease_to_firefox_window_ms": 837.99,
+    "first_screenshot": {
+      "latency_ms": 38.47,
+      "dimensions": [
+        1280,
+        720
+      ],
+      "bytes": 43882
+    },
+    "note": "ready = gateway workspace_status leaves importing (worker /session/begin returned); window mapped = xdotool search --onlyvisible --name \"Mozilla Firefox\" succeeded"
+  },
+  "rss_process_tree": {
+    "method": "docker exec <worker> ps -eo pid,ppid,rss=,stat=,comm=,args= ; sum rss over all processes (zombies contribute 0)",
+    "caveat": "Summing RSS double-counts shared library/heap pages across Firefox child processes; see cgroup_memory below for actual container memory.",
+    "worker2_idle_before": {
+      "total_rss_kb": 259196,
+      "processes": 35,
+      "firefox_rss_kb": 0,
+      "non_firefox_rss_kb": 259196,
+      "total_rss_mib": 253.1,
+      "firefox_rss_mib": 0.0,
+      "non_firefox_rss_mib": 253.1,
+      "top_processes": [
+        {
+          "pid": 12,
+          "rss_kb": 51552,
+          "comm": "Xvfb",
+          "args": "Xvfb :1 -screen 0 1280x720x24"
+        },
+        {
+          "pid": 1,
+          "rss_kb": 46272,
+          "comm": "uvicorn",
+          "args": "/opt/venv/bin/python3 /opt/venv/bin/uvicorn app:app --app-dir /opt/server --host 0.0.0.0 --port 8000"
+        },
+        {
+          "pid": 132,
+          "rss_kb": 29476,
+          "comm": "python",
+          "args": "/opt/venv/bin/python /opt/server/watch_server.py --listen-host 0.0.0.0 --listen-port 6080 --target-host 127.0.0.1 --targ"
+        },
+        {
+          "pid": 18,
+          "rss_kb": 17796,
+          "comm": "xfce4-session",
+          "args": "xfce4-session"
+        },
+        {
+          "pid": 57,
+          "rss_kb": 17140,
+          "comm": "xfce4-panel",
+          "args": "xfce4-panel"
+        },
+        {
+          "pid": 70,
+          "rss_kb": 15220,
+          "comm": "xfdesktop",
+          "args": "xfdesktop"
+        },
+        {
+          "pid": 129,
+          "rss_kb": 12984,
+          "comm": "x11vnc",
+          "args": "x11vnc -display :1 -forever -shared -nopw -localhost -rfbport 5900 -noxdamage -viewonly -o /tmp/x11vnc.log"
+        },
+        {
+          "pid": 46,
+          "rss_kb": 11316,
+          "comm": "xfwm4",
+          "args": "xfwm4"
+        },
+        {
+          "pid": 54,
+          "rss_kb": 9904,
+          "comm": "xfsettingsd",
+          "args": "xfsettingsd"
+        },
+        {
+          "pid": 83,
+          "rss_kb": 9888,
+          "comm": "panel-8-pulseau",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.s"
+        },
+        {
+          "pid": 88,
+          "rss_kb": 8900,
+          "comm": "panel-14-action",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libactions.so 14 10485"
+        },
+        {
+          "pid": 82,
+          "rss_kb": 8428,
+          "comm": "panel-6-systray",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libsystray.so 6 104857"
+        }
+      ]
+    },
+    "worker2_firefox_started_blank_2s": {
+      "total_rss_kb": 1576044,
+      "processes": 47,
+      "firefox_rss_kb": 1297188,
+      "non_firefox_rss_kb": 278856,
+      "total_rss_mib": 1539.1,
+      "firefox_rss_mib": 1266.8,
+      "non_firefox_rss_mib": 272.3,
+      "top_processes": [
+        {
+          "pid": 26496,
+          "rss_kb": 532556,
+          "comm": "firefox-esr",
+          "args": "firefox-esr -profile /home/agent/.mozilla/firefox/relay-agent --no-remote"
+        },
+        {
+          "pid": 26746,
+          "rss_kb": 150592,
+          "comm": "Privileged",
+          "args": "Cont /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:44152 -prefMapHandle 1:286701 -jsInitHan"
+        },
+        {
+          "pid": 26643,
+          "rss_kb": 126052,
+          "comm": "WebExtensions",
+          "args": "/usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:27248 -prefMapHandle 1:286701 -jsInitHandle 2"
+        },
+        {
+          "pid": 26692,
+          "rss_kb": 92752,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:26782 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 26806,
+          "rss_kb": 79108,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:42464 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 26816,
+          "rss_kb": 79084,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:42464 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 26811,
+          "rss_kb": 78932,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:42464 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 12,
+          "rss_kb": 58632,
+          "comm": "Xvfb",
+          "args": "Xvfb :1 -screen 0 1280x720x24"
+        },
+        {
+          "pid": 1,
+          "rss_kb": 46288,
+          "comm": "uvicorn",
+          "args": "/opt/venv/bin/python3 /opt/venv/bin/uvicorn app:app --app-dir /opt/server --host 0.0.0.0 --port 8000"
+        },
+        {
+          "pid": 26622,
+          "rss_kb": 44804,
+          "comm": "Socket",
+          "args": "Process  /usr/lib/firefox-esr/firefox-esr -contentproc -parentBuildID 20261202012535 -prefsHandle 0:26639 -prefMapHandle"
+        },
+        {
+          "pid": 26651,
+          "rss_kb": 43368,
+          "comm": "RDD",
+          "args": "Process     /usr/lib/firefox-esr/firefox-esr -contentproc -parentBuildID 20261202012535 -prefsHandle 0:27293 -prefMapHan"
+        },
+        {
+          "pid": 26632,
+          "rss_kb": 34736,
+          "comm": "forkserver",
+          "args": "/usr/lib/firefox-esr/firefox-esr -contentproc -ipcHandle 0 -signalPipe 1 -initialChannelId {67f21684-f5e8-47fa-84e5-c4ba"
+        }
+      ]
+    },
+    "worker2_with_one_tab_example_com": {
+      "total_rss_kb": 1530192,
+      "processes": 47,
+      "firefox_rss_kb": 1228748,
+      "non_firefox_rss_kb": 301444,
+      "total_rss_mib": 1494.3,
+      "firefox_rss_mib": 1199.9,
+      "non_firefox_rss_mib": 294.4,
+      "top_processes": [
+        {
+          "pid": 26496,
+          "rss_kb": 449932,
+          "comm": "firefox-esr",
+          "args": "firefox-esr -profile /home/agent/.mozilla/firefox/relay-agent --no-remote"
+        },
+        {
+          "pid": 26746,
+          "rss_kb": 150716,
+          "comm": "Privileged",
+          "args": "Cont /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:44152 -prefMapHandle 1:286701 -jsInitHan"
+        },
+        {
+          "pid": 26643,
+          "rss_kb": 126160,
+          "comm": "WebExtensions",
+          "args": "/usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:27248 -prefMapHandle 1:286701 -jsInitHandle 2"
+        },
+        {
+          "pid": 26806,
+          "rss_kb": 106796,
+          "comm": "Isolated",
+          "args": "Web Co /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:42464 -prefMapHandle 1:286701 -jsInitH"
+        },
+        {
+          "pid": 26816,
+          "rss_kb": 79148,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:42464 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 26811,
+          "rss_kb": 78996,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:42464 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 26923,
+          "rss_kb": 78824,
+          "comm": "Web",
+          "args": "Content     /usr/lib/firefox-esr/firefox-esr -contentproc -isForBrowser -prefsHandle 0:43176 -prefMapHandle 1:286701 -js"
+        },
+        {
+          "pid": 12,
+          "rss_kb": 59144,
+          "comm": "Xvfb",
+          "args": "Xvfb :1 -screen 0 1280x720x24"
+        },
+        {
+          "pid": 1,
+          "rss_kb": 46288,
+          "comm": "uvicorn",
+          "args": "/opt/venv/bin/python3 /opt/venv/bin/uvicorn app:app --app-dir /opt/server --host 0.0.0.0 --port 8000"
+        },
+        {
+          "pid": 26622,
+          "rss_kb": 44804,
+          "comm": "Socket",
+          "args": "Process  /usr/lib/firefox-esr/firefox-esr -contentproc -parentBuildID 20261202012535 -prefsHandle 0:26639 -prefMapHandle"
+        },
+        {
+          "pid": 26651,
+          "rss_kb": 43432,
+          "comm": "RDD",
+          "args": "Process     /usr/lib/firefox-esr/firefox-esr -contentproc -parentBuildID 20261202012535 -prefsHandle 0:27293 -prefMapHan"
+        },
+        {
+          "pid": 26632,
+          "rss_kb": 34736,
+          "comm": "forkserver",
+          "args": "/usr/lib/firefox-esr/firefox-esr -contentproc -ipcHandle 0 -signalPipe 1 -initialChannelId {67f21684-f5e8-47fa-84e5-c4ba"
+        }
+      ]
+    },
+    "worker2_idle_after_recycle": {
+      "total_rss_kb": 297148,
+      "processes": 47,
+      "firefox_rss_kb": 0,
+      "non_firefox_rss_kb": 297148,
+      "total_rss_mib": 290.2,
+      "firefox_rss_mib": 0.0,
+      "non_firefox_rss_mib": 290.2,
+      "top_processes": [
+        {
+          "pid": 12,
+          "rss_kb": 52448,
+          "comm": "Xvfb",
+          "args": "Xvfb :1 -screen 0 1280x720x24"
+        },
+        {
+          "pid": 1,
+          "rss_kb": 46288,
+          "comm": "uvicorn",
+          "args": "/opt/venv/bin/python3 /opt/venv/bin/uvicorn app:app --app-dir /opt/server --host 0.0.0.0 --port 8000"
+        },
+        {
+          "pid": 132,
+          "rss_kb": 29476,
+          "comm": "python",
+          "args": "/opt/venv/bin/python /opt/server/watch_server.py --listen-host 0.0.0.0 --listen-port 6080 --target-host 127.0.0.1 --targ"
+        },
+        {
+          "pid": 70,
+          "rss_kb": 23284,
+          "comm": "xfdesktop",
+          "args": "xfdesktop"
+        },
+        {
+          "pid": 57,
+          "rss_kb": 21456,
+          "comm": "xfce4-panel",
+          "args": "xfce4-panel"
+        },
+        {
+          "pid": 18,
+          "rss_kb": 21240,
+          "comm": "xfce4-session",
+          "args": "xfce4-session"
+        },
+        {
+          "pid": 46,
+          "rss_kb": 18968,
+          "comm": "xfwm4",
+          "args": "xfwm4"
+        },
+        {
+          "pid": 129,
+          "rss_kb": 13700,
+          "comm": "x11vnc",
+          "args": "x11vnc -display :1 -forever -shared -nopw -localhost -rfbport 5900 -noxdamage -viewonly -o /tmp/x11vnc.log"
+        },
+        {
+          "pid": 83,
+          "rss_kb": 12356,
+          "comm": "panel-8-pulseau",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.s"
+        },
+        {
+          "pid": 54,
+          "rss_kb": 11604,
+          "comm": "xfsettingsd",
+          "args": "xfsettingsd"
+        },
+        {
+          "pid": 88,
+          "rss_kb": 11228,
+          "comm": "panel-14-action",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libactions.so 14 10485"
+        },
+        {
+          "pid": 82,
+          "rss_kb": 10756,
+          "comm": "panel-6-systray",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libsystray.so 6 104857"
+        }
+      ]
+    },
+    "worker1_idle_with_stale_xfce4_terminal": {
+      "total_rss_kb": 335604,
+      "processes": 84,
+      "firefox_rss_kb": 0,
+      "non_firefox_rss_kb": 335604,
+      "total_rss_mib": 327.7,
+      "firefox_rss_mib": 0.0,
+      "non_firefox_rss_mib": 327.7,
+      "top_processes": [
+        {
+          "pid": 12,
+          "rss_kb": 58596,
+          "comm": "Xvfb",
+          "args": "Xvfb :1 -screen 0 1280x720x24"
+        },
+        {
+          "pid": 1,
+          "rss_kb": 45312,
+          "comm": "uvicorn",
+          "args": "/opt/venv/bin/python3 /opt/venv/bin/uvicorn app:app --app-dir /opt/server --host 0.0.0.0 --port 8000"
+        },
+        {
+          "pid": 27559,
+          "rss_kb": 36084,
+          "comm": "xfce4-terminal",
+          "args": "xfce4-terminal"
+        },
+        {
+          "pid": 132,
+          "rss_kb": 29604,
+          "comm": "python",
+          "args": "/opt/venv/bin/python /opt/server/watch_server.py --listen-host 0.0.0.0 --listen-port 6080 --target-host 127.0.0.1 --targ"
+        },
+        {
+          "pid": 69,
+          "rss_kb": 23484,
+          "comm": "xfdesktop",
+          "args": "xfdesktop"
+        },
+        {
+          "pid": 57,
+          "rss_kb": 22012,
+          "comm": "xfce4-panel",
+          "args": "xfce4-panel"
+        },
+        {
+          "pid": 18,
+          "rss_kb": 20948,
+          "comm": "xfce4-session",
+          "args": "xfce4-session"
+        },
+        {
+          "pid": 46,
+          "rss_kb": 17908,
+          "comm": "xfwm4",
+          "args": "xfwm4"
+        },
+        {
+          "pid": 129,
+          "rss_kb": 16448,
+          "comm": "x11vnc",
+          "args": "x11vnc -display :1 -forever -shared -nopw -localhost -rfbport 5900 -noxdamage -viewonly -o /tmp/x11vnc.log"
+        },
+        {
+          "pid": 54,
+          "rss_kb": 11228,
+          "comm": "xfsettingsd",
+          "args": "xfsettingsd"
+        },
+        {
+          "pid": 83,
+          "rss_kb": 10452,
+          "comm": "panel-8-pulseau",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libpulseaudio-plugin.s"
+        },
+        {
+          "pid": 88,
+          "rss_kb": 9484,
+          "comm": "panel-14-action",
+          "args": "/usr/lib/aarch64-linux-gnu/xfce4/panel/wrapper-2.0 /usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libactions.so 14 10485"
+        }
+      ]
+    }
+  },
+  "cgroup_memory": {
+    "method": "docker stats --no-stream apron-worker-2-1 + /sys/fs/cgroup/memory.current inside container",
+    "idle": {
+      "docker_stats": "199.1MiB / 15.66GiB",
+      "cgroup_memory_current": "370319360"
+    },
+    "firefox_blank": {
+      "docker_stats": "657.3MiB / 15.66GiB",
+      "cgroup_memory_current": "876617728"
+    },
+    "firefox_one_tab": {
+      "docker_stats": "627.5MiB / 15.66GiB",
+      "cgroup_memory_current": "878678016"
+    },
+    "idle_after_recycle": {
+      "docker_stats": "198.8MiB / 15.66GiB",
+      "cgroup_memory_current": "372793344"
+    }
+  },
+  "one_tab_page": {
+    "url": "https://example.com",
+    "screenshot_latency_ms": 83.22,
+    "screenshot_dimensions": [
+      1280,
+      720
+    ],
+    "screenshot_bytes": 84825,
+    "recycle_ms": 35.58
+  }
+}

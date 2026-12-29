@@ -1,0 +1,677 @@
+{
+  "benchmark": "observe-vs-screenshot-ab",
+  "generated_at": "2026-12-29T04:18:05.044249+00:00",
+  "provider": "openrouter",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "model_arg": "openrouter/deepseek/deepseek-v4.1-flash-1214",
+  "gateway_url": "http://localhost:9000",
+  "arms": [
+    "A",
+    "B"
+  ],
+  "repeats": 3,
+  "timeout_sec": 240,
+  "fixture": {
+    "filler_sections": 25,
+    "facts": "random codename/budget/deadline per run, below the fold"
+  },
+  "runs": [
+    {
+      "run_id": "r1-A-d994b0",
+      "repeat": 1,
+      "arm": "A",
+      "fixture": {
+        "url": "http://host.docker.internal:49893/r1-A-d994b0.html",
+        "bytes": 24836,
+        "expected": {
+          "codename": "VESPER-03B8",
+          "budget": "USD-1802518",
+          "deadline": "2028-12-05"
+        },
+        "workspace_id": "a8b62646059c410aa16ed709a020c2a5"
+      },
+      "errors": [],
+      "exit_code": 0,
+      "timed_out": false,
+      "stalled": false,
+      "wall_seconds": 29.678,
+      "turns": 13,
+      "tool_calls": 12,
+      "tool_calls_by_name": {
+        "mcp__apron__apron_lease": 1,
+        "mcp__apron__computer_open_url": 1,
+        "mcp__apron__computer_screenshot": 4,
+        "mcp__apron__computer_key": 3,
+        "mcp__apron__computer_type": 1,
+        "mcp__apron__apron_workspace_export": 1,
+        "mcp__apron__apron_recycle": 1
+      },
+      "tool_sequence": [
+        "apron_lease",
+        "computer_open_url",
+        "computer_screenshot",
+        "computer_key",
+        "computer_screenshot",
+        "computer_key",
+        "computer_screenshot",
+        "computer_type",
+        "computer_key",
+        "computer_screenshot",
+        "apron_workspace_export",
+        "apron_recycle"
+      ],
+      "tool_errors": [],
+      "screenshot_calls": 4,
+      "observe_calls": 0,
+      "usage": {
+        "input_tokens": 10689,
+        "output_tokens": 995,
+        "cache_read_tokens": 102919,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 475,
+        "prompt_tokens": 113608,
+        "completion_tokens": 995,
+        "total_tokens": 114603,
+        "cost_usd": 0.0017563749000000005
+      },
+      "prompt_tokens": 113608,
+      "completion_tokens": 995,
+      "total_tokens": 114603,
+      "cost_usd": 0.0017563749000000005,
+      "verification": {
+        "artifact_present": true,
+        "artifact_path": "finding.txt",
+        "artifact_size": 63,
+        "artifact_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "artifact_ok": true,
+        "answer_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "answer_ok": true,
+        "success": true,
+        "final_text": "Done. The page (Field Report 396ffe42) had the facts in the \"Project Record\" section at the very bottom, and they were written to `/home/agent/work/finding.txt` (verified via `cat`), exported to the workspace (1 artifact, finding.txt, 63 bytes), and the seat was recycled.\n\n- codename: VESPER-03B8\n- budget: USD-1802518\n- deadline: 2028-12-05"
+      },
+      "success": true,
+      "cleanup": {
+        "recycled_sessions": [],
+        "errors": [],
+        "workspace_deleted": true
+      },
+      "attempt": 1
+    },
+    {
+      "run_id": "r1-B-653d56",
+      "repeat": 1,
+      "arm": "B",
+      "fixture": {
+        "url": "http://host.docker.internal:49893/r1-B-653d56.html",
+        "bytes": 24836,
+        "expected": {
+          "codename": "ORCHID-D6D2",
+          "budget": "USD-4355003",
+          "deadline": "2031-03-14"
+        },
+        "workspace_id": "c472557c325444feb8bc7a15324b14c8"
+      },
+      "errors": [],
+      "exit_code": 0,
+      "timed_out": false,
+      "stalled": false,
+      "wall_seconds": 25.937,
+      "turns": 10,
+      "tool_calls": 9,
+      "tool_calls_by_name": {
+        "mcp__apron__apron_lease": 1,
+        "mcp__apron__computer_open_url": 1,
+        "mcp__apron__computer_observe": 1,
+        "mcp__apron__computer_key": 2,
+        "mcp__apron__computer_type": 1,
+        "mcp__apron__computer_screenshot": 1,
+        "mcp__apron__apron_workspace_export": 1,
+        "mcp__apron__apron_recycle": 1
+      },
+      "tool_sequence": [
+        "apron_lease",
+        "computer_open_url",
+        "computer_observe",
+        "computer_key",
+        "computer_type",
+        "computer_key",
+        "computer_screenshot",
+        "apron_workspace_export",
+        "apron_recycle"
+      ],
+      "tool_errors": [],
+      "screenshot_calls": 1,
+      "observe_calls": 1,
+      "usage": {
+        "input_tokens": 13445,
+        "output_tokens": 823,
+        "cache_read_tokens": 90624,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 104,
+        "prompt_tokens": 104069,
+        "completion_tokens": 823,
+        "total_tokens": 104892,
+        "cost_usd": 0.00158930758
+      },
+      "prompt_tokens": 104069,
+      "completion_tokens": 823,
+      "total_tokens": 104892,
+      "cost_usd": 0.00158930758,
+      "verification": {
+        "artifact_present": true,
+        "artifact_path": "finding.txt",
+        "artifact_size": 63,
+        "artifact_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "artifact_ok": true,
+        "answer_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "answer_ok": true,
+        "success": true,
+        "final_text": "Done. The file `/home/agent/work/finding.txt` was written, exported to the workspace (1 artifact, 63 bytes), and the seat was recycled.\n\nThe three facts:\n- **codename:** ORCHID-D6D2\n- **budget:** USD-4355003\n- **deadline:** 2031-03-14"
+      },
+      "success": true,
+      "cleanup": {
+        "recycled_sessions": [],
+        "errors": [],
+        "workspace_deleted": true
+      },
+      "attempt": 1
+    },
+    {
+      "run_id": "r2-B-2cdf93",
+      "repeat": 2,
+      "arm": "B",
+      "fixture": {
+        "url": "http://host.docker.internal:49893/r2-B-2cdf93.html",
+        "bytes": 24837,
+        "expected": {
+          "codename": "HALCYON-F2AC",
+          "budget": "USD-8625040",
+          "deadline": "2029-08-13"
+        },
+        "workspace_id": "a274caf52d724d7ab89ea390609a1aee"
+      },
+      "errors": [],
+      "exit_code": 0,
+      "timed_out": false,
+      "stalled": false,
+      "wall_seconds": 28.59,
+      "turns": 12,
+      "tool_calls": 11,
+      "tool_calls_by_name": {
+        "mcp__apron__apron_lease": 1,
+        "mcp__apron__computer_open_url": 1,
+        "mcp__apron__computer_screenshot": 4,
+        "mcp__apron__computer_observe": 1,
+        "mcp__apron__computer_key": 2,
+        "mcp__apron__computer_click": 1,
+        "mcp__apron__computer_type": 1
+      },
+      "tool_sequence": [
+        "apron_lease",
+        "computer_open_url",
+        "computer_screenshot",
+        "computer_observe",
+        "computer_key",
+        "computer_screenshot",
+        "computer_key",
+        "computer_screenshot",
+        "computer_click",
+        "computer_type",
+        "computer_screenshot"
+      ],
+      "tool_errors": [],
+      "screenshot_calls": 4,
+      "observe_calls": 1,
+      "usage": {
+        "input_tokens": 14413,
+        "output_tokens": 1125,
+        "cache_read_tokens": 110084,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 388,
+        "prompt_tokens": 124497,
+        "completion_tokens": 1125,
+        "total_tokens": 125622,
+        "cost_usd": 0.003239106
+      },
+      "prompt_tokens": 124497,
+      "completion_tokens": 1125,
+      "total_tokens": 125622,
+      "cost_usd": 0.003239106,
+      "verification": {
+        "artifact_present": false,
+        "artifact_path": null,
+        "artifact_size": 0,
+        "artifact_contains": {
+          "codename": false,
+          "budget": false,
+          "deadline": false
+        },
+        "artifact_ok": false,
+        "answer_contains": {
+          "codename": false,
+          "budget": false,
+          "deadline": false
+        },
+        "answer_ok": false,
+        "success": false,
+        "final_text": "Confirmed visually. Now opening a terminal to write the file."
+      },
+      "success": false,
+      "cleanup": {
+        "recycled_sessions": [
+          "f3cd55dc-73a0-43be-99f5-080c1e49a7e1"
+        ],
+        "errors": [],
+        "workspace_deleted": true
+      },
+      "attempt": 1
+    },
+    {
+      "run_id": "r2-A-33940b",
+      "repeat": 2,
+      "arm": "A",
+      "fixture": {
+        "url": "http://host.docker.internal:49893/r2-A-33940b.html",
+        "bytes": 24836,
+        "expected": {
+          "codename": "VESPER-8525",
+          "budget": "USD-2518882",
+          "deadline": "2029-02-28"
+        },
+        "workspace_id": "b96aa7fba7da4ab49516841ea3f829b8"
+      },
+      "errors": [],
+      "exit_code": 0,
+      "timed_out": false,
+      "stalled": false,
+      "wall_seconds": 30.387,
+      "turns": 13,
+      "tool_calls": 12,
+      "tool_calls_by_name": {
+        "mcp__apron__apron_lease": 1,
+        "mcp__apron__computer_open_url": 1,
+        "mcp__apron__computer_screenshot": 4,
+        "mcp__apron__computer_key": 3,
+        "mcp__apron__computer_type": 1,
+        "mcp__apron__apron_workspace_export": 1,
+        "mcp__apron__apron_recycle": 1
+      },
+      "tool_sequence": [
+        "apron_lease",
+        "computer_open_url",
+        "computer_screenshot",
+        "computer_key",
+        "computer_screenshot",
+        "computer_key",
+        "computer_screenshot",
+        "computer_type",
+        "computer_key",
+        "computer_screenshot",
+        "apron_workspace_export",
+        "apron_recycle"
+      ],
+      "tool_errors": [],
+      "screenshot_calls": 4,
+      "observe_calls": 0,
+      "usage": {
+        "input_tokens": 11033,
+        "output_tokens": 970,
+        "cache_read_tokens": 109568,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 127,
+        "prompt_tokens": 120601,
+        "completion_tokens": 970,
+        "total_tokens": 121571,
+        "cost_usd": 0.001282827
+      },
+      "prompt_tokens": 120601,
+      "completion_tokens": 970,
+      "total_tokens": 121571,
+      "cost_usd": 0.001282827,
+      "verification": {
+        "artifact_present": true,
+        "artifact_path": "finding.txt",
+        "artifact_size": 63,
+        "artifact_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "artifact_ok": true,
+        "answer_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "answer_ok": true,
+        "success": true,
+        "final_text": "Done. The page's Project Record section (below Section 25) contained:\n\n- **codename:** VESPER-8525\n- **budget:** USD-2518882\n- **deadline:** 2029-02-28\n\nThese were written to `/home/agent/work/finding.txt`, exported to workspace `b96aa7fba7da4ab49516841ea3f829b8` (1 artifact, 63 bytes), and the seat has been recycled."
+      },
+      "success": true,
+      "cleanup": {
+        "recycled_sessions": [],
+        "errors": [],
+        "workspace_deleted": true
+      },
+      "attempt": 1
+    },
+    {
+      "run_id": "r3-A-581e45",
+      "repeat": 3,
+      "arm": "A",
+      "fixture": {
+        "url": "http://host.docker.internal:49893/r3-A-581e45.html",
+        "bytes": 24836,
+        "expected": {
+          "codename": "CINDER-8715",
+          "budget": "USD-2681464",
+          "deadline": "2031-02-14"
+        },
+        "workspace_id": "c5ac7cbf7ad74b069c60e572f6d4d504"
+      },
+      "errors": [],
+      "exit_code": 0,
+      "timed_out": false,
+      "stalled": false,
+      "wall_seconds": 44.015,
+      "turns": 16,
+      "tool_calls": 15,
+      "tool_calls_by_name": {
+        "mcp__apron__apron_lease": 1,
+        "mcp__apron__computer_open_url": 1,
+        "mcp__apron__computer_screenshot": 5,
+        "mcp__apron__computer_scroll": 2,
+        "mcp__apron__computer_key": 2,
+        "mcp__apron__computer_click": 1,
+        "mcp__apron__computer_type": 1,
+        "mcp__apron__apron_workspace_export": 1,
+        "mcp__apron__apron_recycle": 1
+      },
+      "tool_sequence": [
+        "apron_lease",
+        "computer_open_url",
+        "computer_screenshot",
+        "computer_scroll",
+        "computer_screenshot",
+        "computer_scroll",
+        "computer_screenshot",
+        "computer_key",
+        "computer_screenshot",
+        "computer_click",
+        "computer_type",
+        "computer_key",
+        "computer_screenshot",
+        "apron_workspace_export",
+        "apron_recycle"
+      ],
+      "tool_errors": [
+        "mcp__apron__computer_open_url"
+      ],
+      "screenshot_calls": 5,
+      "observe_calls": 0,
+      "usage": {
+        "input_tokens": 13393,
+        "output_tokens": 1493,
+        "cache_read_tokens": 147200,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 306,
+        "prompt_tokens": 160593,
+        "completion_tokens": 1493,
+        "total_tokens": 162086,
+        "cost_usd": 0.0021783360000000003
+      },
+      "prompt_tokens": 160593,
+      "completion_tokens": 1493,
+      "total_tokens": 162086,
+      "cost_usd": 0.0021783360000000003,
+      "verification": {
+        "artifact_present": true,
+        "artifact_path": "finding.txt",
+        "artifact_size": 63,
+        "artifact_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "artifact_ok": true,
+        "answer_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "answer_ok": true,
+        "success": true,
+        "final_text": "Done. The page's Project Record contained the three facts, which I wrote to `/home/agent/work/finding.txt` and exported to the workspace:\n\n- **codename:** CINDER-8715\n- **budget:** USD-2681464\n- **deadline:** 2031-02-14\n\nThe seat has been recycled."
+      },
+      "success": true,
+      "cleanup": {
+        "recycled_sessions": [],
+        "errors": [],
+        "workspace_deleted": true
+      },
+      "attempt": 1
+    },
+    {
+      "run_id": "r3-B-fe02db",
+      "repeat": 3,
+      "arm": "B",
+      "fixture": {
+        "url": "http://host.docker.internal:50652/r1-B-fe02db.html",
+        "bytes": 24836,
+        "expected": {
+          "codename": "ORCHID-A263",
+          "budget": "USD-8405475",
+          "deadline": "2031-05-28"
+        },
+        "workspace_id": "cfcf75c311364fd2aefd4cf00ddd0e86"
+      },
+      "errors": [],
+      "exit_code": 0,
+      "timed_out": false,
+      "stalled": false,
+      "wall_seconds": 24.665,
+      "turns": 11,
+      "tool_calls": 10,
+      "tool_calls_by_name": {
+        "mcp__apron__apron_lease": 1,
+        "mcp__apron__computer_open_url": 1,
+        "mcp__apron__computer_observe": 2,
+        "mcp__apron__computer_key": 2,
+        "mcp__apron__computer_type": 1,
+        "mcp__apron__computer_screenshot": 1,
+        "mcp__apron__apron_workspace_export": 1,
+        "mcp__apron__apron_recycle": 1
+      },
+      "tool_sequence": [
+        "apron_lease",
+        "computer_open_url",
+        "computer_observe",
+        "computer_observe",
+        "computer_key",
+        "computer_type",
+        "computer_key",
+        "computer_screenshot",
+        "apron_workspace_export",
+        "apron_recycle"
+      ],
+      "tool_errors": [],
+      "screenshot_calls": 1,
+      "observe_calls": 2,
+      "usage": {
+        "input_tokens": 26776,
+        "output_tokens": 1090,
+        "cache_read_tokens": 112640,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 292,
+        "prompt_tokens": 139416,
+        "completion_tokens": 1090,
+        "total_tokens": 140506,
+        "cost_usd": 0.0025041599999999996
+      },
+      "prompt_tokens": 139416,
+      "completion_tokens": 1090,
+      "total_tokens": 140506,
+      "cost_usd": 0.0025041599999999996,
+      "verification": {
+        "artifact_present": true,
+        "artifact_path": "finding.txt",
+        "artifact_size": 63,
+        "artifact_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "artifact_ok": true,
+        "answer_contains": {
+          "codename": true,
+          "budget": true,
+          "deadline": true
+        },
+        "answer_ok": true,
+        "success": true,
+        "final_text": "Done. The page's Project Record section contained:\n\n- **Codename:** ORCHID-A263\n- **Budget:** USD-8405475\n- **Deadline:** 2031-05-28\n\n`/home/agent/work/finding.txt` was written in the requested format, exported to workspace `cfcf75c311364fd2aefd4cf00ddd0e86` (1 artifact, 63 bytes), and the seat was recycled."
+      },
+      "success": true,
+      "cleanup": {
+        "recycled_sessions": [],
+        "errors": [],
+        "workspace_deleted": true
+      },
+      "attempt": 1
+    }
+  ],
+  "aggregates": {
+    "A": {
+      "n": 3,
+      "success_rate": 1.0,
+      "turns": {
+        "n": 3,
+        "median": 13.0,
+        "min": 13.0,
+        "max": 16.0
+      },
+      "tool_calls": {
+        "n": 3,
+        "median": 12.0,
+        "min": 12.0,
+        "max": 15.0
+      },
+      "screenshot_calls": {
+        "n": 3,
+        "median": 4.0,
+        "min": 4.0,
+        "max": 5.0
+      },
+      "observe_calls": {
+        "n": 3,
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "prompt_tokens": {
+        "n": 3,
+        "median": 120601.0,
+        "min": 113608.0,
+        "max": 160593.0
+      },
+      "completion_tokens": {
+        "n": 3,
+        "median": 995.0,
+        "min": 970.0,
+        "max": 1493.0
+      },
+      "total_tokens": {
+        "n": 3,
+        "median": 121571.0,
+        "min": 114603.0,
+        "max": 162086.0
+      },
+      "cost_usd": {
+        "n": 3,
+        "median": 0.0017563749000000005,
+        "min": 0.001282827,
+        "max": 0.0021783360000000003
+      },
+      "wall_seconds": {
+        "n": 3,
+        "median": 30.387,
+        "min": 29.678,
+        "max": 44.015
+      }
+    },
+    "B": {
+      "n": 3,
+      "success_rate": 0.6666666666666666,
+      "turns": {
+        "n": 3,
+        "median": 11.0,
+        "min": 10.0,
+        "max": 12.0
+      },
+      "tool_calls": {
+        "n": 3,
+        "median": 10.0,
+        "min": 9.0,
+        "max": 11.0
+      },
+      "screenshot_calls": {
+        "n": 3,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 4.0
+      },
+      "observe_calls": {
+        "n": 3,
+        "median": 1.0,
+        "min": 1.0,
+        "max": 2.0
+      },
+      "prompt_tokens": {
+        "n": 3,
+        "median": 124497.0,
+        "min": 104069.0,
+        "max": 139416.0
+      },
+      "completion_tokens": {
+        "n": 3,
+        "median": 1090.0,
+        "min": 823.0,
+        "max": 1125.0
+      },
+      "total_tokens": {
+        "n": 3,
+        "median": 125622.0,
+        "min": 104892.0,
+        "max": 140506.0
+      },
+      "cost_usd": {
+        "n": 3,
+        "median": 0.0025041599999999996,
+        "min": 0.00158930758,
+        "max": 0.003239106
+      },
+      "wall_seconds": {
+        "n": 3,
+        "median": 25.937,
+        "min": 24.665,
+        "max": 28.59
+      }
+    }
+  }
+}
