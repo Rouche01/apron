@@ -27,6 +27,7 @@ from tenancy import (  # noqa: E402
     Tenant,
     TenantRegistry,
     effective_max_concurrent_leases,
+    effective_parked_ttl_sec,
     filter_seats,
     ops_context,
     oss_context,
@@ -650,3 +651,299 @@ def test_ops_and_oss_contexts_unrestricted(monkeypatch: pytest.MonkeyPatch):
         assert ctx.may_use_seat("any") is True
         assert len(filter_seats(ctx, seats)) == 2
         assert ctx.max_concurrent_leases is None
+        assert ctx.parked_ttl_sec is None  # inherit global PARKED_TTL_SEC
+
+
+# --- per-tenant parked TTL (Phase 3) ----------------------------------------
+
+
+def test_parked_ttl_parse_validation_and_round_trip(tmp_path: Path):
+    path = _write_tenants(
+        tmp_path,
+        [
+            {"id": "absent", "api_keys": ["k-a"], "seat_ids": ["desk1"]},
+            {
+                "id": "null",
+                "api_keys": ["k-b"],
+                "seat_ids": ["desk2"],
+                "parked_ttl_sec": None,
+            },
+            {
+                "id": "empty",
+                "api_keys": ["k-c"],
+                "seat_ids": ["desk3"],
+                "parked_ttl_sec": "",
+            },
+            {
+                "id": "explicit",
+                "api_keys": ["k-d"],
+                "seat_ids": ["desk4"],
+                "parked_ttl_sec": 300,
+            },
+        ],
+    )
+    reg = TenantRegistry.from_path(path)
+    assert reg.get("absent").parked_ttl_sec is None  # type: ignore[union-attr]
+    assert reg.get("null").parked_ttl_sec is None  # type: ignore[union-attr]
+    assert reg.get("empty").parked_ttl_sec is None  # type: ignore[union-attr]
+    assert reg.get("explicit").parked_ttl_sec == 300  # type: ignore[union-attr]
+
+    for bad in (29, 0, -1, "abc"):
+        bad_path = tmp_path / f"bad-parked-{bad}.json"
+        bad_path.write_text(
+            json.dumps(
+                {
+                    "tenants": [
+                        {
+                            "id": "x",
+                            "api_keys": ["k-x"],
+                            "seat_ids": ["desk1"],
+                            "parked_ttl_sec": bad,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="parked_ttl_sec"):
+            TenantRegistry.from_path(bad_path)
+
+    # Upsert round-trip: written when set, omitted when None.
+    empty_path = tmp_path / "upsert-parked.json"
+    empty_path.write_text(json.dumps({"tenants": []}), encoding="utf-8")
+    reg2 = TenantRegistry.from_path(empty_path)
+    reg2.upsert_tenant(
+        Tenant(
+            id="with_ttl",
+            api_keys=frozenset({"k-1"}),
+            seat_ids=frozenset({"desk1"}),
+            parked_ttl_sec=300,
+        )
+    )
+    reg2.upsert_tenant(
+        Tenant(
+            id="no_ttl",
+            api_keys=frozenset({"k-2"}),
+            seat_ids=frozenset({"desk2"}),
+        )
+    )
+    disk = json.loads(empty_path.read_text(encoding="utf-8"))
+    rows = {r["id"]: r for r in disk["tenants"]}
+    assert rows["with_ttl"]["parked_ttl_sec"] == 300
+    assert "parked_ttl_sec" not in rows["no_ttl"]
+    reg2.reload()
+    assert reg2.get("with_ttl").parked_ttl_sec == 300  # type: ignore[union-attr]
+    assert reg2.get("no_ttl").parked_ttl_sec is None  # type: ignore[union-attr]
+
+
+def test_effective_parked_ttl_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from billing import PLANS, PlanSpec
+
+    monkeypatch.setitem(
+        PLANS,
+        "parked_plan",
+        PlanSpec(
+            id="parked_plan",
+            seats=1,
+            max_concurrent_leases=1,
+            price_env="STRIPE_PRICE_PARKED",
+            parked_ttl_sec=600,
+        ),
+    )
+
+    def _tenant(**kw) -> Tenant:
+        return Tenant(
+            id="t",
+            api_keys=frozenset(),
+            seat_ids=frozenset(),
+            **kw,
+        )
+
+    explicit = _tenant(parked_ttl_sec=300, plan="parked_plan")
+    plan_only = _tenant(plan="parked_plan")
+    default_plan = _tenant(plan="starter")
+    unknown_plan = _tenant(plan="custom")
+    no_plan = _tenant()
+
+    assert effective_parked_ttl_sec(explicit) == 300  # explicit > plan
+    assert effective_parked_ttl_sec(plan_only) == 600  # plan default
+    assert effective_parked_ttl_sec(default_plan) is None  # inherit global
+    assert effective_parked_ttl_sec(unknown_plan) is None
+    assert effective_parked_ttl_sec(no_plan) is None
+
+    path = _write_tenants(
+        tmp_path,
+        [
+            {
+                "id": "plan_only",
+                "api_keys": ["k-1"],
+                "seat_ids": ["desk1"],
+                "plan": "parked_plan",
+            },
+            {
+                "id": "override",
+                "api_keys": ["k-2"],
+                "seat_ids": ["desk2"],
+                "plan": "parked_plan",
+                "parked_ttl_sec": 300,
+            },
+            {
+                "id": "inherit",
+                "api_keys": ["k-3"],
+                "shared_pool": True,
+            },
+        ],
+    )
+    reg = TenantRegistry.from_path(path)
+    assert reg.authenticate_key("k-1").parked_ttl_sec == 600  # type: ignore[union-attr]
+    assert reg.authenticate_key("k-2").parked_ttl_sec == 300  # type: ignore[union-attr]
+    assert reg.authenticate_key("k-3").parked_ttl_sec is None  # type: ignore[union-attr]
+
+
+def test_parked_ttl_api_lease_slot_and_reattach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    tc, _reg = _patch_app(
+        tmp_path,
+        monkeypatch,
+        [
+            {
+                "id": "payg",
+                "api_keys": ["key-payg"],
+                "shared_pool": True,
+                "parked_ttl_sec": 300,
+            },
+            {
+                "id": "plain",
+                "api_keys": ["key-plain"],
+                "seat_ids": ["desk2"],
+            },
+        ],
+        pool,
+    )
+    payg = {"Authorization": "Bearer key-payg"}
+    plain = {"Authorization": "Bearer key-plain"}
+    ops = {"Authorization": "Bearer ops-token"}
+
+    first = tc.post("/v1/sessions", headers=payg, json={"job_id": "j1"})
+    assert first.status_code == 200, first.text
+    sid = first.json()["session_id"]
+    seat_id = first.json()["seat_id"]
+    slot = pool.get_seat(seat_id)
+    assert slot is not None and slot.parked_ttl_sec == 300
+    assert pool.parked_ttl_for(slot) == 300
+
+    # Park then reattach same job: slot keeps the tenant TTL.
+    assert tc.delete(f"/v1/sessions/{sid}", headers=payg).status_code == 200
+    reattach = tc.post("/v1/sessions", headers=payg, json={"job_id": "j1"})
+    assert reattach.status_code == 200, reattach.text
+    assert reattach.json()["seat_id"] == seat_id
+    assert reattach.json()["session_id"] == sid
+    slot = pool.get_seat(seat_id)
+    assert slot is not None and slot.parked_ttl_sec == 300
+    assert tc.delete(f"/v1/sessions/{sid}?recycle=true", headers=payg).status_code == 200
+
+    # Ops reattach of the same job must preserve the tenant's stored TTL.
+    second = tc.post("/v1/sessions", headers=payg, json={"job_id": "j1"})
+    assert second.status_code == 200, second.text
+    second_sid = second.json()["session_id"]
+    second_seat = second.json()["seat_id"]
+    assert tc.delete(f"/v1/sessions/{second_sid}", headers=payg).status_code == 200
+    ops_reattach = tc.post("/v1/sessions", headers=ops, json={"job_id": "j1"})
+    assert ops_reattach.status_code == 200, ops_reattach.text
+    assert ops_reattach.json()["seat_id"] == second_seat
+    assert ops_reattach.json()["session_id"] == second_sid
+    slot = pool.get_seat(second_seat)
+    assert slot is not None and slot.parked_ttl_sec == 300
+    assert pool.parked_ttl_for(slot) == 300
+    assert tc.delete(
+        f"/v1/sessions/{second_sid}?recycle=true", headers=ops
+    ).status_code == 200
+
+    # Tenant without the field inherits the pool default (slot has None).
+    other = tc.post("/v1/sessions", headers=plain, json={"job_id": "j2"})
+    assert other.status_code == 200, other.text
+    other_sid = other.json()["session_id"]
+    other_slot = pool.get_seat(other.json()["seat_id"])
+    assert other_slot is not None and other_slot.parked_ttl_sec is None
+    assert pool.parked_ttl_for(other_slot) == 1800
+    assert tc.delete(f"/v1/sessions/{other_sid}?recycle=true", headers=plain).status_code == 200
+
+    # Ops lease: no tenant → global default.
+    ops_lease = tc.post("/v1/sessions", headers=ops, json={"job_id": "j-ops"})
+    assert ops_lease.status_code == 200, ops_lease.text
+    ops_slot = pool.get_seat(ops_lease.json()["seat_id"])
+    assert ops_slot is not None and ops_slot.parked_ttl_sec is None
+    assert pool.parked_ttl_for(ops_slot) == 1800
+
+
+def test_burst_lease_stores_parked_ttl():
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=1,
+        phone_burst_max=0,
+    )
+    assert pool.lease(kind="desktop", tenant_id="payg", parked_ttl_sec=300) is not None
+    assert pool.lease(kind="desktop", tenant_id="payg", parked_ttl_sec=300) is not None
+    burst = pool.lease(kind="desktop", tenant_id="payg", parked_ttl_sec=300)
+    assert burst is not None and burst.seat_id.startswith("desk-burst-")
+    slot = pool.get_seat(burst.seat_id)
+    assert slot is not None and slot.parked_ttl_sec == 300
+    assert pool.parked_ttl_for(slot) == 300
+
+
+def test_sweep_uses_per_slot_parked_ttl_and_grace_boundary():
+    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    grace = pool.lease(kind="desktop", tenant_id="t300", parked_ttl_sec=300)
+    default = pool.lease(kind="desktop", tenant_id="tdefault")
+    assert grace is not None and default is not None
+    assert pool.release(grace.session_id) is not None
+    assert pool.release(default.session_id) is not None
+    grace_slot = pool.get_seat(grace.seat_id)
+    default_slot = pool.get_seat(default.seat_id)
+    assert grace_slot is not None and default_slot is not None
+
+    now = datetime.now(timezone.utc)
+    # Both parked just before the 300 s grace boundary: neither recycles.
+    grace_slot.parked_at = now - timedelta(seconds=299)
+    default_slot.parked_at = now - timedelta(seconds=299)
+    assert pool.sweep_expired() == []
+    assert pool.get_seat(grace.seat_id).state == "parked"  # type: ignore[union-attr]
+
+    # Past 300 s: the tenant-300 slot recycles; the default (1800 s) stays parked.
+    grace_slot.parked_at = now - timedelta(seconds=301)
+    assert pool.sweep_expired() == [grace_slot.base_url]
+    assert pool.get_seat(grace.seat_id).state == "free"  # type: ignore[union-attr]
+    assert pool.get_seat(grace.seat_id).parked_ttl_sec is None  # type: ignore[union-attr]
+    assert pool.get_seat(default.seat_id).state == "parked"  # type: ignore[union-attr]
+
+    # Default slot still parked right after 300 s (no parked-idle recycle);
+    # it recycles only after the global 1800 s TTL.
+    default_slot.parked_at = now - timedelta(seconds=1801)
+    assert pool.sweep_expired() == [default_slot.base_url]
+
+
+def test_parked_ttl_min_clamp_30():
+    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    short = pool.lease(kind="desktop", parked_ttl_sec=5)
+    normal = pool.lease(kind="desktop")
+    assert short is not None and normal is not None
+    short_slot = pool.get_seat(short.seat_id)
+    normal_slot = pool.get_seat(normal.seat_id)
+    assert short_slot is not None and normal_slot is not None
+    assert short_slot.parked_ttl_sec == 5  # stored as given
+    assert pool.parked_ttl_for(short_slot) == 30  # clamped min 30
+    assert pool.parked_ttl_for(normal_slot) == 1800  # global default
+    assert pool.release(short.session_id) is not None
+
+    now = datetime.now(timezone.utc)
+    short_slot.parked_at = now - timedelta(seconds=29)
+    assert pool.sweep_expired() == []
+    short_slot.parked_at = now - timedelta(seconds=31)
+    assert pool.sweep_expired() == [short_slot.base_url]

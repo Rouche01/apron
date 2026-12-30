@@ -32,6 +32,8 @@ class Tenant:
     # leased+parked held by this tenant; None = inherit (plan → env → unlimited)
     max_concurrent_leases: int | None = None
     max_lease_ttl_sec: int | None = None  # clamp request TTL; None = no extra clamp
+    # parked-idle TTL; None = inherit (plan → global PARKED_TTL_SEC); min 30
+    parked_ttl_sec: int | None = None
     max_recording_bytes: int | None = None  # recording storage quota; None = unlimited
     # Optional billing / signup fields (auth remains api_keys only)
     email: str | None = None
@@ -52,6 +54,7 @@ class TenantContext:
     is_ops: bool = False
     max_concurrent_leases: int | None = None
     max_lease_ttl_sec: int | None = None
+    parked_ttl_sec: int | None = None  # None = inherit global PARKED_TTL_SEC
     disabled: bool = False
 
     def may_use_seat(self, seat_id: str) -> bool:
@@ -103,6 +106,21 @@ def effective_max_concurrent_leases(tenant: Tenant) -> int | None:
         if spec is not None:
             return spec.max_concurrent_leases
     return default_max_concurrent_leases_from_env()
+
+
+def effective_parked_ttl_sec(tenant: Tenant) -> int | None:
+    """Resolve parked TTL: tenant explicit → plan → None (inherit PARKED_TTL_SEC)."""
+    if tenant.parked_ttl_sec is not None:
+        return tenant.parked_ttl_sec
+    plan = (tenant.plan or "").strip().lower()
+    if plan:
+        # Lazy import: billing imports tenancy at module load.
+        from billing import PLANS
+
+        spec = PLANS.get(plan)
+        if spec is not None:
+            return spec.parked_ttl_sec
+    return None
 
 
 def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
@@ -157,6 +175,21 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
             raise ValueError(
                 f"tenants[{index}].max_lease_ttl_sec must be >= 30"
             )
+    parked_raw = row.get("parked_ttl_sec")
+    parked_ttl: int | None
+    if parked_raw is None or parked_raw == "":
+        parked_ttl = None
+    else:
+        try:
+            parked_ttl = int(parked_raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"tenants[{index}].parked_ttl_sec must be an int"
+            ) from e
+        if parked_ttl < 30:
+            raise ValueError(
+                f"tenants[{index}].parked_ttl_sec must be >= 30"
+            )
     max_rec_raw = row.get("max_recording_bytes")
     max_rec: int | None
     if max_rec_raw is None or max_rec_raw == "":
@@ -178,6 +211,7 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
         seat_ids=seats,
         max_concurrent_leases=concurrent,
         max_lease_ttl_sec=max_ttl,
+        parked_ttl_sec=parked_ttl,
         max_recording_bytes=max_rec,
         email=opt_str(row, "email"),
         plan=opt_str(row, "plan"),
@@ -208,6 +242,8 @@ def _tenant_to_row(t: Tenant) -> dict[str, Any]:
         row["max_concurrent_leases"] = t.max_concurrent_leases
     if t.max_lease_ttl_sec is not None:
         row["max_lease_ttl_sec"] = t.max_lease_ttl_sec
+    if t.parked_ttl_sec is not None:
+        row["parked_ttl_sec"] = t.parked_ttl_sec
     if t.max_recording_bytes is not None:
         row["max_recording_bytes"] = t.max_recording_bytes
     if t.email:
@@ -442,6 +478,7 @@ class TenantRegistry:
                 is_ops=False,
                 max_concurrent_leases=effective_max_concurrent_leases(t),
                 max_lease_ttl_sec=t.max_lease_ttl_sec,
+                parked_ttl_sec=effective_parked_ttl_sec(t),
                 disabled=bool(t.disabled),
             )
 

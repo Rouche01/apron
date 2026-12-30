@@ -95,6 +95,7 @@ class WorkerSlot:
     factory_handle: str | None = None  # WorkerFactory.destroy id
     recording: bool = False  # opt-in journal capture (gateway RecordingStore)
     tenant_id: str | None = None  # soft tenancy owner while leased/parked
+    parked_ttl_sec: int | None = None  # per-tenant parked-idle TTL (None = pool default)
     attached_workspace_id: str | None = None  # durable workspace auto-attached on lease
     workspace_auto_export: bool = False  # mirror into attached id on park/recycle
     workspace_status: WorkspaceStatus = "none"  # async import progress
@@ -494,6 +495,12 @@ class SessionPool:
 
     @property
     def parked_ttl_sec(self) -> int:
+        return self._parked_ttl
+
+    def parked_ttl_for(self, slot: WorkerSlot) -> int:
+        """Parked-idle TTL for this slot: tenant override (min 30 s) else pool default."""
+        if slot.parked_ttl_sec is not None:
+            return max(30, slot.parked_ttl_sec)
         return self._parked_ttl
 
     def _clear_watch_fields_locked(self, slot: WorkerSlot) -> None:
@@ -1133,6 +1140,7 @@ class SessionPool:
         slot.video_recording_id = None
         slot.video_fps = None
         slot.tenant_id = None
+        slot.parked_ttl_sec = None
         slot.attached_workspace_id = None
         slot.workspace_auto_export = False
         slot.workspace_status = "none"
@@ -1284,7 +1292,7 @@ class SessionPool:
             if slot.state != "parked" or slot.parked_at is None:
                 continue
             age = (now - slot.parked_at).total_seconds()
-            if age < self._parked_ttl:
+            if age < self.parked_ttl_for(slot):
                 continue
             self._emit_usage_locked("expire", slot, now)
             td = self._cloud_teardown_payload_locked(slot)
@@ -1464,6 +1472,7 @@ class SessionPool:
         seat_id: str | None = None,
         allowed_seat_ids: set[str] | None = None,
         tenant_id: str | None = None,
+        parked_ttl_sec: int | None = None,
         seat_work_max_bytes: int | None = None,
         workspace_id: str | None = None,
         new_seat: bool = False,
@@ -1482,6 +1491,9 @@ class SessionPool:
 
         allowed_seat_ids: when set, only those seats may be claimed (soft tenancy).
         Burst is skipped when an allowlist is set (customers cannot spawn outside pool).
+
+        parked_ttl_sec: per-tenant parked-idle TTL stored on the slot (None =
+        pool default PARKED_TTL_SEC); survives park/acquire.
 
         seat_work_max_bytes (desktop): only claim seats whose capacity ≥ request;
         otherwise burst with injected SEAT_WORK_MAX_BYTES (when enabled).
@@ -1532,6 +1544,9 @@ class SessionPool:
                         slot.expires_at = now + timedelta(seconds=ttl)
                         if tenant_id is not None:
                             slot.tenant_id = tenant_id
+                            slot.parked_ttl_sec = parked_ttl_sec
+                        elif parked_ttl_sec is not None:
+                            slot.parked_ttl_sec = parked_ttl_sec
                         # Reattach keeps prior ceiling; refresh advertise from capacity.
                         if slot.seat_work_max_bytes is None:
                             self._apply_seat_work_ceiling(slot, None)
@@ -1586,6 +1601,9 @@ class SessionPool:
                 slot.expires_at = now + timedelta(seconds=ttl)
                 if tenant_id is not None:
                     slot.tenant_id = tenant_id
+                    slot.parked_ttl_sec = parked_ttl_sec
+                elif parked_ttl_sec is not None:
+                    slot.parked_ttl_sec = parked_ttl_sec
                 if not was_parked:
                     self._apply_seat_work_ceiling(slot, work_req)
                 elif slot.seat_work_max_bytes is None:
@@ -1625,6 +1643,9 @@ class SessionPool:
                     slot.seat_state_exported = False
                     if tenant_id is not None:
                         slot.tenant_id = tenant_id
+                        slot.parked_ttl_sec = parked_ttl_sec
+                    elif parked_ttl_sec is not None:
+                        slot.parked_ttl_sec = parked_ttl_sec
                     self._apply_seat_work_ceiling(slot, work_req)
                     self._mint_vnc_token_locked(slot, now)
                     self._emit_usage_locked("lease", slot, now)
@@ -1648,6 +1669,7 @@ class SessionPool:
                 job_id=job_id,
                 ttl=ttl,
                 tenant_id=tenant_id,
+                parked_ttl_sec=parked_ttl_sec,
                 seat_work_max_bytes=work_req,
                 preserve_state=preserve_state,
             )
@@ -1694,6 +1716,7 @@ class SessionPool:
         job_id: str | None,
         ttl: int,
         tenant_id: str | None = None,
+        parked_ttl_sec: int | None = None,
         seat_work_max_bytes: int | None = None,
         preserve_state: bool = False,
     ) -> LeaseInfo | None:
@@ -1709,6 +1732,7 @@ class SessionPool:
             job_id=job_id,
             ttl=ttl,
             tenant_id=tenant_id,
+            parked_ttl_sec=parked_ttl_sec,
             seat_work_max_bytes=seat_work_max_bytes,
             preserve_state=preserve_state,
         )
