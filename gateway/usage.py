@@ -542,6 +542,7 @@ def build_usage_report(
     active_total = 0.0
     parked_total = 0.0
     billable_active = 0.0
+    billable_parked = 0.0
     by_kind: dict[str, dict[str, float]] = {}
     sessions: dict[str, dict[str, Any]] = {}
 
@@ -562,6 +563,7 @@ def build_usage_report(
                 "seat_id": iv.seat_id,
                 "active_sec": 0.0,
                 "parked_sec": 0.0,
+                "billable_parked_sec": 0.0,
             },
         )
         if iv.seat_id and not row["seat_id"]:
@@ -579,6 +581,17 @@ def build_usage_report(
             parked_total += overlap
             kind["parked"] += overlap
             row["parked_sec"] += overlap
+            # Grace is granted once per parked interval, not per query window:
+            # subtract the already-accrued billable part before from_dt so a
+            # report clipped mid-park (or a tiled wallet charge window) does
+            # not re-grant free grace.
+            cloud = is_cloud_phone(iv.seat_kind, iv.provider)
+            pre = max(0.0, (from_dt - iv.start).total_seconds())
+            bp = billable_parked_seconds(
+                pre + overlap, rules=rules, cloud_phone=cloud
+            ) - billable_parked_seconds(pre, rules=rules, cloud_phone=cloud)
+            billable_parked += bp
+            row["billable_parked_sec"] += bp
         if iv.flagged:
             row["flagged"] = True
             row["unclosed"] = True
@@ -609,6 +622,7 @@ def build_usage_report(
             "seat_id": row["seat_id"],
             "active_sec": _round_sec(row["active_sec"]),
             "parked_sec": _round_sec(row["parked_sec"]),
+            "billable_parked_sec": _round_sec(row["billable_parked_sec"]),
         }
         if row.get("flagged"):
             entry["flagged"] = True
@@ -622,6 +636,7 @@ def build_usage_report(
         "active_seat_seconds": _round_sec(active_total),
         "parked_seat_seconds": _round_sec(parked_total),
         "billable_active_seconds": _round_sec(billable_active),
+        "billable_parked_seconds": _round_sec(billable_parked),
         "by_kind": {
             kind: {
                 "active": _round_sec(by_kind[kind]["active"]),

@@ -56,9 +56,10 @@ GET /v1/usage?from=<iso>&to=<iso>&tenant_id=<id>   # tenant_id ops-only
   "active_seat_seconds": 18300,
   "parked_seat_seconds": 5400,
   "billable_active_seconds": 18600,
+  "billable_parked_seconds": 1275,
   "by_kind": {"desktop": {"active": 18000, "parked": 5400}, "phone": {"active": 300, "parked": 0}},
   "storage": {"recordings_bytes": 12000000, "workspaces_bytes": 48000000},
-  "sessions": [{"session_id": "s_abc", "seat_id": "worker-1", "active_sec": 420, "parked_sec": 180}]
+  "sessions": [{"session_id": "s_abc", "seat_id": "worker-1", "active_sec": 420, "parked_sec": 180, "billable_parked_sec": 0}]
 }
 ```
 

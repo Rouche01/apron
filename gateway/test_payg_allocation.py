@@ -880,6 +880,36 @@ def test_parked_ttl_api_lease_slot_and_reattach(
     assert pool.parked_ttl_for(ops_slot) == 1800
 
 
+def test_parked_ttl_tenant_reattach_updates_and_clears():
+    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    first = pool.lease(
+        kind="desktop", job_id="j-ttl", tenant_id="t1", parked_ttl_sec=600
+    )
+    assert first is not None
+    sid, seat_id = first.session_id, first.seat_id
+    pool.release(sid)
+    slot = pool.get_seat(seat_id)
+    assert slot is not None and slot.parked_ttl_sec == 600
+
+    # Same tenant reattaching after the resolved TTL changed → updates the slot.
+    again = pool.lease(
+        kind="desktop", job_id="j-ttl", tenant_id="t1", parked_ttl_sec=300
+    )
+    assert again is not None and again.session_id == sid
+    slot = pool.get_seat(seat_id)
+    assert slot is not None and slot.parked_ttl_sec == 300
+    pool.release(sid)
+
+    # Tenant TTL removed (None) → slot falls back to the global default.
+    cleared = pool.lease(
+        kind="desktop", job_id="j-ttl", tenant_id="t1", parked_ttl_sec=None
+    )
+    assert cleared is not None and cleared.session_id == sid
+    slot = pool.get_seat(seat_id)
+    assert slot is not None and slot.parked_ttl_sec is None
+    assert pool.parked_ttl_for(slot) == 1800
+
+
 def test_burst_lease_stores_parked_ttl():
     pool = SessionPool(
         _workers(),
