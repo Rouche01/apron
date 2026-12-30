@@ -135,7 +135,8 @@ class S3BlobStore:
         try:
             obj = self._client.get_object(Bucket=self.bucket, Key=self._key(key))
         except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "")
+            response = getattr(e, "response", {})
+            code = response.get("Error", {}).get("Code", "")
             if code in ("404", "NoSuchKey", "NotFound"):
                 return None
             raise

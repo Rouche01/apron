@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import abuse as abuse_mod
 import billing as billing_mod
@@ -157,7 +157,7 @@ def _effective_burst_max(
         getter = getattr(pool, "burst_max_for", None)
         if callable(getter):
             try:
-                return max(0, int(getter(kind)))
+                return max(0, int(cast(Any, getter)(kind)))
             except Exception:
                 pass
         try:
@@ -616,7 +616,7 @@ def _effective_warm_min(
         getter = getattr(pool, "warm_min_for", None)
         if callable(getter):
             try:
-                return max(0, int(getter(kind)))
+                return max(0, int(cast(Any, getter)(kind)))
             except Exception:
                 pass
         try:

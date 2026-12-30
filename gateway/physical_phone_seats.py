@@ -73,9 +73,9 @@ def worker_device_bind(
 
 
 class PhysicalSlot(Protocol):
-    kind: str
+    kind: Any
     provider: str | None
-    state: str
+    state: Any
     seat_id: str
     base_url: str
     bound_serial: str | None
@@ -96,13 +96,13 @@ class PhysicalSeatHost(Protocol):
     _warm_inflight: set[str]
     _factory: Any
 
-    def _park_expired_leases_locked(self, now: datetime) -> None: ...
+    def _park_expired_leases_locked(self, now: datetime) -> bool: ...
 
     def _find_seat_locked(self, seat_id: str) -> PhysicalSlot | None: ...
 
     def _destroy_factory_handle(self, handle: str | None) -> None: ...
 
-    def _effective_vnc(self, slot: PhysicalSlot) -> str: ...
+    def _effective_vnc(self, slot: Any) -> str: ...
 
     def bind_phone_seat(
         self,
@@ -595,6 +595,7 @@ def bind_phone_seat(
                     scrcpy = sr.json()
                 except Exception:
                     scrcpy = {"ok": False, "detail": sr.text}
+                assert scrcpy is not None
                 scrcpy["http_status"] = sr.status_code
         except httpx.HTTPError as e:
             scrcpy = {"ok": False, "detail": f"scrcpy adb-api unreachable: {e}"}

@@ -10,10 +10,10 @@ import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from inventory import SeatKind
-from workers.base import WorkerFactoryError
+from workers.base import LiveBurstWorker, WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.burst_seats")
 
@@ -210,7 +210,7 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
         return _empty_reconcile_stats()
 
     try:
-        live = list(list_fn())
+        live = list(cast("list[LiveBurstWorker]", list_fn()))
     except Exception as e:
         logger.warning(
             "burst reconcile list_live failed (%s); skipping adopt/destroy",

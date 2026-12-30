@@ -304,8 +304,9 @@ class RecordingStore:
 
             if png is not None:
                 if len(png) > self.max_frame_bytes:
+                    prev_note = event.get("note")
                     event["note"] = (
-                        (event.get("note") + "; " if event.get("note") else "")
+                        (prev_note + "; " if prev_note else "")
                         + f"frame_omitted_too_large:{len(png)}"
                     )
                 else:
@@ -319,8 +320,9 @@ class RecordingStore:
                         )
                         event["frame"] = rel
                     except RecordingQuotaExceeded:
+                        prev_note = event.get("note")
                         event["note"] = (
-                            (event.get("note") + "; " if event.get("note") else "")
+                            (prev_note + "; " if prev_note else "")
                             + "frame_omitted_quota"
                         )
 
