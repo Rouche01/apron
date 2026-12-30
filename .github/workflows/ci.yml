@@ -27,6 +27,14 @@ jobs:
       - name: Ruff import order
         run: ruff check .
 
+      - name: Venv for pyright (matches pyrightconfig.json)
+        working-directory: .
+        run: python -m venv --system-site-packages .venv-test
+
+      - name: Pyright type check
+        working-directory: .
+        run: pyright
+
       - name: Pytest (gateway unit tests)
         env:
           WORKER_INVENTORY_PATH: ${{ github.workspace }}/gateway/workers.json
