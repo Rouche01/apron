@@ -27,9 +27,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
-from lease_state import LeaseStateStore  # noqa: E402
+from lease_state import (
+    LeaseStateRow,  # noqa: E402
+    LeaseStateStore,  # noqa: E402
+)
 from pool import SeatStateExport, SessionPool  # noqa: E402
-from lease_state import LeaseStateRow  # noqa: E402
 from tenancy import TenantRegistry  # noqa: E402
 from workers.base import LiveBurstWorker  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402

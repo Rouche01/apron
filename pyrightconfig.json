@@ -1,0 +1,8 @@
+{
+  "include": ["gateway"],
+  "exclude": ["**/__pycache__", "**/.venv", "**/.venv-test", "**/.pytest_*", "**/.data"],
+  "venvPath": ".",
+  "venv": ".venv-test",
+  "extraPaths": ["gateway"],
+  "typeCheckingMode": "basic"
+}

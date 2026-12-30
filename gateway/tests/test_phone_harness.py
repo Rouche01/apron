@@ -15,7 +15,7 @@ from providers.base import (
     register,
     registered_names,
 )
-from providers.phone_harness import PhoneHarnessProvider, PROVIDER_NAME
+from providers.phone_harness import PROVIDER_NAME, PhoneHarnessProvider
 
 FIXTURES = Path(__file__).resolve().parent.parent / "providers" / "fixtures"
 

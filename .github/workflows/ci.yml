@@ -24,6 +24,9 @@ jobs:
       - name: Install deps
         run: pip install -r requirements-dev.txt
 
+      - name: Ruff import order
+        run: ruff check .
+
       - name: Pytest (gateway unit tests)
         env:
           WORKER_INVENTORY_PATH: ${{ github.workspace }}/gateway/workers.json

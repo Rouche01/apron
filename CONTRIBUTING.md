@@ -18,6 +18,7 @@ docker compose up --build -d
 # Gateway unit tests (same set as CI)
 cd gateway
 pip install -r requirements-dev.txt
+ruff check .
 WORKER_INVENTORY_PATH=./workers.json REQUIRE_WORKER_INVENTORY=1 \
   COMPUTER_API_TOKEN= RECORDING_DIR=/tmp/cwa-recordings \
   python -m pytest tests -q

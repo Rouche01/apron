@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import os
 
-from workers.base import LiveBurstWorker, SpawnedWorker, WorkerFactory, WorkerFactoryError
+from workers.base import (
+    LiveBurstWorker,
+    SpawnedWorker,
+    WorkerFactory,
+    WorkerFactoryError,
+)
 from workers.disabled import DisabledWorkerFactory
 
 

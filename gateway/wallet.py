@@ -30,7 +30,7 @@ import os
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
 
@@ -521,6 +521,15 @@ class WalletLedger:
     def balance_micro_usd(self, tenant_id: str) -> int:
         """Signed balance in micro-USD (negative = overspent)."""
         return sum(e.amount_micro_usd for e in self.events(tenant_id))
+
+    def balance_and_activity(self, tenant_id: str) -> tuple[int, bool]:
+        """Signed balance (micro-USD) + wallet-activity flag from one ledger read.
+
+        The lease gate needs both: non-shared-pool tenants are only enforced
+        once they have wallet activity.
+        """
+        events = self.events(tenant_id)
+        return sum(e.amount_micro_usd for e in events), bool(events)
 
     def balance_cents(self, tenant_id: str) -> int:
         return micro_usd_to_cents(self.balance_micro_usd(tenant_id))

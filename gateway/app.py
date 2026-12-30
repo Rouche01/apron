@@ -49,6 +49,22 @@ from billing import (
 )
 from inventory import SeatKind, load_workers
 from lease_state import LeaseStateStore
+from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
+from providers import registered_names
+from providers.base import CloudPhoneProviderError
+from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
+from routes.wallet import build_wallet_router
+from system_info import get_system_info
+from tenancy import (
+    TenantContext,
+    filter_seats,
+    load_registry_from_env,
+    ops_context,
+    oss_context,
+)
+from usage import MeterRules, UsageLedger, build_usage_report
+from wallet import WalletLedger, WalletLedgerError, format_usd
+from wallet_rating import WalletRates, charge_due
 from watch_auth import (
     DEFAULT_CONTROL_CODE_TTL_SEC,
     DEFAULT_CONTROL_TTL_SEC,
@@ -57,29 +73,14 @@ from watch_auth import (
     hash_control_code,
     scrub_vnc_url,
 )
-from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
-from providers import registered_names
-from providers.base import CloudPhoneProviderError
-from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
-from system_info import get_system_info
-from usage import MeterRules, UsageLedger, build_usage_report
-from wallet import WalletLedger
-from wallet_rating import WalletRates, charge_due
+from workers import build_worker_factory
+from workers.base import WorkerFactoryError
 from workspace import (
     ReservedArtifactPath,
     WorkspaceNotFound,
     WorkspaceQuotaExceeded,
     WorkspaceStore,
 )
-from tenancy import (
-    TenantContext,
-    filter_seats,
-    load_registry_from_env,
-    ops_context,
-    oss_context,
-)
-from workers import build_worker_factory
-from workers.base import WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -590,6 +591,15 @@ def require_tenant(
 TenantDep = Annotated[TenantContext, Depends(require_tenant)]
 # Backward-compatible alias for any external imports / older patches
 AuthDep = TenantDep
+
+# Prepaid wallet reads (GET /v1/wallet); lambdas so tests can patch the globals.
+app.include_router(
+    build_wallet_router(
+        require_tenant=require_tenant,
+        get_wallet=lambda: wallet,
+        get_rates=lambda: wallet_rates,
+    )
+)
 
 
 def _require_session_access(ctx: TenantContext, session_id: str) -> None:
@@ -1820,6 +1830,49 @@ def create_session(
                 "max_concurrent_leases": ctx.max_concurrent_leases,
             },
         )
+    # Prepaid wallet gate: block new leases below the reserve. Ops / OSS /
+    # self-host (wallet off), tenants without wallet activity, and parked-seat
+    # reattach are exempt; running leases are never killed.
+    if wallet is not None and tenant_id:
+        try:
+            balance, has_wallet_activity = wallet.balance_and_activity(tenant_id)
+        except WalletLedgerError as e:
+            logger.warning("wallet unavailable for lease gate: %s", e)
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "ok": False,
+                    "error": "wallet ledger unavailable",
+                    "code": "wallet_unavailable",
+                },
+            ) from e
+        if ctx.shared_pool or has_wallet_activity:
+            # Probe reattach only for enforced tenants (subscription tenants
+            # with no wallet activity skip both the probe and the gate).
+            if not pool.tenant_lease_is_reattach(
+                tenant_id, kind=kind, job_id=job_id, seat_id=body.seat_id
+            ):
+                reserve = (
+                    wallet_rates.min_lease_reserve_micro_usd()
+                    if wallet_rates is not None
+                    else 0
+                )
+                insufficient = (
+                    balance < reserve if reserve > 0 else balance <= 0
+                )
+                if insufficient:
+                    raise HTTPException(
+                        status_code=402,
+                        detail={
+                            "ok": False,
+                            "error": "insufficient balance",
+                            "code": "insufficient_balance",
+                            "balance_micro_usd": balance,
+                            "balance_usd": format_usd(balance),
+                            "reserve_usd": format_usd(reserve),
+                            "topup_endpoint": f"{PUBLIC_BASE}/v1/billing/topup",
+                        },
+                    )
     try:
         info = pool.lease(
             agent_id=body.agent_id,

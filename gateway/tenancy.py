@@ -56,6 +56,7 @@ class TenantContext:
     max_lease_ttl_sec: int | None = None
     parked_ttl_sec: int | None = None  # None = inherit global PARKED_TTL_SEC
     disabled: bool = False
+    shared_pool: bool = False  # PAYG tenant: unrestricted seat access + wallet-gated
 
     def may_use_seat(self, seat_id: str) -> bool:
         if self.is_ops or self.seat_ids is None:
@@ -480,6 +481,7 @@ class TenantRegistry:
                 max_lease_ttl_sec=t.max_lease_ttl_sec,
                 parked_ttl_sec=effective_parked_ttl_sec(t),
                 disabled=bool(t.disabled),
+                shared_pool=bool(t.shared_pool),
             )
 
     def tenant_ids(self) -> list[str]:

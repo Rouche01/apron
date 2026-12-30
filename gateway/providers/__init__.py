@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+# Side effect: register phone-harness.
+from providers import phone_harness as _phone_harness  # noqa: F401
 from providers.base import (
     CloudPhoneProvider,
     CloudPhoneProviderError,
@@ -11,9 +13,6 @@ from providers.base import (
     register,
     registered_names,
 )
-
-# Side effect: register phone-harness.
-from providers import phone_harness as _phone_harness  # noqa: F401
 
 __all__ = [
     "CloudPhoneProvider",
