@@ -88,6 +88,7 @@ class LeaseStateRow:
     expires_at: datetime | None = None
     parked_at: datetime | None = None
     tenant_id: str | None = None
+    parked_ttl_sec: int | None = None
     ephemeral: bool = False
     spawned_warm: bool = False
     factory_handle: str | None = None
@@ -125,6 +126,7 @@ class LeaseStateRow:
             "expires_at": _fmt_dt(self.expires_at),
             "parked_at": _fmt_dt(self.parked_at),
             "tenant_id": self.tenant_id,
+            "parked_ttl_sec": self.parked_ttl_sec,
             "ephemeral": bool(self.ephemeral),
             "spawned_warm": bool(self.spawned_warm),
             "factory_handle": self.factory_handle,
@@ -179,6 +181,11 @@ class LeaseStateRow:
             expires_at=_parse_dt(raw.get("expires_at")),
             parked_at=_parse_dt(raw.get("parked_at")),
             tenant_id=(str(raw["tenant_id"]) if raw.get("tenant_id") is not None else None),
+            parked_ttl_sec=(
+                int(raw["parked_ttl_sec"])
+                if isinstance(raw.get("parked_ttl_sec"), (int, float))
+                else None
+            ),
             ephemeral=bool(raw.get("ephemeral")),
             spawned_warm=spawned_warm,
             factory_handle=(
@@ -338,6 +345,7 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         expires_at=getattr(slot, "expires_at", None),
         parked_at=getattr(slot, "parked_at", None),
         tenant_id=getattr(slot, "tenant_id", None),
+        parked_ttl_sec=getattr(slot, "parked_ttl_sec", None),
         ephemeral=bool(getattr(slot, "ephemeral", False)),
         spawned_warm=spawned_warm,
         factory_handle=getattr(slot, "factory_handle", None),
@@ -398,6 +406,7 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
     slot.expires_at = row.expires_at
     slot.parked_at = row.parked_at
     slot.tenant_id = row.tenant_id
+    slot.parked_ttl_sec = row.parked_ttl_sec
     slot.attached_workspace_id = row.attached_workspace_id
     slot.workspace_auto_export = bool(row.workspace_auto_export)
     status = (row.workspace_status or "none").strip() or "none"

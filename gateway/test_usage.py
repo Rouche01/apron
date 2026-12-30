@@ -240,6 +240,7 @@ def test_interval_math_lease_park_acquire_recycle():
             "seat_id": "desk1",
             "active_sec": 700.0,
             "parked_sec": 100.0,
+            "billable_parked_sec": 0.0,
         }
     ]
 
@@ -275,6 +276,81 @@ def test_report_window_clips_intervals():
     )
     assert rep["active_seat_seconds"] == pytest.approx(20)
     assert rep["billable_active_seconds"] == pytest.approx(20)
+
+
+def test_billable_parked_seconds_grace_factor_and_per_session():
+    events = [
+        _ev("lease", T0, sid="s_grace"),
+        _ev("park", T0 + timedelta(seconds=10), sid="s_grace"),
+        _ev("recycle", T0 + timedelta(seconds=310), sid="s_grace"),
+        _ev("lease", T0, sid="s_bill", seat="desk2"),
+        _ev("park", T0 + timedelta(seconds=10), sid="s_bill", seat="desk2"),
+        _ev("recycle", T0 + timedelta(seconds=710), sid="s_bill", seat="desk2"),
+    ]
+    rep = build_usage_report(
+        events,
+        tenant_id="t_123",
+        from_dt=T0,
+        to_dt=T0 + timedelta(seconds=1000),
+    )
+    assert rep["parked_seat_seconds"] == pytest.approx(1000)
+    # 300s parked → entirely free grace; 700s → (700 - 300) * 0.25 = 100.
+    assert rep["billable_parked_seconds"] == pytest.approx(100)
+    by_sid = {s["session_id"]: s for s in rep["sessions"]}
+    assert by_sid["s_grace"]["billable_parked_sec"] == pytest.approx(0)
+    assert by_sid["s_bill"]["billable_parked_sec"] == pytest.approx(100)
+
+
+def test_billable_parked_seconds_cloud_phone_never_graced():
+    cloud = [
+        _ev("lease", T0, sid="s_cloud", kind="phone", provider="phone-harness"),
+        _ev("park", T0 + timedelta(seconds=10), sid="s_cloud", kind="phone", provider="phone-harness"),
+        _ev("recycle", T0 + timedelta(seconds=110), sid="s_cloud", kind="phone", provider="phone-harness"),
+    ]
+    rep = build_usage_report(
+        cloud,
+        tenant_id="t_123",
+        from_dt=T0,
+        to_dt=T0 + timedelta(seconds=200),
+    )
+    assert rep["parked_seat_seconds"] == pytest.approx(100)
+    assert rep["billable_parked_seconds"] == pytest.approx(25)
+
+    # Physical phone gets the same free grace as desktop.
+    phys = [
+        _ev("lease", T0, sid="s_phys", kind="phone"),
+        _ev("park", T0 + timedelta(seconds=10), sid="s_phys", kind="phone"),
+        _ev("recycle", T0 + timedelta(seconds=110), sid="s_phys", kind="phone"),
+    ]
+    rep2 = build_usage_report(
+        phys,
+        tenant_id="t_123",
+        from_dt=T0,
+        to_dt=T0 + timedelta(seconds=200),
+    )
+    assert rep2["parked_seat_seconds"] == pytest.approx(100)
+    assert rep2["billable_parked_seconds"] == pytest.approx(0)
+
+
+def test_billable_parked_seconds_window_clips_overlap():
+    events = [
+        _ev("lease", T0),
+        _ev("park", T0 + timedelta(seconds=10)),
+        _ev("recycle", T0 + timedelta(seconds=1010)),
+    ]
+    rep = build_usage_report(
+        events,
+        tenant_id="t_123",
+        from_dt=T0 + timedelta(seconds=400),
+        to_dt=T0 + timedelta(seconds=900),
+    )
+    assert rep["parked_seat_seconds"] == pytest.approx(500)
+    # Grace is granted once per parked interval: 390s of parked time elapsed
+    # before the window opens (park at T0+10), so the 300s grace is already
+    # spent and all 500s of in-window parked time is billable → 500 * 0.25.
+    assert rep["billable_parked_seconds"] == pytest.approx(125)
+    by_sid = {s["session_id"]: s for s in rep["sessions"]}
+    assert by_sid["s1"]["billable_parked_sec"] == pytest.approx(125)
 
 
 def test_restart_unclosed_interval_closes_at_last_seen_and_flags(tmp_path: Path):

@@ -49,6 +49,7 @@ def test_store_round_trip(tmp_path: Path):
         job_id="job-a",
         expires_at=now + timedelta(seconds=600),
         tenant_id="t1",
+        parked_ttl_sec=300,
         base_url="http://w1:8000",
         vnc_url="http://vnc/1",
         attached_workspace_id="ws-1",
@@ -75,6 +76,7 @@ def test_store_round_trip(tmp_path: Path):
         seconds=300
     )
     assert loaded["desk1"].vnc_control_until == now + timedelta(seconds=600)
+    assert loaded["desk1"].parked_ttl_sec == 300
 
 
 def test_store_drops_corrupt_rows(tmp_path: Path):
@@ -303,3 +305,66 @@ def test_row_from_slot_skips_free():
     slot = pool.get_seat("desk1")
     assert slot is not None
     assert row_from_slot(slot) is None
+
+
+def test_parked_ttl_slot_persist_and_restore_across_restart(tmp_path: Path):
+    store = LeaseStateStore(tmp_path)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    info = pool.lease(kind="desktop", job_id="j-ttl", parked_ttl_sec=300)
+    assert info is not None
+    slot = pool.get_seat("desk1")
+    assert slot is not None and slot.parked_ttl_sec == 300
+    assert store.load()["desk1"].parked_ttl_sec == 300
+
+    # Survives park and persists while parked.
+    pool.release(info.session_id)
+    assert store.load()["desk1"].state == "parked"
+    assert store.load()["desk1"].parked_ttl_sec == 300
+
+    # Fresh pool simulating gateway restart restores the slot's TTL.
+    pool2 = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    pool2.apply_lease_state()
+    restored = pool2.get_seat("desk1")
+    assert restored is not None
+    assert restored.parked_ttl_sec == 300
+    assert pool2.parked_ttl_for(restored) == 300
+
+    # Acquire keeps the tenant TTL (survives park/acquire).
+    acq = pool2.acquire(info.session_id)
+    assert acq.info is not None
+    assert restored.parked_ttl_sec == 300
+    assert store.load()["desk1"].parked_ttl_sec == 300
+
+
+def test_lease_state_missing_parked_ttl_defaults_to_none(tmp_path: Path):
+    store = LeaseStateStore(tmp_path)
+    (tmp_path / "leases.json").write_text(
+        '{"version":1,"seats":[{"seat_id":"desk1","state":"parked",'
+        '"session_id":"sid-legacy","kind":"desktop",'
+        '"parked_at":"2026-01-01T00:00:00Z"}]}',
+        encoding="utf-8",
+    )
+    loaded = store.load()
+    assert loaded["desk1"].parked_ttl_sec is None
+
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        lease_state_store=store,
+    )
+    pool.apply_lease_state()
+    slot = pool.get_seat("desk1")
+    assert slot is not None
+    assert slot.parked_ttl_sec is None
+    assert pool.parked_ttl_for(slot) == 1800  # global default

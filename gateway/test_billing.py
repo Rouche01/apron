@@ -176,6 +176,66 @@ def test_provision_and_suspend(tmp_path: Path):
     assert reg.claimed_seat_ids() == set()
 
 
+def test_provision_plan_parked_ttl_written_only_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from billing import PLANS, PlanSpec
+
+    monkeypatch.setitem(
+        PLANS,
+        "parked_plan",
+        PlanSpec(
+            id="parked_plan",
+            seats=1,
+            max_concurrent_leases=1,
+            price_env="STRIPE_PRICE_PARKED",
+            parked_ttl_sec=300,
+        ),
+    )
+    path = tmp_path / "tenants.json"
+    path.write_text(json.dumps({"tenants": []}), encoding="utf-8")
+    reg = TenantRegistry.from_path(path)
+    seats = [
+        {"id": "desk1", "kind": "desktop", "state": "free"},
+        {"id": "desk2", "kind": "desktop", "state": "free"},
+    ]
+
+    session = {
+        "id": "cs_parked_1",
+        "customer": "cus_parked",
+        "subscription": "sub_parked",
+        "customer_email": "p@example.com",
+        "metadata": {"plan": "parked_plan"},
+    }
+    tenant = provision_from_checkout_session(
+        session, registry=reg, seats_snapshot=seats
+    )
+    assert tenant.parked_ttl_sec == 300
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    rows = {r["id"]: r for r in disk["tenants"]}
+    assert rows["cus_parked"]["parked_ttl_sec"] == 300
+
+    # Suspend preserves the tenant's parked TTL.
+    suspended = suspend_tenant(reg, tenant)
+    assert suspended.parked_ttl_sec == 300
+
+    # Plan without a parked default leaves the tenant field unset (omitted).
+    session2 = {
+        **session,
+        "id": "cs_plain_1",
+        "customer": "cus_plain",
+        "subscription": "sub_plain",
+        "metadata": {"plan": "starter"},
+    }
+    plain = provision_from_checkout_session(
+        session2, registry=reg, seats_snapshot=seats
+    )
+    assert plain.parked_ttl_sec is None
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    rows = {r["id"]: r for r in disk["tenants"]}
+    assert "parked_ttl_sec" not in rows["cus_plain"]
+
+
 def test_resize_and_reveal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "tenants.json"
     path.write_text(json.dumps({"tenants": []}), encoding="utf-8")

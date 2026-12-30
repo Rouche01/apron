@@ -1748,6 +1748,7 @@ def create_session(
             raise HTTPException(status_code=404, detail="workspace not found")
     allowed = ctx.allowed_seat_ids()
     tenant_id = None if ctx.is_ops else ctx.id
+    parked_ttl_sec = None if ctx.is_ops else ctx.parked_ttl_sec
     ttl_sec = ctx.clamp_ttl_sec(body.ttl_sec)
     if (
         tenant_id
@@ -1777,6 +1778,7 @@ def create_session(
             seat_id=body.seat_id,
             allowed_seat_ids=allowed,
             tenant_id=tenant_id,
+            parked_ttl_sec=parked_ttl_sec,
             seat_work_max_bytes=body.seat_work_max_bytes,
             workspace_id=workspace_id,
             new_seat=bool(body.new_seat),

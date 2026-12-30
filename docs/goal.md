@@ -66,7 +66,7 @@ The control plane works; the hosted face is not customer-ready until these are c
 | Durable workspaces (save, resume, fork, transfer) + recordings | Built |
 | Self-host multi-seat (inventory, Compose profiles, k3s burst) | Built |
 | Hosted tenants, plans, Stripe billing, quotas | Built — plan subscriptions; usage ledger + `GET /v1/usage` implemented |
-| **Pay-per-use billing** | **Open** — prepaid wallet + Stripe one-off top-ups; billable active/parked seconds + storage from the ledger; park policy/per-tenant TTL; low-balance enforcement |
+| **Pay-per-use billing** | **Open** — prepaid wallet + Stripe one-off top-ups; low-balance enforcement (park policy/per-tenant TTL + billable parked seconds now built) |
 | **Warm-seat economics** | **Open** — the price must cover idle capacity: track seat utilization, size the warm pool from expected concurrency, set park TTL / recycle defaults, and let burst cover peaks |
 | **VM isolation for hosted seats** | **Open** — today hosted is soft isolation on one Compose network. Target: one microVM per seat (Kata / Firecracker on k3s), per-tenant network policy, allowlisted egress |
 | Gateway HA / multi-replica | **Open** — single replica with in-process reaper and a local lease snapshot |
@@ -94,7 +94,8 @@ Tracked as todos in `.pi/plans/public-launch.md`.
 **Money**
 - [x] Usage ledger + `GET /v1/usage`
 - [ ] Prepaid wallet + Stripe one-off top-ups (gateway mechanics; customer UI in `apron-web`)
-- [ ] Park policy (300 s grace + per-tenant `parked_ttl_sec`, auto-recycle opt-in); low-balance warning/402 enforcement
+- [x] Park policy (300 s grace + per-tenant `parked_ttl_sec`, auto-recycle opt-in)
+- [ ] Low-balance warning/402 enforcement
 
 **Reliability**
 - [ ] Backup + restore for pool state, workspaces, recordings — restore actually tested

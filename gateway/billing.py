@@ -57,6 +57,9 @@ class PlanSpec:
     seats: int
     max_concurrent_leases: int
     price_env: str
+    # Optional plan-default parked-idle TTL (seconds); None = inherit global
+    # PARKED_TTL_SEC. Provision writes it onto the tenant only when set.
+    parked_ttl_sec: int | None = None
 
     @property
     def price_id(self) -> str | None:
@@ -473,6 +476,7 @@ def provision_from_checkout_session(
             max_recording_bytes=(
                 prior_quota if prior_quota is not None else recording_quota
             ),
+            parked_ttl_sec=existing.parked_ttl_sec,
             email=email or existing.email,
             plan=plan.id,
             stripe_customer_id=customer_id,
@@ -492,6 +496,7 @@ def provision_from_checkout_session(
         seat_ids=frozenset(seat_ids),
         max_concurrent_leases=plan.max_concurrent_leases,
         max_lease_ttl_sec=None,
+        parked_ttl_sec=plan.parked_ttl_sec,
         max_recording_bytes=recording_quota,
         email=email,
         plan=plan.id,
@@ -518,6 +523,7 @@ def suspend_tenant(registry: TenantRegistry, tenant: Tenant) -> Tenant:
         seat_ids=frozenset(),
         max_concurrent_leases=tenant.max_concurrent_leases,
         max_lease_ttl_sec=tenant.max_lease_ttl_sec,
+        parked_ttl_sec=tenant.parked_ttl_sec,
         max_recording_bytes=tenant.max_recording_bytes,
         email=tenant.email,
         plan=tenant.plan,
@@ -547,6 +553,7 @@ def resize_tenant_plan(
             seat_ids=tenant.seat_ids,
             max_concurrent_leases=plan.max_concurrent_leases,
             max_lease_ttl_sec=tenant.max_lease_ttl_sec,
+            parked_ttl_sec=tenant.parked_ttl_sec,
             max_recording_bytes=tenant.max_recording_bytes,
             email=tenant.email,
             plan=plan.id,
@@ -565,6 +572,7 @@ def resize_tenant_plan(
             seat_ids=keep,
             max_concurrent_leases=plan.max_concurrent_leases,
             max_lease_ttl_sec=tenant.max_lease_ttl_sec,
+            parked_ttl_sec=tenant.parked_ttl_sec,
             max_recording_bytes=tenant.max_recording_bytes,
             email=tenant.email,
             plan=plan.id,
@@ -587,6 +595,7 @@ def resize_tenant_plan(
         seat_ids=frozenset(current + extra),
         max_concurrent_leases=plan.max_concurrent_leases,
         max_lease_ttl_sec=tenant.max_lease_ttl_sec,
+        parked_ttl_sec=tenant.parked_ttl_sec,
         max_recording_bytes=tenant.max_recording_bytes,
         email=tenant.email,
         plan=plan.id,
@@ -607,6 +616,7 @@ def mark_api_key_revealed(registry: TenantRegistry, tenant: Tenant) -> Tenant:
         seat_ids=tenant.seat_ids,
         max_concurrent_leases=tenant.max_concurrent_leases,
         max_lease_ttl_sec=tenant.max_lease_ttl_sec,
+        parked_ttl_sec=tenant.parked_ttl_sec,
         max_recording_bytes=tenant.max_recording_bytes,
         email=tenant.email,
         plan=tenant.plan,
