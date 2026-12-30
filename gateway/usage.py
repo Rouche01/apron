@@ -568,15 +568,30 @@ def build_usage_report(
         )
         if iv.seat_id and not row["seat_id"]:
             row["seat_id"] = iv.seat_id
-        kind = by_kind.setdefault(iv.seat_kind, {"active": 0.0, "parked": 0.0})
+        kind = by_kind.setdefault(
+            iv.seat_kind,
+            {
+                "active": 0.0,
+                "parked": 0.0,
+                "billable_active": 0.0,
+                "billable_parked": 0.0,
+            },
+        )
         if iv.state == "active":
             active_total += overlap
             kind["active"] += overlap
             row["active_sec"] += overlap
-            if iv.start >= from_dt:
-                billable_active += billable_active_seconds(overlap, rules)
-            else:
-                billable_active += overlap
+            # The minimum-active floor is granted once per active interval:
+            # bill the delta of the cumulative floor over the window so tiled
+            # wallet charge windows sum to the same total as one report and a
+            # lease starting near a window boundary is not floored twice.
+            pre = max(0.0, (from_dt - iv.start).total_seconds())
+            through = max(0.0, (min(end, to_dt) - iv.start).total_seconds())
+            ba = billable_active_seconds(through, rules) if through > 0 else 0.0
+            if pre > 0:
+                ba -= billable_active_seconds(pre, rules)
+            billable_active += ba
+            kind["billable_active"] += ba
         else:
             parked_total += overlap
             kind["parked"] += overlap
@@ -591,6 +606,7 @@ def build_usage_report(
                 pre + overlap, rules=rules, cloud_phone=cloud
             ) - billable_parked_seconds(pre, rules=rules, cloud_phone=cloud)
             billable_parked += bp
+            kind["billable_parked"] += bp
             row["billable_parked_sec"] += bp
         if iv.flagged:
             row["flagged"] = True
@@ -641,6 +657,8 @@ def build_usage_report(
             kind: {
                 "active": _round_sec(by_kind[kind]["active"]),
                 "parked": _round_sec(by_kind[kind]["parked"]),
+                "billable_active": _round_sec(by_kind[kind]["billable_active"]),
+                "billable_parked": _round_sec(by_kind[kind]["billable_parked"]),
             }
             for kind in sorted(by_kind)
         },

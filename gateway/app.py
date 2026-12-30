@@ -63,6 +63,8 @@ from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
 from system_info import get_system_info
 from usage import MeterRules, UsageLedger, build_usage_report
+from wallet import WalletLedger
+from wallet_rating import WalletRates, charge_due
 from workspace import (
     ReservedArtifactPath,
     WorkspaceNotFound,
@@ -99,6 +101,9 @@ for _w in _WORKERS:
 _FACTORY = build_worker_factory()
 _LEASE_STATE = LeaseStateStore.from_env()
 usage_ledger = UsageLedger.from_env()
+# Prepaid wallet (Phase 5): off unless WALLET_ENABLED=1 → self-host unchanged.
+wallet = WalletLedger.from_env()
+wallet_rates = WalletRates.from_env() if wallet is not None else None
 pool = SessionPool(
     _WORKERS,
     default_ttl_sec=DEFAULT_TTL,
@@ -364,6 +369,37 @@ def _repush_missing_watch_tokens(*, max_checks: int = 8) -> int:
     return pushed
 
 
+_WALLET_CHARGE_LAST_MONO: float | None = None
+
+
+def _wallet_charge_cycle() -> None:
+    """Charge due wallet usage when the cadence elapsed (never raises)."""
+    global _WALLET_CHARGE_LAST_MONO
+    if wallet is None or wallet_rates is None or usage_ledger is None:
+        return
+    now_mono = time.monotonic()
+    if (
+        _WALLET_CHARGE_LAST_MONO is not None
+        and now_mono - _WALLET_CHARGE_LAST_MONO < wallet_rates.charge_interval_sec
+    ):
+        return
+    _WALLET_CHARGE_LAST_MONO = now_mono
+    try:
+        charges = charge_due(
+            wallet=wallet, usage=usage_ledger, rates=wallet_rates
+        )
+    except Exception as e:
+        logger.warning("wallet charge cycle failed: %s", e)
+        return
+    for event in charges:
+        logger.info(
+            "wallet charge tenant=%s amount_micro_usd=%s period_end=%s",
+            event.tenant_id,
+            event.amount_micro_usd,
+            event.period_end,
+        )
+
+
 def _reap_cycle() -> None:
     """One reaper tick: sweep parks, pull videos, finalize journals, TTL sweep."""
     # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
@@ -377,6 +413,7 @@ def _reap_cycle() -> None:
         logger.info("parked idle TTL; recycling worker %s", worker_url)
         pool.reset_worker(worker_url)
     _repush_missing_watch_tokens()
+    _wallet_charge_cycle()
     for sid in recordings.sweep():
         logger.info("recording TTL swept session=%s", sid)
 
@@ -458,6 +495,20 @@ async def lifespan(_app: FastAPI):
         )
     if usage_ledger is not None:
         logger.info("usage ledger enabled path=%s", usage_ledger.path)
+    if wallet is not None:
+        logger.info(
+            "wallet ledger enabled path=%s charge_interval_sec=%s",
+            wallet.path,
+            wallet_rates.charge_interval_sec if wallet_rates else None,
+        )
+        if wallet_rates is not None and (
+            wallet_rates.desktop_usd_per_hour == 0
+            and wallet_rates.phone_usd_per_hour == 0
+            and wallet_rates.storage_usd_per_gb_month == 0
+        ):
+            logger.warning(
+                "wallet enabled but all WALLET_RATE_* are 0; usage will not be charged"
+            )
     inv = os.environ.get("WORKER_INVENTORY_PATH", "").strip() or "(legacy WORKER_URLS)"
     logger.info(
         "gateway ready: %d workers, public_base=%s, inventory=%s, "

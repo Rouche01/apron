@@ -233,7 +233,14 @@ def test_interval_math_lease_park_acquire_recycle():
     assert rep["active_seat_seconds"] == pytest.approx(700)
     assert rep["parked_seat_seconds"] == pytest.approx(100)
     assert rep["billable_active_seconds"] == pytest.approx(700)
-    assert rep["by_kind"] == {"desktop": {"active": 700.0, "parked": 100.0}}
+    assert rep["by_kind"] == {
+        "desktop": {
+            "active": 700.0,
+            "parked": 100.0,
+            "billable_active": 700.0,
+            "billable_parked": 0.0,
+        }
+    }
     assert rep["sessions"] == [
         {
             "session_id": "s1",
@@ -261,6 +268,34 @@ def test_min_active_billing_floor():
     assert rep["active_seat_seconds"] == pytest.approx(123)
     # 3s lease billed at the 30s floor; 120s lease billed as-is.
     assert rep["billable_active_seconds"] == pytest.approx(150)
+
+
+def test_min_active_floor_not_double_billed_across_tiled_windows():
+    events = [
+        _ev("lease", T0 + timedelta(seconds=295)),
+        _ev("recycle", T0 + timedelta(seconds=400)),
+    ]
+    first = build_usage_report(
+        events,
+        tenant_id="t_123",
+        from_dt=T0,
+        to_dt=T0 + timedelta(seconds=300),
+    )
+    second = build_usage_report(
+        events,
+        tenant_id="t_123",
+        from_dt=T0 + timedelta(seconds=300),
+        to_dt=T0 + timedelta(seconds=400),
+    )
+    whole = build_usage_report(
+        events,
+        tenant_id="t_123",
+        from_dt=T0,
+        to_dt=T0 + timedelta(seconds=400),
+    )
+    assert first["billable_active_seconds"] == pytest.approx(30)
+    assert second["billable_active_seconds"] == pytest.approx(75)
+    assert whole["billable_active_seconds"] == pytest.approx(105)
 
 
 def test_report_window_clips_intervals():
@@ -299,6 +334,74 @@ def test_billable_parked_seconds_grace_factor_and_per_session():
     by_sid = {s["session_id"]: s for s in rep["sessions"]}
     assert by_sid["s_grace"]["billable_parked_sec"] == pytest.approx(0)
     assert by_sid["s_bill"]["billable_parked_sec"] == pytest.approx(100)
+
+
+def test_by_kind_reports_billable_fields_per_kind():
+    events = [
+        _ev("lease", T0, sid="s_desk", seat="desk1", kind="desktop"),
+        _ev(
+            "park",
+            T0 + timedelta(seconds=3),
+            sid="s_desk",
+            seat="desk1",
+            kind="desktop",
+        ),
+        _ev(
+            "recycle",
+            T0 + timedelta(seconds=403),
+            sid="s_desk",
+            seat="desk1",
+            kind="desktop",
+        ),
+        _ev(
+            "lease",
+            T0,
+            sid="s_phone",
+            seat="phone1",
+            kind="phone",
+            provider="phone-harness",
+        ),
+        _ev(
+            "park",
+            T0 + timedelta(seconds=60),
+            sid="s_phone",
+            seat="phone1",
+            kind="phone",
+            provider="phone-harness",
+        ),
+        _ev(
+            "recycle",
+            T0 + timedelta(seconds=160),
+            sid="s_phone",
+            seat="phone1",
+            kind="phone",
+            provider="phone-harness",
+        ),
+    ]
+    rep = build_usage_report(
+        events,
+        tenant_id="t_123",
+        from_dt=T0,
+        to_dt=T0 + timedelta(seconds=1000),
+    )
+    desktop = rep["by_kind"]["desktop"]
+    phone = rep["by_kind"]["phone"]
+    # Desktop: 3s active → 30s floor; 400s parked → (400 - 300) * 0.25 = 25.
+    assert desktop == {
+        "active": 3.0,
+        "parked": 400.0,
+        "billable_active": 30.0,
+        "billable_parked": 25.0,
+    }
+    # Cloud phone: 60s active; 100s parked with no free grace → 25.
+    assert phone == {
+        "active": 60.0,
+        "parked": 100.0,
+        "billable_active": 60.0,
+        "billable_parked": 25.0,
+    }
+    assert rep["billable_active_seconds"] == pytest.approx(90)
+    assert rep["billable_parked_seconds"] == pytest.approx(50)
 
 
 def test_billable_parked_seconds_cloud_phone_never_graced():
@@ -636,7 +739,14 @@ def test_usage_api_tenant_scoping_and_ops_filter(api_usage):
     assert body["active_seat_seconds"] == pytest.approx(400)
     assert body["parked_seat_seconds"] == pytest.approx(100)
     assert body["billable_active_seconds"] == pytest.approx(400)
-    assert body["by_kind"] == {"desktop": {"active": 400.0, "parked": 100.0}}
+    assert body["by_kind"] == {
+        "desktop": {
+            "active": 400.0,
+            "parked": 100.0,
+            "billable_active": 400.0,
+            "billable_parked": 0.0,
+        }
+    }
     assert [s["session_id"] for s in body["sessions"]] == ["s_acme"]
     assert body["storage"] == {"recordings_bytes": 100, "workspaces_bytes": 200}
 
