@@ -19,10 +19,7 @@ cd gateway
 pip install -r requirements-dev.txt
 WORKER_INVENTORY_PATH=./workers.json REQUIRE_WORKER_INVENTORY=1 \
   COMPUTER_API_TOKEN= RECORDING_DIR=/tmp/cwa-recordings \
-  python -m pytest \
-    test_pool_burst.py test_pool_phone_lease.py test_pool_register.py \
-    test_recording.py test_recording_api.py \
-    providers/test_phone_harness.py -q
+  python -m pytest tests -q
 ```
 
 ### 2. Compose golden path

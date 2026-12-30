@@ -18,12 +18,10 @@ docker compose up --build -d
 # Gateway unit tests (same set as CI)
 cd gateway
 pip install -r requirements-dev.txt
+ruff check .
 WORKER_INVENTORY_PATH=./workers.json REQUIRE_WORKER_INVENTORY=1 \
   COMPUTER_API_TOKEN= RECORDING_DIR=/tmp/cwa-recordings \
-  python -m pytest \
-    test_pool_burst.py test_pool_phone_lease.py test_pool_register.py \
-    test_recording.py test_recording_api.py test_seat_video.py test_tenancy.py \
-    providers/test_phone_harness.py -q
+  python -m pytest tests -q
 ```
 
 Compose golden path (lease → act → recycle → recordings):

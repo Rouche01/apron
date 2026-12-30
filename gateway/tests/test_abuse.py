@@ -115,7 +115,7 @@ def test_tenant_rate_limit_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from pool import SessionPool
     from recording import RecordingStore
 
-    _gw = P(__file__).resolve().parent
+    _gw = P(__file__).resolve().parent.parent
     os.environ.setdefault("WORKER_INVENTORY_PATH", str(_gw / "workers.json"))
     os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 
@@ -194,7 +194,7 @@ def test_billing_ip_rate_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from pool import SessionPool
     from recording import RecordingStore
 
-    _gw = P(__file__).resolve().parent
+    _gw = P(__file__).resolve().parent.parent
     os.environ.setdefault("WORKER_INVENTORY_PATH", str(_gw / "workers.json"))
     os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 
@@ -259,7 +259,7 @@ def test_tenant_disabled_403(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from pool import SessionPool
     from recording import RecordingStore
 
-    _gw = P(__file__).resolve().parent
+    _gw = P(__file__).resolve().parent.parent
     os.environ.setdefault("WORKER_INVENTORY_PATH", str(_gw / "workers.json"))
     os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 

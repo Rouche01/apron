@@ -24,41 +24,16 @@ jobs:
       - name: Install deps
         run: pip install -r requirements-dev.txt
 
-      - name: Pytest (pool / providers / recording)
+      - name: Ruff import order
+        run: ruff check .
+
+      - name: Pytest (gateway unit tests)
         env:
           WORKER_INVENTORY_PATH: ${{ github.workspace }}/gateway/workers.json
           REQUIRE_WORKER_INVENTORY: "1"
           COMPUTER_API_TOKEN: ""
           RECORDING_DIR: ${{ runner.temp }}/recordings
-        run: |
-          python -m pytest \
-            test_lease_state.py \
-            test_reattach.py \
-            test_reconcile_burst.py \
-            test_pool_burst.py \
-            test_pool_seat_work.py \
-            test_pool_phone_lease.py \
-            test_pool_register.py \
-            test_recording.py \
-            test_recording_api.py \
-            test_usage.py \
-            test_seat_video.py \
-            test_workspace.py \
-            test_workspace_api.py \
-            test_admin_ui.py \
-            test_workspace_session_io.py \
-            test_seat_state.py \
-            test_tenancy.py \
-            test_payg_allocation.py \
-            test_warm_floor.py \
-            test_billing.py \
-            test_abuse.py \
-            test_system_info.py \
-            test_parseutil.py \
-            test_workers_k3s_url.py \
-            test_watch_auth.py \
-            providers/test_phone_harness.py \
-            -q
+        run: python -m pytest tests -q
 
   compose-security:
     name: Hosted compose security check

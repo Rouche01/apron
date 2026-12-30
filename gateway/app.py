@@ -32,6 +32,7 @@ from abuse import (
     SlidingWindowLimiter,
 )
 from billing import (
+    TOPUP_METADATA_KIND,
     BillingError,
     InsufficientSeats,
     StripeAPIError,
@@ -49,6 +50,24 @@ from billing import (
 )
 from inventory import SeatKind, load_workers
 from lease_state import LeaseStateStore
+from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
+from providers import registered_names
+from providers.base import CloudPhoneProviderError
+from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
+from routes.billing import build_billing_router
+from routes.wallet import build_wallet_router
+from system_info import get_system_info
+from tenancy import (
+    TenantContext,
+    filter_seats,
+    load_registry_from_env,
+    ops_context,
+    oss_context,
+)
+from usage import MeterRules, UsageLedger, build_usage_report
+from wallet import WalletLedger, WalletLedgerError, format_usd
+from wallet_rating import WalletRates, charge_due
+from wallet_topup import credit_wallet_topup
 from watch_auth import (
     DEFAULT_CONTROL_CODE_TTL_SEC,
     DEFAULT_CONTROL_TTL_SEC,
@@ -57,27 +76,14 @@ from watch_auth import (
     hash_control_code,
     scrub_vnc_url,
 )
-from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
-from providers import registered_names
-from providers.base import CloudPhoneProviderError
-from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
-from system_info import get_system_info
-from usage import MeterRules, UsageLedger, build_usage_report
+from workers import build_worker_factory
+from workers.base import WorkerFactoryError
 from workspace import (
     ReservedArtifactPath,
     WorkspaceNotFound,
     WorkspaceQuotaExceeded,
     WorkspaceStore,
 )
-from tenancy import (
-    TenantContext,
-    filter_seats,
-    load_registry_from_env,
-    ops_context,
-    oss_context,
-)
-from workers import build_worker_factory
-from workers.base import WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -99,6 +105,9 @@ for _w in _WORKERS:
 _FACTORY = build_worker_factory()
 _LEASE_STATE = LeaseStateStore.from_env()
 usage_ledger = UsageLedger.from_env()
+# Prepaid wallet (Phase 5): off unless WALLET_ENABLED=1 → self-host unchanged.
+wallet = WalletLedger.from_env()
+wallet_rates = WalletRates.from_env() if wallet is not None else None
 pool = SessionPool(
     _WORKERS,
     default_ttl_sec=DEFAULT_TTL,
@@ -364,6 +373,37 @@ def _repush_missing_watch_tokens(*, max_checks: int = 8) -> int:
     return pushed
 
 
+_WALLET_CHARGE_LAST_MONO: float | None = None
+
+
+def _wallet_charge_cycle() -> None:
+    """Charge due wallet usage when the cadence elapsed (never raises)."""
+    global _WALLET_CHARGE_LAST_MONO
+    if wallet is None or wallet_rates is None or usage_ledger is None:
+        return
+    now_mono = time.monotonic()
+    if (
+        _WALLET_CHARGE_LAST_MONO is not None
+        and now_mono - _WALLET_CHARGE_LAST_MONO < wallet_rates.charge_interval_sec
+    ):
+        return
+    _WALLET_CHARGE_LAST_MONO = now_mono
+    try:
+        charges = charge_due(
+            wallet=wallet, usage=usage_ledger, rates=wallet_rates
+        )
+    except Exception as e:
+        logger.warning("wallet charge cycle failed: %s", e)
+        return
+    for event in charges:
+        logger.info(
+            "wallet charge tenant=%s amount_micro_usd=%s period_end=%s",
+            event.tenant_id,
+            event.amount_micro_usd,
+            event.period_end,
+        )
+
+
 def _reap_cycle() -> None:
     """One reaper tick: sweep parks, pull videos, finalize journals, TTL sweep."""
     # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
@@ -377,6 +417,7 @@ def _reap_cycle() -> None:
         logger.info("parked idle TTL; recycling worker %s", worker_url)
         pool.reset_worker(worker_url)
     _repush_missing_watch_tokens()
+    _wallet_charge_cycle()
     for sid in recordings.sweep():
         logger.info("recording TTL swept session=%s", sid)
 
@@ -458,6 +499,20 @@ async def lifespan(_app: FastAPI):
         )
     if usage_ledger is not None:
         logger.info("usage ledger enabled path=%s", usage_ledger.path)
+    if wallet is not None:
+        logger.info(
+            "wallet ledger enabled path=%s charge_interval_sec=%s",
+            wallet.path,
+            wallet_rates.charge_interval_sec if wallet_rates else None,
+        )
+        if wallet_rates is not None and (
+            wallet_rates.desktop_usd_per_hour == 0
+            and wallet_rates.phone_usd_per_hour == 0
+            and wallet_rates.storage_usd_per_gb_month == 0
+        ):
+            logger.warning(
+                "wallet enabled but all WALLET_RATE_* are 0; usage will not be charged"
+            )
     inv = os.environ.get("WORKER_INVENTORY_PATH", "").strip() or "(legacy WORKER_URLS)"
     logger.info(
         "gateway ready: %d workers, public_base=%s, inventory=%s, "
@@ -539,6 +594,25 @@ def require_tenant(
 TenantDep = Annotated[TenantContext, Depends(require_tenant)]
 # Backward-compatible alias for any external imports / older patches
 AuthDep = TenantDep
+
+# Prepaid wallet reads (GET /v1/wallet); lambdas so tests can patch the globals.
+app.include_router(
+    build_wallet_router(
+        require_tenant=require_tenant,
+        get_wallet=lambda: wallet,
+        get_rates=lambda: wallet_rates,
+    )
+)
+
+# Prepaid wallet top-up checkout (POST /v1/billing/topup); globals via lambdas.
+app.include_router(
+    build_billing_router(
+        require_tenant=require_tenant,
+        get_wallet=lambda: wallet,
+        get_tenants=lambda: tenants,
+        get_billing_config=lambda: load_config_from_env(),
+    )
+)
 
 
 def _require_session_access(ctx: TenantContext, session_id: str) -> None:
@@ -1769,6 +1843,49 @@ def create_session(
                 "max_concurrent_leases": ctx.max_concurrent_leases,
             },
         )
+    # Prepaid wallet gate: block new leases below the reserve. Ops / OSS /
+    # self-host (wallet off), tenants without wallet activity, and parked-seat
+    # reattach are exempt; running leases are never killed.
+    if wallet is not None and tenant_id:
+        try:
+            balance, has_wallet_activity = wallet.balance_and_activity(tenant_id)
+        except WalletLedgerError as e:
+            logger.warning("wallet unavailable for lease gate: %s", e)
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "ok": False,
+                    "error": "wallet ledger unavailable",
+                    "code": "wallet_unavailable",
+                },
+            ) from e
+        if ctx.shared_pool or has_wallet_activity:
+            # Probe reattach only for enforced tenants (subscription tenants
+            # with no wallet activity skip both the probe and the gate).
+            if not pool.tenant_lease_is_reattach(
+                tenant_id, kind=kind, job_id=job_id, seat_id=body.seat_id
+            ):
+                reserve = (
+                    wallet_rates.min_lease_reserve_micro_usd()
+                    if wallet_rates is not None
+                    else 0
+                )
+                insufficient = (
+                    balance < reserve if reserve > 0 else balance <= 0
+                )
+                if insufficient:
+                    raise HTTPException(
+                        status_code=402,
+                        detail={
+                            "ok": False,
+                            "error": "insufficient balance",
+                            "code": "insufficient_balance",
+                            "balance_micro_usd": balance,
+                            "balance_usd": format_usd(balance),
+                            "reserve_usd": format_usd(reserve),
+                            "topup_endpoint": f"{PUBLIC_BASE}/v1/billing/topup",
+                        },
+                    )
     try:
         info = pool.lease(
             agent_id=body.agent_id,
@@ -2777,7 +2894,35 @@ async def billing_webhook(
         raise HTTPException(status_code=400, detail="webhook missing data.object")
 
     try:
-        if etype == "checkout.session.completed":
+        if etype in (
+            "checkout.session.completed",
+            "checkout.session.async_payment_succeeded",
+        ):
+            meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+            if str(meta.get("kind") or "").strip() == TOPUP_METADATA_KIND:
+                if wallet is None:
+                    raise HTTPException(
+                        status_code=503,
+                        detail={
+                            "ok": False,
+                            "error": "wallet disabled",
+                            "code": "wallet_disabled",
+                        },
+                    )
+                try:
+                    credited = credit_wallet_topup(obj, wallet=wallet, tenants=reg)
+                except BillingError as e:
+                    raise HTTPException(status_code=400, detail=str(e)) from e
+                if credited is None:
+                    return {"ok": True, "credited": False}
+                return {
+                    "ok": True,
+                    "tenant_id": credited.tenant_id,
+                    "credited": True,
+                    "amount_cents": obj.get("amount_total"),
+                }
+            if etype != "checkout.session.completed":
+                return {"ok": True, "ignored": etype}
             tenant = provision_from_checkout_session(
                 obj, registry=reg, seats_snapshot=pool.list_seats()
             )

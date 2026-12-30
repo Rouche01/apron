@@ -18,13 +18,10 @@ from typing import Any
 import pytest
 
 # Import app only after inventory + recording paths are set (module loads at import).
-_GATEWAY_DIR = Path(__file__).resolve().parent
+_GATEWAY_DIR = Path(__file__).resolve().parent.parent
 os.environ.setdefault("WORKER_INVENTORY_PATH", str(_GATEWAY_DIR / "workers.json"))
 os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
-os.environ.setdefault(
-    "RECORDING_DIR", str(_GATEWAY_DIR / ".pytest_recordings_video")
-)
 
 from fastapi.testclient import TestClient  # noqa: E402
 

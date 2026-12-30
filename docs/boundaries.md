@@ -8,10 +8,10 @@ Status: **product boundary** (2026-12-27). Read this before adding UI/admin feat
 
 | Surface | Owner | Purpose |
 |---|---|---|
-| `/v1` HTTP API | **this repo** | Stable contract for agents, MCP/client packages, and `apron-web` — sessions, seats, workspaces, recordings, `preserve_state`, watch-control, health/ready, usage metering (`GET /v1/usage`), billing/tenant provisioning endpoints |
+| `/v1` HTTP API | **this repo** | Stable contract for agents, MCP/client packages, and `apron-web` — sessions, seats, workspaces, recordings, `preserve_state`, watch-control, health/ready, usage metering (`GET /v1/usage`), prepaid wallet (`GET /v1/wallet`, `POST /v1/billing/topup`, 402 `insufficient_balance`), billing/tenant provisioning endpoints |
 | `/admin` Admin UI | **this repo** | **Internal operator console** for hosted ops and self-host operators: seats/leases, workspaces/artifacts, recordings, watch-control, create/fork/delete workspace, health, read-only system info. Token-gated, same-origin; disable with `ADMIN_UI=0` |
 | Hosted web app (`apron-web`) | **separate repo** | Marketing/pricing pages, signup & customer login, checkout, wallet top-up UI + balance/transactions display, customer account, API key creation/rotation UI, usage/invoice display, Stripe customer portal link, support/docs UX — calls `/v1` |
-| Metering/billing backend | **this repo (partial)** | Usage ledger (`gateway/usage.py`, opt-in `USAGE_ENABLED=1`) + additive `GET /v1/usage` are **implemented** (`docs/metering-plan.md` §1–§3). Planned (locked 2026-12-29): gateway owns prepaid wallet mechanics — wallet ledger, usage charging, low-balance/402 enforcement, one-off Stripe Checkout top-ups + webhook credit, minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`); `apron-web` owns customer wallet/pricing/checkout UI. Park policy/per-tenant TTL and wallet implementation remain pending |
+| Metering/billing backend | **this repo (implemented)** | Usage ledger (`gateway/usage.py`, opt-in `USAGE_ENABLED=1`) + additive `GET /v1/usage`, park policy/per-tenant `parked_ttl_sec`, and the prepaid wallet (`gateway/wallet.py` ledger, `gateway/wallet_rating.py` charging, `gateway/wallet_topup.py` webhook credit): charge from usage, low-balance flag/warning, lease enforcement (`402 insufficient_balance`), one-off Stripe Checkout top-ups (`POST /v1/billing/topup`), minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`) — see `docs/metering-plan.md` §6–§9 and `docs/v1.md` **Wallet (prepaid)**. `apron-web` owns customer wallet/pricing/checkout UI (balance/low-balance display, top-up buttons, receipts) |
 
 ## Roles
 
@@ -38,7 +38,7 @@ Status: **product boundary** (2026-12-27). Read this before adding UI/admin feat
 
 ## Explicit non-goals for now (revisit with a dedicated plan)
 
-- **Customer-facing payment/wallet/usage UI** in this repo (pricing pages, top-up buttons, wallet/transactions display, checkout/portal UX) — belongs in `apron-web`; gateway only exposes the wallet/top-up/usage APIs. **Postpaid Stripe meters, monthly usage caps and park auto-recycle-at-grace defaults** are deferred (wallet balance is the spending limit). The usage ledger + `GET /v1/usage` are implemented; prepaid wallet + park policy/per-tenant TTL are planned (`docs/metering-plan.md` §6–§9).
+- **Customer-facing payment/wallet/usage UI** in this repo (pricing pages, top-up buttons, wallet/transactions display, balance/low-balance display, receipts, checkout/portal UX) — belongs in `apron-web`; gateway only exposes the wallet/top-up/usage APIs and does the ledger/charging/enforcement. **Postpaid Stripe meters, monthly usage caps and park auto-recycle-at-grace defaults** are deferred (wallet balance is the spending limit; opt-in grace recycle via `parked_ttl_sec: 300`). Usage ledger + `GET /v1/usage`, park policy/per-tenant TTL, and the prepaid wallet are implemented (`docs/metering-plan.md` §6–§9).
 - **Customer portal / tenant self-service UI** inside `/admin`.
 - **Hosted tenant CRUD / API key management UI** in `/admin` (operator uses `/v1` or a future admin API; `apron-web` drives customer-facing key UI via `/v1`).
 - **Editable settings store / worker-inventory editing UI** in `/admin` (env/Compose/k3s remains the control plane; a read-only System/Settings view is in scope).

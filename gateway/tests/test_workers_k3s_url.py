@@ -88,7 +88,7 @@ def test_k3s_desktop_url_accepts_watch_token_preserving_query(monkeypatch):
 
 
 def test_desktop_template_has_ingress_novnc_only():
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     raw = (root / "deploy" / "k3s" / "desktop-burst-job.yaml.template").read_text(
         encoding="utf-8"
     )

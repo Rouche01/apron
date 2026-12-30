@@ -2,6 +2,7 @@
 /.pi
 **/__pycache__/
 **/.venv/
+.venv-test/
 *.pyc
 .env
 .env.*

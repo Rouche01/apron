@@ -12,24 +12,20 @@ from pathlib import Path
 
 import pytest
 
-_GATEWAY_DIR = Path(__file__).resolve().parent
+_GATEWAY_DIR = Path(__file__).resolve().parent.parent
 os.environ.setdefault("WORKER_INVENTORY_PATH", str(_GATEWAY_DIR / "workers.json"))
 os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
-os.environ.setdefault(
-    "RECORDING_DIR", str(_GATEWAY_DIR / ".pytest_recordings_seat_state")
-)
-os.environ.setdefault(
-    "WORKSPACE_DIR", str(_GATEWAY_DIR / ".pytest_workspaces_seat_state")
-)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
-from lease_state import LeaseStateStore  # noqa: E402
+from lease_state import (
+    LeaseStateRow,  # noqa: E402
+    LeaseStateStore,  # noqa: E402
+)
 from pool import SeatStateExport, SessionPool  # noqa: E402
-from lease_state import LeaseStateRow  # noqa: E402
 from tenancy import TenantRegistry  # noqa: E402
 from workers.base import LiveBurstWorker  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402

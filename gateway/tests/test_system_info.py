@@ -9,16 +9,10 @@ from pathlib import Path
 
 import pytest
 
-_GATEWAY_DIR = Path(__file__).resolve().parent
+_GATEWAY_DIR = Path(__file__).resolve().parent.parent
 os.environ.setdefault("WORKER_INVENTORY_PATH", str(_GATEWAY_DIR / "workers.json"))
 os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
-os.environ.setdefault(
-    "RECORDING_DIR", str(_GATEWAY_DIR / ".pytest_recordings_system_info")
-)
-os.environ.setdefault(
-    "WORKSPACE_DIR", str(_GATEWAY_DIR / ".pytest_workspaces_system_info")
-)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -40,6 +34,7 @@ EXPECTED_GROUPS = [
     "burst",
     "admin",
     "billing",
+    "wallet",
 ]
 
 EXPECTED_KEYS = {
@@ -124,6 +119,14 @@ EXPECTED_KEYS = {
     "STRIPE_PRICE_PRO",
     "BILLING_DEFAULT_RECORDING_BYTES",
     "billing_complete",
+    # wallet
+    "WALLET_ENABLED",
+    "WALLET_RATE_DESKTOP_USD_PER_HOUR",
+    "WALLET_RATE_PHONE_USD_PER_HOUR",
+    "WALLET_RATE_STORAGE_USD_PER_GB_MONTH",
+    "WALLET_LOW_BALANCE_USD",
+    "WALLET_MIN_LEASE_RESERVE_USD",
+    "WALLET_CHARGE_INTERVAL_SEC",
 }
 
 SECRET_KEYS = {
@@ -663,6 +666,87 @@ def test_system_info_copyable_only_for_urls_and_price_ids(
     assert copyable == expected
     for key in ("SESSION_TTL_SEC", "PARKED_TTL_SEC", "ADMIN_UI", "COMPUTER_API_TOKEN", "TENANTS_PATH"):
         assert "copyable" not in entries[key], key
+
+
+def test_system_info_wallet_settings(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    wallet_env = (
+        "WALLET_ENABLED",
+        "WALLET_RATE_DESKTOP_USD_PER_HOUR",
+        "WALLET_RATE_PHONE_USD_PER_HOUR",
+        "WALLET_RATE_STORAGE_USD_PER_GB_MONTH",
+        "WALLET_LOW_BALANCE_USD",
+        "WALLET_MIN_LEASE_RESERVE_USD",
+        "WALLET_CHARGE_INTERVAL_SEC",
+    )
+    for name in wallet_env:
+        monkeypatch.delenv(name, raising=False)
+
+    data = client.get("/v1/system-info").json()
+    group = next(g for g in data["groups"] if g["id"] == "wallet")
+    assert group["label"] == "Prepaid wallet"
+    assert [s["key"] for s in group["settings"]] == list(wallet_env)
+
+    settings = _settings(data)
+    assert settings["WALLET_ENABLED"]["value"] is False
+    assert settings["WALLET_ENABLED"]["default"] is False
+    assert settings["WALLET_RATE_DESKTOP_USD_PER_HOUR"]["value"] == 0
+    assert settings["WALLET_RATE_DESKTOP_USD_PER_HOUR"]["default"] == 0
+    assert settings["WALLET_RATE_PHONE_USD_PER_HOUR"]["value"] == 0
+    assert settings["WALLET_RATE_STORAGE_USD_PER_GB_MONTH"]["value"] == 0
+    assert settings["WALLET_LOW_BALANCE_USD"]["value"] == 1
+    assert settings["WALLET_LOW_BALANCE_USD"]["default"] == 1
+    assert settings["WALLET_LOW_BALANCE_USD"]["unit"] == "USD"
+    assert settings["WALLET_MIN_LEASE_RESERVE_USD"]["value"] == 0
+    assert settings["WALLET_CHARGE_INTERVAL_SEC"]["value"] == 60
+    assert settings["WALLET_CHARGE_INTERVAL_SEC"]["default"] == 60
+    assert settings["WALLET_CHARGE_INTERVAL_SEC"]["unit"] == "sec"
+    for name in wallet_env:
+        entry = settings[name]
+        assert entry["value_kind"] == "value"
+        assert entry["source"] == "default"
+        assert entry["restart_required"] is True
+        assert "secret" not in entry
+
+    monkeypatch.setenv("WALLET_ENABLED", "true")
+    monkeypatch.setenv("WALLET_RATE_DESKTOP_USD_PER_HOUR", "0.05")
+    monkeypatch.setenv("WALLET_RATE_PHONE_USD_PER_HOUR", "0.02")
+    monkeypatch.setenv("WALLET_RATE_STORAGE_USD_PER_GB_MONTH", "0.10")
+    monkeypatch.setenv("WALLET_LOW_BALANCE_USD", "2.50")
+    monkeypatch.setenv("WALLET_MIN_LEASE_RESERVE_USD", "5")
+    monkeypatch.setenv("WALLET_CHARGE_INTERVAL_SEC", "30")
+    settings = _settings(client.get("/v1/system-info").json())
+    assert settings["WALLET_ENABLED"]["value"] is True
+    assert settings["WALLET_ENABLED"]["source"] == "env"
+    assert settings["WALLET_RATE_DESKTOP_USD_PER_HOUR"]["value"] == 0.05
+    assert settings["WALLET_RATE_PHONE_USD_PER_HOUR"]["value"] == 0.02
+    assert settings["WALLET_RATE_STORAGE_USD_PER_GB_MONTH"]["value"] == 0.1
+    assert settings["WALLET_LOW_BALANCE_USD"]["value"] == 2.5
+    assert settings["WALLET_MIN_LEASE_RESERVE_USD"]["value"] == 5
+    assert settings["WALLET_CHARGE_INTERVAL_SEC"]["value"] == 30
+    for name in wallet_env:
+        entry = settings[name]
+        assert entry["source"] == "env"
+        assert entry["restart_required"] is True
+    # Defaults stay pinned to the rating module defaults under env overrides.
+    assert settings["WALLET_RATE_DESKTOP_USD_PER_HOUR"]["default"] == 0
+    assert settings["WALLET_LOW_BALANCE_USD"]["default"] == 1
+    assert settings["WALLET_CHARGE_INTERVAL_SEC"]["default"] == 60
+
+    for raw, expected in (("0", False), ("off", False), ("on", True)):
+        monkeypatch.setenv("WALLET_ENABLED", raw)
+        entry = _settings(client.get("/v1/system-info").json())["WALLET_ENABLED"]
+        assert entry["value"] is expected, raw
+        assert entry["source"] == "env"
+
+    monkeypatch.setenv("WALLET_CHARGE_INTERVAL_SEC", "0")
+    assert (
+        _settings(client.get("/v1/system-info").json())["WALLET_CHARGE_INTERVAL_SEC"][
+            "value"
+        ]
+        == 1
+    )
 
 
 def test_system_info_usage_warm_and_concurrency_settings(
