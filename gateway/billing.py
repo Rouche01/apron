@@ -30,6 +30,16 @@ API_KEY_PREFIX = "cwa_"
 # Fair-use recording storage for Stripe-provisioned tenants (0 = unlimited).
 DEFAULT_RECORDING_BYTES = 524_288_000  # 500 MiB
 
+# One-off prepaid wallet top-up (Checkout mode=payment, inline price_data so no
+# Stripe price ids are needed). Range: $1.00 .. $1000.00 in cents.
+TOPUP_MIN_CENTS = 100
+TOPUP_MAX_CENTS = 100_000
+TOPUP_CURRENCY = "usd"
+TOPUP_PRODUCT_NAME = "Apron credit"
+# Checkout metadata marker separating wallet top-ups from subscription signups
+# on the shared checkout.session.* webhook events.
+TOPUP_METADATA_KIND = "wallet_topup"
+
 
 class BillingError(Exception):
     """Base billing failure."""
@@ -92,6 +102,9 @@ class BillingConfig:
     portal_return_url: str
     api_base: str = STRIPE_API_BASE
     timeout_sec: float = 30.0
+    # Wallet top-up return pages (optional; fall back to signup URLs).
+    topup_success_url: str | None = None
+    topup_cancel_url: str | None = None
 
 
 def billing_enabled() -> bool:
@@ -114,12 +127,16 @@ def load_config_from_env() -> BillingConfig | None:
             "BILLING_CANCEL_URL, BILLING_PORTAL_RETURN_URL)"
         )
         return None
+    topup_success = os.environ.get("BILLING_TOPUP_SUCCESS_URL", "").strip() or None
+    topup_cancel = os.environ.get("BILLING_TOPUP_CANCEL_URL", "").strip() or None
     return BillingConfig(
         secret_key=secret,
         webhook_secret=webhook,
         success_url=success,
         cancel_url=cancel,
         portal_return_url=portal,
+        topup_success_url=topup_success,
+        topup_cancel_url=topup_cancel,
     )
 
 
@@ -151,6 +168,17 @@ def list_plans() -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def validate_topup_amount_cents(amount_cents: Any) -> int:
+    """Return ``amount_cents`` when it is an int inside the top-up range."""
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
+        raise BillingError("amount_cents must be an integer")
+    if not TOPUP_MIN_CENTS <= amount_cents <= TOPUP_MAX_CENTS:
+        raise BillingError(
+            f"amount_cents must be between {TOPUP_MIN_CENTS} and {TOPUP_MAX_CENTS}"
+        )
+    return amount_cents
 
 
 def generate_api_key() -> str:
@@ -299,6 +327,45 @@ class StripeClient:
             "metadata[plan]": plan.id,
             "subscription_data[metadata][plan]": plan.id,
         }
+        session = self._form_post("/checkout/sessions", data)
+        if not session.get("id") or not session.get("url"):
+            raise StripeAPIError("checkout session missing id/url")
+        return session
+
+    def create_topup_checkout_session(
+        self,
+        *,
+        tenant_id: str,
+        amount_cents: int,
+        customer_id: str | None = None,
+        customer_email: str | None = None,
+    ) -> dict[str, Any]:
+        """One-off prepaid wallet top-up (Checkout ``mode=payment``).
+
+        Inline ``price_data`` so operators need no Stripe price ids; the
+        webhook credits the wallet from ``amount_total`` when paid.
+        """
+        tid = (tenant_id or "").strip()
+        if not tid:
+            raise BillingError("tenant_id required for topup checkout")
+        amount = validate_topup_amount_cents(amount_cents)
+        data = {
+            "mode": "payment",
+            "success_url": self._config.topup_success_url or self._config.success_url,
+            "cancel_url": self._config.topup_cancel_url or self._config.cancel_url,
+            "line_items[0][price_data][currency]": TOPUP_CURRENCY,
+            "line_items[0][price_data][product_data][name]": TOPUP_PRODUCT_NAME,
+            "line_items[0][price_data][unit_amount]": str(amount),
+            "line_items[0][quantity]": "1",
+            "metadata[tenant_id]": tid,
+            "metadata[kind]": TOPUP_METADATA_KIND,
+        }
+        cid = (customer_id or "").strip()
+        email = (customer_email or "").strip()
+        if cid:
+            data["customer"] = cid
+        elif email:
+            data["customer_email"] = email
         session = self._form_post("/checkout/sessions", data)
         if not session.get("id") or not session.get("url"):
             raise StripeAPIError("checkout session missing id/url")

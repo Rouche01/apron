@@ -32,6 +32,7 @@ from abuse import (
     SlidingWindowLimiter,
 )
 from billing import (
+    TOPUP_METADATA_KIND,
     BillingError,
     InsufficientSeats,
     StripeAPIError,
@@ -53,6 +54,7 @@ from pool import SeatPinError, SeatStateExport, SessionPool, WorkspaceStatus
 from providers import registered_names
 from providers.base import CloudPhoneProviderError
 from recording import RecordingQuotaExceeded, RecordingStore, resolve_record_flag
+from routes.billing import build_billing_router
 from routes.wallet import build_wallet_router
 from system_info import get_system_info
 from tenancy import (
@@ -65,6 +67,7 @@ from tenancy import (
 from usage import MeterRules, UsageLedger, build_usage_report
 from wallet import WalletLedger, WalletLedgerError, format_usd
 from wallet_rating import WalletRates, charge_due
+from wallet_topup import credit_wallet_topup
 from watch_auth import (
     DEFAULT_CONTROL_CODE_TTL_SEC,
     DEFAULT_CONTROL_TTL_SEC,
@@ -598,6 +601,16 @@ app.include_router(
         require_tenant=require_tenant,
         get_wallet=lambda: wallet,
         get_rates=lambda: wallet_rates,
+    )
+)
+
+# Prepaid wallet top-up checkout (POST /v1/billing/topup); globals via lambdas.
+app.include_router(
+    build_billing_router(
+        require_tenant=require_tenant,
+        get_wallet=lambda: wallet,
+        get_tenants=lambda: tenants,
+        get_billing_config=lambda: load_config_from_env(),
     )
 )
 
@@ -2881,7 +2894,35 @@ async def billing_webhook(
         raise HTTPException(status_code=400, detail="webhook missing data.object")
 
     try:
-        if etype == "checkout.session.completed":
+        if etype in (
+            "checkout.session.completed",
+            "checkout.session.async_payment_succeeded",
+        ):
+            meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+            if str(meta.get("kind") or "").strip() == TOPUP_METADATA_KIND:
+                if wallet is None:
+                    raise HTTPException(
+                        status_code=503,
+                        detail={
+                            "ok": False,
+                            "error": "wallet disabled",
+                            "code": "wallet_disabled",
+                        },
+                    )
+                try:
+                    credited = credit_wallet_topup(obj, wallet=wallet, tenants=reg)
+                except BillingError as e:
+                    raise HTTPException(status_code=400, detail=str(e)) from e
+                if credited is None:
+                    return {"ok": True, "credited": False}
+                return {
+                    "ok": True,
+                    "tenant_id": credited.tenant_id,
+                    "credited": True,
+                    "amount_cents": obj.get("amount_total"),
+                }
+            if etype != "checkout.session.completed":
+                return {"ok": True, "ignored": etype}
             tenant = provision_from_checkout_session(
                 obj, registry=reg, seats_snapshot=pool.list_seats()
             )
