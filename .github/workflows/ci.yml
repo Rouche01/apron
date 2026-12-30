@@ -21,19 +21,19 @@ jobs:
           cache: pip
           cache-dependency-path: gateway/requirements-dev.txt
 
-      - name: Install deps
-        run: pip install -r requirements-dev.txt
+      - name: Create .venv-test + install deps (matches pyrightconfig.json)
+        working-directory: .
+        run: |
+          python -m venv .venv-test
+          .venv-test/bin/pip install -r gateway/requirements-dev.txt
 
       - name: Ruff import order
-        run: ruff check .
-
-      - name: Venv for pyright (matches pyrightconfig.json)
         working-directory: .
-        run: python -m venv --system-site-packages .venv-test
+        run: .venv-test/bin/ruff check gateway
 
       - name: Pyright type check
         working-directory: .
-        run: pyright
+        run: .venv-test/bin/pyright
 
       - name: Pytest (gateway unit tests)
         env:
@@ -41,7 +41,7 @@ jobs:
           REQUIRE_WORKER_INVENTORY: "1"
           COMPUTER_API_TOKEN: ""
           RECORDING_DIR: ${{ runner.temp }}/recordings
-        run: python -m pytest tests -q
+        run: ../.venv-test/bin/python -m pytest tests -q
 
   compose-security:
     name: Hosted compose security check
