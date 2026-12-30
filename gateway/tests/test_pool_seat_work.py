@@ -112,7 +112,7 @@ def test_burst_default_inject_without_request(monkeypatch):
 def test_desktop_burst_template_has_seat_work_placeholder():
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     template = root / "deploy" / "k3s" / "desktop-burst-job.yaml.template"
     text = template.read_text(encoding="utf-8")
     assert "SEAT_WORK_MAX_BYTES" in text

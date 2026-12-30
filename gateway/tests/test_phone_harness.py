@@ -17,7 +17,7 @@ from providers.base import (
 )
 from providers.phone_harness import PhoneHarnessProvider, PROVIDER_NAME
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+FIXTURES = Path(__file__).resolve().parent.parent / "providers" / "fixtures"
 
 
 def _load(name: str) -> dict:
