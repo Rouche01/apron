@@ -219,7 +219,7 @@ Use a negative amount to debit (e.g. reversing a bad credit). The key must be un
 ### Known caveats
 
 - **Single-writer ledger, blocking read on the async webhook:** `wallet.jsonl` assumes one gateway writer (same as the usage ledger). `billing_webhook` is `async` but `credit_wallet_topup` → `wallet.append` does a blocking full-file dedupe read under the ledger lock on the event loop — a large ledger briefly stalls other requests. Multi-replica gateways need a shared store first (see [metering-plan.md](metering-plan.md) §9).
-- **Activity-based gating vs plan flip:** the lease gate enforces any `shared_pool` tenant *and* any tenant that has **any** wallet row, so flipping a tenant from PAYG to a subscription plan does **not** un-gate it. To un-gate a non-shared tenant, credit the balance above the reserve (manual `adjust`) or remove that tenant's rows from `wallet.jsonl` while the gateway is stopped; a tenant with no wallet rows is never gated.
+- **Activity-based gating vs plan flip:** the lease gate enforces any `shared_pool` tenant *and* any tenant that has **any** wallet row, so flipping a tenant from PAYG to a subscription plan does **not** un-gate it. To un-gate a non-shared tenant, credit the balance above the reserve (manual `adjust`); only as a last resort (the ledger is append-only — never hand-edit to change a balance) remove that tenant's rows from `wallet.jsonl` while the gateway is stopped. A tenant with no wallet rows is never gated.
 - **Per-tenant `parked_ttl_sec` vs plan flip:** the TTL is resolved at lease/acquire time and stored on the slot, so a tenant/plan TTL change applies to new leases; already-parked seats keep the TTL they were parked with until recycled.
 - **Storage charges are 0:** the usage `snapshot_storage` producer is not wired into the reaper yet, so `storage_bytes` on charge rows is `0`. Rates are estimates until numeric `WALLET_RATE_*` values are set.
 - **Zero-reserve default:** `WALLET_MIN_LEASE_RESERVE_USD` defaults to `0` (= refuse only at balance `<= 0`); set it to at least a minute of the desktop rate in production.
@@ -289,7 +289,7 @@ Journals are **not** video: `meta.json`, `events.jsonl`, `frames/*.png`, plus `_
 | `local` | Volume `gateway_recordings` (or `RECORDING_DIR`) — especially `**/meta.json`, `**/events.jsonl`, `_sessions/` | `frames/` (large; skip if meta+events enough for audit) |
 | `s3` | Bucket versioning / provider snapshot on `{RECORDING_S3_PREFIX}/` | Same; frames dominate size |
 
-Also back up **config**: `tenants.json`, inventory JSON, `.env` (secrets store — not git).
+Also back up **config**: `tenants.json`, inventory JSON, `.env` (secrets store — not git), and the `$USAGE_DIR` ledgers (`usage.jsonl`, `wallet.jsonl` — prepaid balances exist only here).
 
 ### Backup (local volume)
 
@@ -338,6 +338,7 @@ Before calling hosted beta “ops-ready”:
 - [ ] Deploy + upgrade + rollback exercised once on the real host
 - [ ] Capacity playbook understood (503 vs 429)
 - [ ] Recording backup job exists (local cron or S3 versioning)
+- [ ] Wallet + usage ledger backups exist (`$USAGE_DIR/usage.jsonl`, `wallet.jsonl`)
 - [ ] Worker `:8000` not on the public face; only gateway + Watch via proxy  
 - [ ] `scripts/hosted-security-check.sh` passes (compose + override)  
 - [ ] Ops / tenant token rotation exercised once — [hosted-security.md](hosted-security.md)

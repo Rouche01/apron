@@ -729,7 +729,7 @@ def test_system_info_wallet_settings(
         entry = settings[name]
         assert entry["source"] == "env"
         assert entry["restart_required"] is True
-    # Defaults stay pinned to the rating module constants under env overrides.
+    # Defaults stay pinned to the rating module defaults under env overrides.
     assert settings["WALLET_RATE_DESKTOP_USD_PER_HOUR"]["default"] == 0
     assert settings["WALLET_LOW_BALANCE_USD"]["default"] == 1
     assert settings["WALLET_CHARGE_INTERVAL_SEC"]["default"] == 60

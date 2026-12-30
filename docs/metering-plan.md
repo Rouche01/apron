@@ -172,9 +172,10 @@ payments** (Checkout `mode=payment`) and webhooks — not postpaid metered invoi
   creates a Stripe Checkout one-off payment (`mode=payment`, inline `price_data`, product
   "Apron credit", `amount_cents` 100..100000, metadata `tenant_id`/`kind=wallet_topup`); the
   signed webhook (`checkout.session.completed` **and** `checkout.session.async_payment_succeeded`,
-  `payment_status == "paid"` only) credits the wallet idempotently by session id. Unknown
-  tenant / bad metadata → 400, wallet disabled → 503. Customer UI (top-up buttons, balance,
-  receipts) lives in `apron-web`.
+  `payment_status == "paid"` only) credits the wallet idempotently by session id. In the
+  webhook, unknown tenant / bad metadata → 400 and wallet disabled → 503; the top-up route
+  itself returns 404 `wallet_disabled`. Customer UI (top-up buttons, balance, receipts) lives
+  in `apron-web`.
 - **No new secrets:** reuse `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`; optional
   `BILLING_TOPUP_SUCCESS_URL` / `BILLING_TOPUP_CANCEL_URL` override the Checkout return pages.
   Postpaid Stripe meters/usage records and monthly usage caps are deferred (postpaid/invoice tier
