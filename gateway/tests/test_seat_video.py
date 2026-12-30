@@ -26,6 +26,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 import seat_video  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
@@ -111,9 +112,9 @@ def _install_fake_video(
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    monkeypatch.setattr(app_mod, "recordings", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
-    monkeypatch.setattr(app_mod, "tenants", None)
+    monkeypatch.setattr(runtime, "recordings", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "tenants", None)
 
     pool = SessionPool(
         [
@@ -127,7 +128,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     monkeypatch.setattr(pool, "proxy_get", lambda *a, **k: (200, {"image": "YQ=="}))
     monkeypatch.setattr(pool, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     monkeypatch.setattr(
@@ -406,9 +407,9 @@ def test_lease_ttl_expire_parks_and_pulls(client):
 
 def test_phone_record_video_non_fatal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    monkeypatch.setattr(app_mod, "recordings", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
-    monkeypatch.setattr(app_mod, "tenants", None)
+    monkeypatch.setattr(runtime, "recordings", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "tenants", None)
     pool = SessionPool(
         [
             WorkerSpec(
@@ -421,7 +422,7 @@ def test_phone_record_video_non_fatal(monkeypatch: pytest.MonkeyPatch, tmp_path:
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     monkeypatch.setattr(pool, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     fake = _install_fake_video(monkeypatch)
     tc = TestClient(app_mod.app)
@@ -457,10 +458,10 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         encoding="utf-8",
     )
     reg = TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    monkeypatch.setattr(app_mod, "recordings", store)
+    monkeypatch.setattr(runtime, "recordings", store)
 
     pool = SessionPool(
         [
@@ -480,7 +481,7 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     monkeypatch.setattr(pool, "reset_worker", lambda url, hard=True: None)
     monkeypatch.setattr(
         pool,
@@ -535,12 +536,12 @@ def test_quota_blocks_video_and_notes_error(tmp_path: Path, monkeypatch: pytest.
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(app_mod, "tenants", TenantRegistry.from_path(tenants_path))
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", TenantRegistry.from_path(tenants_path))
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     store = RecordingStore(
         tmp_path / "rec", ttl_sec=3600, quota_bytes_by_tenant={"acme": 512}
     )
-    monkeypatch.setattr(app_mod, "recordings", store)
+    monkeypatch.setattr(runtime, "recordings", store)
     pool = SessionPool(
         [
             WorkerSpec(
@@ -553,7 +554,7 @@ def test_quota_blocks_video_and_notes_error(tmp_path: Path, monkeypatch: pytest.
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     monkeypatch.setattr(pool, "reset_worker", lambda url, hard=True: None)
     monkeypatch.setattr(
         pool,

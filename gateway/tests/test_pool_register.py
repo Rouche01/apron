@@ -15,6 +15,9 @@ class FakeWorkerFactory:
         self.spawned: list[str] = []
         self.destroyed: list[str] = []
 
+    def list_live(self) -> list:
+        return []
+
     def spawn(self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None) -> SpawnedWorker:
         self.spawned.append(seat_id)
         return SpawnedWorker(

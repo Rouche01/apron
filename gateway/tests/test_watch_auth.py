@@ -22,6 +22,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 from inventory import WorkerSpec, with_vnc_view_defaults  # noqa: E402
 from lease_state import LeaseStateRow, LeaseStateStore  # noqa: E402
 from pool import SessionPool  # noqa: E402
@@ -37,7 +38,7 @@ from watch_auth import (  # noqa: E402
     scrub_vnc_url,
     watch_url_with_token,
 )
-from workers.base import SpawnedWorker  # noqa: E402
+from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
 
 DESK1_VNC = with_vnc_view_defaults("https://desk1.hsv/vnc.html")
 DESK2_VNC = with_vnc_view_defaults("http://localhost:6082/vnc.html")
@@ -66,6 +67,9 @@ class FakeWorkerFactory:
 
     def destroy(self, handle: str) -> None:
         self.destroyed.append(handle)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
 
 
 class FakeWorker:
@@ -162,12 +166,12 @@ def _token_from_url(url: str) -> tuple[str | None, str | None, dict[str, list[st
 @pytest.fixture
 def watch_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
-    monkeypatch.setattr(app_mod, "tenants", None)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "tenants", None)
     pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     fake = FakeWorker()
     monkeypatch.setattr(pool, "proxy_post", fake.proxy_post)
     monkeypatch.setattr(pool, "proxy_get", fake.proxy_get)
@@ -584,6 +588,7 @@ def test_watch_control_arm_disable_hash_expiry_and_audit(watch_client, caplog):
     lease = r.json()
     sid = lease["session_id"]
     lease_exp = parse_utc(lease["expires_at"])
+    assert lease_exp is not None
 
     arm = c.post(
         f"/v1/sessions/{sid}/watch-control",
@@ -752,8 +757,8 @@ def test_watch_control_tenant_session_and_kind_checks(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(app_mod, "tenants", TenantRegistry.from_path(tenants_path))
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", TenantRegistry.from_path(tenants_path))
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     acme = {"Authorization": "Bearer key-acme"}
     beta = {"Authorization": "Bearer key-beta"}
     ops = {"Authorization": "Bearer ops-token"}

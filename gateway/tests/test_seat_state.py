@@ -20,6 +20,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from lease_state import (
     LeaseStateRow,  # noqa: E402
@@ -27,7 +28,7 @@ from lease_state import (
 )
 from pool import SeatStateExport, SessionPool  # noqa: E402
 from tenancy import TenantRegistry  # noqa: E402
-from workers.base import LiveBurstWorker  # noqa: E402
+from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402
 
 TAR = b"fake-firefox-tar-bytes"
@@ -196,12 +197,12 @@ def _wait_free(client: TestClient, pool: SessionPool, want: int = 2) -> None:
 @pytest.fixture
 def seat_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = WorkspaceStore(tmp_path / "ws", ttl_sec=3600, max_bytes=50_000)
-    monkeypatch.setattr(app_mod, "workspaces", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
-    monkeypatch.setattr(app_mod, "tenants", None)
+    monkeypatch.setattr(runtime, "workspaces", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "tenants", None)
 
     pool = _new_pool()
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     fake = FakeWorker()
     monkeypatch.setattr(pool, "proxy_post", fake.proxy_post)
     monkeypatch.setattr(pool, "proxy_get", fake.proxy_get)
@@ -485,8 +486,8 @@ def test_tenant_cannot_restore_or_export_foreign_workspace(
         encoding="utf-8",
     )
     reg = TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
 
     wid = store.create(tenant_id="acme", label="acme-secret")["id"]
     store.put_seat_state(wid, b"acme-cookies")
@@ -523,6 +524,11 @@ def test_burst_adopt_keeps_export_target_then_recycle_exports(
         def __init__(self) -> None:
             self.destroyed: list[str] = []
 
+        def spawn(
+            self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None
+        ) -> SpawnedWorker:
+            raise AssertionError("spawn not expected")
+
         def destroy(self, handle: str) -> None:
             self.destroyed.append(handle)
 
@@ -540,9 +546,9 @@ def test_burst_adopt_keeps_export_target_then_recycle_exports(
             ]
 
     store = WorkspaceStore(tmp_path / "ws", ttl_sec=3600, max_bytes=50_000)
-    monkeypatch.setattr(app_mod, "workspaces", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
-    monkeypatch.setattr(app_mod, "tenants", None)
+    monkeypatch.setattr(runtime, "workspaces", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "tenants", None)
 
     wid = store.create(label="burst-state")["id"]
     lease_store = LeaseStateStore(tmp_path / "state")
@@ -579,7 +585,7 @@ def test_burst_adopt_keeps_export_target_then_recycle_exports(
     assert pool.apply_lease_state()["deferred_burst"] == 1
     stats = pool.reconcile_pool()
     assert stats["adopted"] == 1
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
 
     slot = pool.get_seat("desk-burst-abc")
     assert slot is not None

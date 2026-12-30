@@ -17,6 +17,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 from abuse import RateLimitConfig, SlidingWindowLimiter  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
@@ -166,10 +167,10 @@ DYNAMIC_KEYS = {
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(app_mod, "tenants", None)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "tenants", None)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
     monkeypatch.setattr(
-        app_mod, "rate_limiter", SlidingWindowLimiter(RateLimitConfig())
+        runtime, "rate_limiter", SlidingWindowLimiter(RateLimitConfig())
     )
     return TestClient(app_mod.app)
 
@@ -226,7 +227,7 @@ def test_system_info_ops_auth_disabled_shape(client: TestClient):
 
 
 def test_system_info_ops_token_without_tenancy(client: TestClient, monkeypatch):
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token-test")
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token-test")
     assert client.get("/v1/system-info").status_code == 401
     assert (
         client.get(
@@ -261,10 +262,10 @@ def _tenant_client(
     )
     monkeypatch.setenv("TENANTS_PATH", str(path))
     reg = TenantRegistry.from_path(path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token-test")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token-test")
     monkeypatch.setattr(
-        app_mod,
+        runtime,
         "rate_limiter",
         SlidingWindowLimiter(
             RateLimitConfig(general_rpm=1000, observe_rpm=1000, billing_rpm=1000)
@@ -308,7 +309,7 @@ def test_system_info_secret_redaction_and_canary(
     }
     for key, value in secrets.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(app_mod, "API_TOKEN", secrets["COMPUTER_API_TOKEN"])
+    monkeypatch.setattr(runtime, "API_TOKEN", secrets["COMPUTER_API_TOKEN"])
     monkeypatch.setenv("SECRET_CANARY", "unlisted-zqcanaryeta")
     ops = {"Authorization": f"Bearer {secrets['COMPUTER_API_TOKEN']}"}
 
@@ -332,7 +333,7 @@ def test_system_info_secret_redaction_and_canary(
     # Unset secrets report configured=false / source default, still no value.
     for key in secrets:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
     settings = _settings(client.get("/v1/system-info").json())
     for key in secrets:
         entry = settings[key]
@@ -451,9 +452,9 @@ def test_system_info_env_vs_default_and_booleans(
 def test_system_info_effective_values(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # Effective API token (app_mod.API_TOKEN) drives configured; source follows env.
+    # Effective API token (runtime.API_TOKEN) drives configured; source follows env.
     monkeypatch.delenv("COMPUTER_API_TOKEN", raising=False)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "effective-zqcanarytoken")
+    monkeypatch.setattr(runtime, "API_TOKEN", "effective-zqcanarytoken")
     ops = {"Authorization": "Bearer effective-zqcanarytoken"}
     r = client.get("/v1/system-info", headers=ops)
     entry = _settings(r.json())["COMPUTER_API_TOKEN"]
@@ -476,11 +477,11 @@ def test_system_info_effective_values(
         max_bytes=5555,
         seat_state_max_bytes=777,
     )
-    monkeypatch.setattr(app_mod, "workspaces", ws_store)
+    monkeypatch.setattr(runtime, "workspaces", ws_store)
     rec_store = RecordingStore(tmp_path / "rec", ttl_sec=4321, max_frame_bytes=2222)
-    monkeypatch.setattr(app_mod, "recordings", rec_store)
+    monkeypatch.setattr(runtime, "recordings", rec_store)
     monkeypatch.setattr(
-        app_mod,
+        runtime,
         "rate_limiter",
         SlidingWindowLimiter(
             RateLimitConfig(general_rpm=11, observe_rpm=22, billing_rpm=33)
@@ -492,7 +493,7 @@ def test_system_info_effective_values(
         phone_burst_max=4,
         phone_warm_spawn_max=5,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
 
     settings = _settings(client.get("/v1/system-info", headers=ops).json())
     assert settings["WORKSPACE_TTL_SEC"]["value"] == 1234
@@ -604,7 +605,7 @@ def test_system_info_available_when_admin_ui_disabled(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("ADMIN_UI", "0")
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token-test")
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token-test")
     ops = {"Authorization": "Bearer ops-token-test"}
     assert client.get("/admin").status_code == 404
     assert client.get("/admin/app.js").status_code == 404
@@ -815,7 +816,7 @@ def test_system_info_usage_warm_and_concurrency_settings(
         desktop_warm_min=2,
         phone_warm_min=1,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     settings = _settings(client.get("/v1/system-info").json())
     assert settings["DESKTOP_WARM_MIN"]["value"] == 2
     assert settings["PHONE_WARM_MIN"]["value"] == 1
@@ -827,7 +828,7 @@ def test_system_info_usage_warm_and_concurrency_settings(
         desktop_warm_min=5,
         phone_warm_min=6,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     settings = _settings(client.get("/v1/system-info").json())
     assert settings["DESKTOP_WARM_MIN"]["value"] == 5
     assert settings["PHONE_WARM_MIN"]["value"] == 6

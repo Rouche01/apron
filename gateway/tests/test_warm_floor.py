@@ -403,7 +403,8 @@ def test_phone_physical_not_counted_and_ensure_spawns_provider_slot():
     assert warm[0]["provider"] == "phone-harness"
     assert pool.claimable_free_count_for("phone") == 1
     # Physical phone still free and untouched.
-    assert pool.get_seat("phone1").state == "free"
+    phone1 = pool.get_seat("phone1")
+    assert phone1 is not None and phone1.state == "free"
 
 
 # --- persistence / reconcile ------------------------------------------------
@@ -666,5 +667,6 @@ def test_warm_floor_usage_events_not_ephemeral(tmp_path: Path):
     assert all(e.tenant_id == "payg" for e in events)
     assert all(e.ephemeral is False for e in events)
     # Non-ephemeral recycle returns the spawned seat to free (floor 1 kept).
-    assert pool.get_seat(warm_id).state == "free"
+    recycled = pool.get_seat(warm_id)
+    assert recycled is not None and recycled.state == "free"
     assert f"job-{warm_id}" not in factory.destroyed

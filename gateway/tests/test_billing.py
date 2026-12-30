@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import runtime  # noqa: E402
 from billing import (
     DEFAULT_RECORDING_BYTES,
     BillingDisabled,
@@ -403,10 +404,10 @@ def billing_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
 
     fake = SessionPool(
@@ -427,7 +428,7 @@ def billing_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
     return TestClient(app_mod.app), reg, tenants_path
 
 
@@ -457,7 +458,7 @@ def test_billing_checkout_creates_session(billing_client):
     }
     mock_stripe.close = MagicMock()
 
-    with patch("app.StripeClient", return_value=mock_stripe):
+    with patch("routes.billing.StripeClient", return_value=mock_stripe):
         r = tc.post(
             "/v1/billing/checkout",
             json={"email": "a@example.com", "plan": "starter"},
@@ -520,7 +521,7 @@ def test_billing_webhook_and_reveal_and_portal(billing_client):
         "url": "https://billing.stripe.com/session/bp_route"
     }
     mock_stripe.close = MagicMock()
-    with patch("app.StripeClient", return_value=mock_stripe):
+    with patch("routes.billing.StripeClient", return_value=mock_stripe):
         first = tc.get("/v1/billing/checkout/cs_wh_1")
         assert first.status_code == 200, first.text
         assert first.json()["api_key"] == api_key
@@ -614,7 +615,7 @@ def test_billing_checkout_bad_plan_and_reveal_before_provision(billing_client):
         "metadata": {"plan": "starter"},
     }
     mock_stripe.close = MagicMock()
-    with patch("app.StripeClient", return_value=mock_stripe):
+    with patch("routes.billing.StripeClient", return_value=mock_stripe):
         early = tc.get("/v1/billing/checkout/cs_early")
     assert early.status_code == 404
 
@@ -709,10 +710,10 @@ def test_billing_requires_tenancy(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     import app as app_mod
 
-    monkeypatch.setattr(app_mod, "tenants", None)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", None)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
     tc = TestClient(app_mod.app)
 
@@ -722,7 +723,7 @@ def test_billing_requires_tenancy(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         "url": "https://checkout.stripe.com/c/pay/cs_x",
     }
     mock_stripe.close = MagicMock()
-    with patch("app.StripeClient", return_value=mock_stripe):
+    with patch("routes.billing.StripeClient", return_value=mock_stripe):
         r = tc.post(
             "/v1/billing/checkout",
             json={"email": "a@example.com", "plan": "starter"},

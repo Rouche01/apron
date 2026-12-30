@@ -15,14 +15,15 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402
 
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = WorkspaceStore(tmp_path / "ws", ttl_sec=3600, max_bytes=10_000)
-    monkeypatch.setattr(app_mod, "workspaces", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "workspaces", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
     with TestClient(app_mod.app) as c:
         yield c
 
@@ -36,7 +37,9 @@ def test_workspace_crud_and_fork(client: TestClient):
     assert meta["bytes"] == 0
 
     # put via store (HTTP put of artifacts comes with session export later)
-    app_mod.workspaces.put_artifact(wid, "a.txt", b"hello")
+    store = runtime.workspaces
+    assert store is not None
+    store.put_artifact(wid, "a.txt", b"hello")
 
     g = client.get(f"/v1/workspaces/{wid}")
     assert g.status_code == 200
@@ -74,15 +77,16 @@ def test_workspace_seat_state_metadata_only_and_artifact_route_hidden(
     wid = r.json()["id"]
     assert r.json()["seat_state"] is None
 
-    app_mod.workspaces.put_seat_state(
-        wid, b"tar-bytes", format_version=1, partial=False
-    )
-    app_mod.workspaces.put_artifact(wid, "a.txt", b"hello")
+    store = runtime.workspaces
+    assert store is not None
+    store.put_seat_state(wid, b"tar-bytes", format_version=1, partial=False)
+    store.put_artifact(wid, "a.txt", b"hello")
 
     g = client.get(f"/v1/workspaces/{wid}")
     assert g.status_code == 200
     body = g.json()
-    assert body["seat_state"] == app_mod.workspaces.get(wid)["seat_state"]
+    stored = store.get(wid)
+    assert stored is not None and body["seat_state"] == stored["seat_state"]
     assert body["seat_state"]["bytes"] == len(b"tar-bytes")
     assert body["seat_state"]["sha256"]
     assert body["bytes"] == len(b"tar-bytes") + 5
@@ -106,12 +110,12 @@ def test_workspace_seat_state_metadata_only_and_artifact_route_hidden(
     assert fork.status_code == 200
     fork_id = fork.json()["id"]
     assert fork.json()["seat_state"] == body["seat_state"]
-    got = app_mod.workspaces.get_seat_state(fork_id)
+    got = store.get_seat_state(fork_id)
     assert got is not None and got[0] == b"tar-bytes"
 
     # Deleting the workspace removes the seat-state blob with the prefix.
-    prefix = app_mod.workspaces._resolve_prefix(wid)
+    prefix = store._resolve_prefix(wid)
     assert prefix
     d = client.delete(f"/v1/workspaces/{wid}")
     assert d.status_code == 200
-    assert app_mod.workspaces.blob.get(f"{prefix}seat-state/firefox.tar.gz") is None
+    assert store.blob.get(f"{prefix}seat-state/firefox.tar.gz") is None

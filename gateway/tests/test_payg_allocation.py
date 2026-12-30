@@ -17,6 +17,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from recording import RecordingStore  # noqa: E402
@@ -30,7 +31,7 @@ from tenancy import (  # noqa: E402
     oss_context,
 )
 from usage import UsageLedger  # noqa: E402
-from workers.base import SpawnedWorker  # noqa: E402
+from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
 
 
 def _workers() -> list[WorkerSpec]:
@@ -75,6 +76,9 @@ class FakeWorkerFactory:
     def destroy(self, handle: str) -> None:
         self.destroyed.append(handle)
 
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
+
 
 def _write_tenants(tmp_path: Path, rows: list[dict]) -> Path:
     path = tmp_path / "tenants.json"
@@ -93,12 +97,12 @@ def _patch_app(
 
     path = _write_tenants(tmp_path, rows)
     reg = tenancy_mod.TenantRegistry.from_path(path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
     monkeypatch.setattr(pool, "proxy_get", lambda *a, **k: (200, {"image": "YQ=="}))
     monkeypatch.setattr(pool, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     monkeypatch.setattr(
@@ -320,7 +324,7 @@ def test_shared_pool_burst_api_attribution_and_usage(
     )
     import app as app_mod
 
-    monkeypatch.setattr(app_mod, "usage_ledger", ledger)
+    monkeypatch.setattr(runtime, "usage_ledger", ledger)
     payg = {"Authorization": "Bearer key-payg"}
 
     reserved = tc.post("/v1/sessions", headers=payg, json={"job_id": "j1"})
@@ -491,9 +495,13 @@ def test_authenticate_key_resolves_concurrency(
     assert ctx3 is not None and ctx3.max_concurrent_leases is None  # unlimited
 
     monkeypatch.setenv("TENANT_DEFAULT_MAX_CONCURRENT_LEASES", "7")
-    assert reg.authenticate_key("key-1").max_concurrent_leases == 1  # plan > env
-    assert reg.authenticate_key("key-2").max_concurrent_leases == 5  # explicit > env
-    assert reg.authenticate_key("key-3").max_concurrent_leases == 7  # env default
+    k1 = reg.authenticate_key("key-1")
+    k2 = reg.authenticate_key("key-2")
+    k3 = reg.authenticate_key("key-3")
+    assert k1 is not None and k2 is not None and k3 is not None
+    assert k1.max_concurrent_leases == 1  # plan > env
+    assert k2.max_concurrent_leases == 5  # explicit > env
+    assert k3.max_concurrent_leases == 7  # env default
 
     # Ops / OSS single-token stay unlimited even when env default is set.
     assert ops_context().max_concurrent_leases is None

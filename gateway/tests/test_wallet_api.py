@@ -18,6 +18,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from recording import RecordingStore  # noqa: E402
@@ -96,16 +97,16 @@ def _patch_app(
 
     path = _write_tenants(tmp_path, rows)
     reg = tenancy_mod.TenantRegistry.from_path(path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
-    monkeypatch.setattr(app_mod, "PUBLIC_BASE", "https://gw.example.test")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "PUBLIC_BASE", "https://gw.example.test")
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
-    monkeypatch.setattr(app_mod, "wallet", wallet)
-    monkeypatch.setattr(app_mod, "wallet_rates", rates)
-    monkeypatch.setattr(app_mod, "usage_ledger", UsageLedger(tmp_path / "usage"))
+    monkeypatch.setattr(runtime, "pool", pool)
+    monkeypatch.setattr(runtime, "wallet", wallet)
+    monkeypatch.setattr(runtime, "wallet_rates", rates)
+    monkeypatch.setattr(runtime, "usage_ledger", UsageLedger(tmp_path / "usage"))
     monkeypatch.setattr(pool, "proxy_get", lambda *a, **k: (200, {"image": "YQ=="}))
     monkeypatch.setattr(pool, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     monkeypatch.setattr(
@@ -667,8 +668,8 @@ def test_oss_wallet_endpoint_returns_ops_summary(
     tc, _reg = _patch_app(
         tmp_path, monkeypatch, [PAYG], pool, wallet=wallet, rates=_rates()
     )
-    monkeypatch.setattr(app_mod, "tenants", None)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", None)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     r = tc.get("/v1/wallet", headers=OPS_AUTH)
     assert r.status_code == 200, r.text
     assert r.json()["tenants"][0]["tenant_id"] == "payg"

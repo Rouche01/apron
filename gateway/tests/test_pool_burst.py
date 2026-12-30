@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from inventory import WorkerSpec
 from pool import SessionPool
-from workers.base import SpawnedWorker, WorkerFactoryError
+from workers.base import LiveBurstWorker, SpawnedWorker, WorkerFactoryError
 from workers.disabled import DisabledWorkerFactory
 
 
@@ -34,6 +34,9 @@ class FakeWorkerFactory:
 
     def destroy(self, handle: str) -> None:
         self.destroyed.append(handle)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
 
 
 def _pool(*, burst_max: int = 1, factory=None) -> SessionPool:

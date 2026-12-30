@@ -18,6 +18,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402
@@ -26,8 +27,8 @@ from workspace import WorkspaceStore  # noqa: E402
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = WorkspaceStore(tmp_path / "ws", ttl_sec=3600, max_bytes=50_000)
-    monkeypatch.setattr(app_mod, "workspaces", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "workspaces", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
 
     pool = SessionPool(
         [
@@ -43,7 +44,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     info = pool.lease(kind="desktop")
     assert info is not None
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
 
     png = b"hello-seat"
     export_payload = {
@@ -114,8 +115,8 @@ def _wait_workspace_status(c, sid: str, want: str, *, timeout: float = 2.0) -> d
 def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Pool with a free desktop (and optional phone) for lease-attach tests."""
     store = WorkspaceStore(tmp_path / "ws", ttl_sec=3600, max_bytes=50_000)
-    monkeypatch.setattr(app_mod, "workspaces", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "workspaces", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
 
     pool = SessionPool(
         [
@@ -136,7 +137,7 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", pool)
+    monkeypatch.setattr(runtime, "pool", pool)
 
     seat_bytes = b"from-workspace"
     export_payload = {

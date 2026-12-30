@@ -8,7 +8,7 @@ from pathlib import Path
 from inventory import WorkerSpec
 from lease_state import LeaseStateRow, LeaseStateStore, row_from_slot
 from pool import SessionPool
-from workers.base import SpawnedWorker
+from workers.base import LiveBurstWorker, SpawnedWorker
 
 
 class FakeWorkerFactory:
@@ -28,6 +28,9 @@ class FakeWorkerFactory:
 
     def destroy(self, handle: str) -> None:
         self.destroyed.append(handle)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
 
 
 def _workers() -> list[WorkerSpec]:

@@ -17,6 +17,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from recording import RecordingStore  # noqa: E402
@@ -649,8 +650,8 @@ def api_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
 
     ledger = UsageLedger(tmp_path / "usage")
     # acme: 400s active + 100s parked; beta: 60s active.
@@ -712,7 +713,7 @@ def api_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             workspaces_bytes=0,
         )
     )
-    monkeypatch.setattr(app_mod, "usage_ledger", ledger)
+    monkeypatch.setattr(runtime, "usage_ledger", ledger)
     return TestClient(app_mod.app), ledger
 
 
@@ -795,7 +796,7 @@ def test_usage_api_empty_when_ledger_disabled(api_usage, monkeypatch):
     tc, _ledger = api_usage
     import app as app_mod
 
-    monkeypatch.setattr(app_mod, "usage_ledger", None)
+    monkeypatch.setattr(runtime, "usage_ledger", None)
     r = tc.get(
         "/v1/usage",
         headers={"Authorization": "Bearer key-acme"},

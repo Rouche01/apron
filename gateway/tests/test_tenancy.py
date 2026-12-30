@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import runtime  # noqa: E402
 from inventory import WorkerSpec
 from pool import SessionPool
 from recording import RecordingStore
@@ -168,7 +169,8 @@ def test_upsert_reload_atomic(tmp_path: Path):
     reg.reload()
     assert reg.claimed_seat_ids() == {"desk1", "desk2"}
     assert reg.authenticate_key("key-acme-2") is not None
-    assert reg.get("acme") is not None and reg.get("acme").plan == "pro"
+    acme = reg.get("acme")
+    assert acme is not None and acme.plan == "pro"
 
     # Suspend-style upsert: empty seats/keys still round-trip
     reg.upsert_tenant(
@@ -295,11 +297,11 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     # Reload registry on already-imported app module
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
 
     store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    monkeypatch.setattr(app_mod, "recordings", store)
+    monkeypatch.setattr(runtime, "recordings", store)
 
     fake = SessionPool(
         [
@@ -319,7 +321,7 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
     monkeypatch.setattr(fake, "proxy_get", lambda *a, **k: (200, {"image": "YQ=="}))
     monkeypatch.setattr(fake, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     monkeypatch.setattr(
@@ -405,9 +407,9 @@ def capped_tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
-    monkeypatch.setattr(app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600))
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600))
 
     fake = SessionPool(
         [
@@ -427,7 +429,7 @@ def capped_tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
     monkeypatch.setattr(fake, "proxy_post", lambda *a, **k: (200, {"ok": True}))
     monkeypatch.setattr(
         fake,
