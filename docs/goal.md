@@ -70,6 +70,7 @@ The control plane works; the hosted face is not customer-ready until these are c
 | **Warm-seat economics** | **Open** — the price must cover idle capacity: track seat utilization, size the warm pool from expected concurrency, set park TTL / recycle defaults, and let burst cover peaks |
 | **VM isolation for hosted seats** | **Open** — today hosted is soft isolation on one Compose network. Target: one microVM per seat (Kata / Firecracker on k3s), per-tenant network policy, allowlisted egress |
 | Gateway HA / multi-replica | **Open** — single replica with in-process reaper and a local lease snapshot |
+| **Phone launch parity** | **Open** — phone seats need the desktop launch contract: token-gated Watch, durable workspaces, `record_video` screenrecord, metering/allocation/warm-floor parity verified; `preserve_state` documented exception |
 
 Suggested order: metering + pricing model → per-tenant network isolation → microVM seats → multi-replica gateway.
 
@@ -109,8 +110,17 @@ Tracked as todos in `.pi/plans/public-launch.md`.
 - [ ] pi + MCP demo — resume-after-park walkthrough in `demos/`
 - [ ] README leads with the operated-seat pitch
 
+**Phone parity** (plan: `.pi/plans/phone-seat-parity.md`)
+- [ ] Phone usage/allocation/warm-floor/park-TTL parity tests + docs
+- [ ] Phone durable workspaces: device work dir via ADB, lease `workspace_id` + auto-export/import, artifacts, `SEAT_WORK_MAX_BYTES`
+- [ ] Phone Watch auth: per-lease token (rotate/revoke), token-gated scrcpy-web + `Lease ended`; cloud watch token or documented beta exception
+- [ ] Phone `record_video`: `adb shell screenrecord` → existing recording/video API
+- [ ] Phone HITL control decision (view-only + gateway actions vs interactive overlay) + `watch-control` phone behavior documented
+- [ ] `preserve_state` phone 400 exception documented + docs/v1/architecture/AGENTS/BINDING/CI updates
+
 ## Where things live
 
+- Phone launch parity plan: `.pi/plans/phone-seat-parity.md`
 - How seats and the gateway are built: [architecture.md](architecture.md)
 - Public HTTP contract and freeze notes: [v1.md](v1.md)
 - Repo layout, env vars, conventions: [AGENTS.md](../AGENTS.md)
