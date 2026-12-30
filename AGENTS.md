@@ -8,7 +8,7 @@ Self-hosted **computer-use** stack: warm Linux desktops (XFCE + Firefox) and opt
 
 Seat anatomy + pool lifecycle diagrams: [`docs/architecture.md`](docs/architecture.md).
 
-**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). The usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented (opt-in via `USAGE_ENABLED=1`; see [`docs/metering-plan.md`](docs/metering-plan.md)); prepaid wallet/top-ups (gateway mechanics), park policy/per-tenant parked TTL and customer-facing wallet/billing UI in `apron-web` are planned/deferred — postpaid Stripe meters and monthly usage caps are deferred.
+**Repo boundary:** this repo is the self-hostable infra + `/v1` API + internal **operator** `/admin` console. The customer-facing hosted web app (signup/login/account/API-key UI/billing/usage pages) lives in the separate `apron-web` repo — do not build a customer portal or billing/tenant UI here; see [`docs/boundaries.md`](docs/boundaries.md). The usage ledger (`gateway/usage.py`) and additive `GET /v1/usage` are implemented (opt-in via `USAGE_ENABLED=1`; see [`docs/metering-plan.md`](docs/metering-plan.md)), as are park policy/per-tenant `parked_ttl_sec` and the prepaid wallet (ledger, charging, `402 insufficient_balance`, `GET /v1/wallet`, `POST /v1/billing/topup`, opt-in `WALLET_ENABLED=1`); customer-facing wallet/billing UI lives in `apron-web`, and postpaid Stripe meters and monthly usage caps are deferred.
 
 Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEngager `REDDIT_TRANSPORT=computer`).
 
@@ -24,6 +24,8 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/pool.py` | **SessionPool** — lock + lease/park/recycle/sweep/proxy; thin facade over seat helpers |
 | `gateway/watch_auth.py` | **Watch auth helpers** — per-lease view token mint/append, control-code generation/hash, URL scrub |
 | `gateway/recording.py` | **RecordingStore** — opt-in screenshot/action journals (local volume, TTL; not video) |
+| `gateway/wallet.py` · `wallet_rating.py` · `wallet_topup.py` | **Prepaid wallet** — append-only wallet ledger (`$USAGE_DIR/wallet.jsonl`, integer micro-USD), rate/charge from the usage ledger, Stripe top-up credit (opt-in `WALLET_ENABLED=1`) |
+| `gateway/routes/` | **Wallet HTTP routes** — `GET /v1/wallet`, `POST /v1/billing/topup` (`APIRouter` factories receiving auth helpers from `app.py`) |
 | `gateway/tenancy.py` | **TenantRegistry** — optional multi-customer API keys + seat allowlists (soft isolation) |
 | `gateway/system_info.py` | **System info** — curated read-only gateway settings allowlist + redaction for `GET /v1/system-info` (ops-only; secrets configured/unset only; backs the `/admin` System tab) |
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
@@ -105,6 +107,8 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/recordings/{id}/frames/{name}` | Raw PNG frame |
 | `GET` | `/v1/recordings/{id}/video` | Raw MP4 (`?segment=N` for earlier leased intervals; tenant-scoped 404) |
 | `GET` | `/v1/usage` | Metered active/parked seat-seconds + storage (`from`/`to`/`tenant_id`; tenant-scoped; ops sees all; ledger opt-in `USAGE_ENABLED=1`) |
+| `GET` | `/v1/wallet` | Prepaid wallet balance (micro-USD/cents/USD), `low_balance`, charge `cursor` + `recent` ledger rows; tenant-scoped, ops sees a summary + `?tenant_id=`; 404 `wallet_disabled` unless `WALLET_ENABLED=1` — [docs/v1.md](docs/v1.md) |
+| `POST` | `/v1/billing/topup` | Start a one-off Stripe Checkout wallet top-up (`{"amount_cents": 100..100000}`, customer key only) → Checkout `url` + `session_id`; credited only by the signed webhook |
 | `POST` | `/v1/workspaces` | Create durable workspace (`label` optional) |
 | `GET` | `/v1/workspaces` | List workspaces (tenant-scoped) |
 | `GET` | `/v1/workspaces/{id}` | Manifest + artifact list (top-level `seat_state` is metadata only; the snapshot blob is never served) |
@@ -208,6 +212,11 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `METER_MIN_ACTIVE_SEC` | Minimum billable active seconds per lease interval (default `30`) |
 | `PARKED_FREE_GRACE_SEC` | Free parked seconds before parked billing applies (default `300`; cloud phone seats are never free-graced) |
 | `PARKED_RATE_FACTOR` | Parked seconds billed at this fraction of the active rate (default `0.25`) |
+| `WALLET_ENABLED` | `1` → prepaid wallet ledger (`$USAGE_DIR/wallet.jsonl`), usage charging, `GET /v1/wallet`, `POST /v1/billing/topup`, lease `402 insufficient_balance` enforcement; default off (self-host unchanged) — [docs/hosted.md](docs/hosted.md) |
+| `WALLET_RATE_DESKTOP_USD_PER_HOUR` / `WALLET_RATE_PHONE_USD_PER_HOUR` / `WALLET_RATE_STORAGE_USD_PER_GB_MONTH` | Wallet rates (unset = `0`; all zero → boot warning, no charges; storage charges stay `0` until the usage `snapshot_storage` producer is wired) |
+| `WALLET_LOW_BALANCE_USD` / `WALLET_MIN_LEASE_RESERVE_USD` | Low-balance flag + log threshold (default `1.00`) and required balance headroom before a new lease (default `0` = block only at `<= 0`) |
+| `WALLET_CHARGE_INTERVAL_SEC` | Minimum seconds between wallet charge cycles (default `60`; reaper ticks 15 s) |
+| `BILLING_TOPUP_SUCCESS_URL` / `BILLING_TOPUP_CANCEL_URL` | Optional top-up Checkout return pages (default to `BILLING_SUCCESS_URL` / `BILLING_CANCEL_URL`) |
 | `RECORDING_BACKEND` | `local` (default) or `s3` (R2/S3) — [docs/hosted.md](docs/hosted.md) |
 | `RECORDING_S3_*` | Bucket / prefix / endpoint / keys when backend is `s3` |
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |
@@ -227,7 +236,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `PHONE_WARM_SPAWN_MAX` | Max register-spawned reserved physical seats (default `0` = bind existing only) |
 | `KUBECONFIG` | kubeconfig for k3s burst (when backend is `k3s`) |
 
-**Tenant fields (`tenants.json`):** `seat_ids` is the per-tenant allowlist. `shared_pool: true` marks a pay-as-you-go tenant as unrestricted for seat access (any free warm seat + burst within `*_BURST_MAX`); it requires empty `seat_ids` and auth stays tenant-scoped. `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. Concurrency counts leased + parked; reattach does not consume a slot.
+**Tenant fields (`tenants.json`):** `seat_ids` is the per-tenant allowlist. `shared_pool: true` marks a pay-as-you-go tenant as unrestricted for seat access (any free warm seat + burst within `*_BURST_MAX`); it requires empty `seat_ids` and auth stays tenant-scoped. `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. `parked_ttl_sec` is optional: omit/`null` = inherit (plan → `PARKED_TTL_SEC`); min 30 s; stored on the parked slot and persisted in lease state; set `300` for opt-in auto-recycle at the free grace. Concurrency counts leased + parked; reattach does not consume a slot.
 
 **Per-environment inventory:** do not reuse one `vnc_url` across hosts. Point `.env` at the right file:
 

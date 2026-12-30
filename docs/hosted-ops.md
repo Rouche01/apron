@@ -138,7 +138,7 @@ When open signup is on ([hosted.md](hosted.md) Billing):
 
 1. In Stripe Dashboard → Webhooks, endpoint  
    `https://<GATEWAY_PUBLIC_BASE host>/v1/billing/webhook`  
-   Events: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`.
+   Events: `checkout.session.completed`, **`checkout.session.async_payment_succeeded`** (delayed-payment wallet top-ups — see **Prepaid wallet ops**), `customer.subscription.updated`, `customer.subscription.deleted`.
 2. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Endpoint must be reachable on **public HTTPS** (same Caddy path as the API).
 3. Mount `tenants.json` **rw** so provision/suspend persist without gateway recreate.
 4. Capacity: unclaimed **desktop** inventory seats ≥ sum of seats for plans you sell. Webhook returns **500** on undersupply (Stripe retries); no partial tenant. Watch signup 500s in gateway logs as a capacity page.
@@ -150,6 +150,79 @@ curl -sf "$GW/v1/billing/plans" | python3 -m json.tool
 # Complete Checkout in browser → success URL should call:
 # GET $GW/v1/billing/checkout/{CHECKOUT_SESSION_ID}  → api_key once
 ```
+
+## Prepaid wallet ops
+
+When `WALLET_ENABLED=1` ([hosted.md](hosted.md) **Prepaid wallet (PAYG)**) the gateway keeps a second append-only ledger beside usage:
+
+| Item | Where |
+|------|-------|
+| Wallet ledger | `$USAGE_DIR/wallet.jsonl` (same dir as `usage.jsonl`: `USAGE_DIR`, else `$POOL_STATE_DIR/usage`; Compose volume `/data/usage`) |
+| Usage ledger | `$USAGE_DIR/usage.jsonl` — charging prices this report; `USAGE_ENABLED=1` is required or nothing is charged |
+| Reads | `GET /v1/wallet` — ops summary of every tenant with ledger activity; `?tenant_id=` for one tenant, `recent_limit` 1–200 |
+| Charge cycle | reaper thread, at most once per `WALLET_CHARGE_INTERVAL_SEC` (default 60 s; reaper ticks every 15 s) |
+| Top-up checkout | `POST /v1/billing/topup` (customer key only, `amount_cents` 100..100000) → Stripe Checkout `mode=payment` |
+
+### Ledger rows
+
+One JSON object per line with a signed integer `amount_micro_usd` (`1 USD = 1_000_000`; `1 cent = 10_000`) and a ledger-unique `idempotency_key`:
+
+| Kind | Sign | Key shape | Carries |
+|---|---|---|---|
+| `topup` | `+` | `topup:stripe:<checkout session id>` | `stripe_session_id`, `stripe_payment_intent` |
+| `charge` | `≤ 0` | `charge:<tenant>:<period_end ISO>` | `period_start` / `period_end`, `billable_active_sec`, `billable_parked_sec`, `storage_bytes`, `breakdown` (micro-USD per component) |
+| `adjust` | either | ops-chosen (e.g. `adjust:<ticket>`) | `reason`, `actor` |
+
+Balance = sum of the tenant's rows (negatives allowed — they block new leases). Corrupt/invalid lines are skipped with a warning; an unreadable ledger fails closed (**503** `wallet_unavailable` on the lease gate and `GET /v1/wallet`). **Append-only:** never hand-edit rows to change a balance — use an `adjust` row.
+
+### Cursor
+
+The charge cursor is the tenant's latest `charge` `period_end`; before the first charge it is the tenant's earliest wallet event (usage from before the tenant ever had a wallet is never back-filled). A zero-priced window writes no row, so the cursor stays put and the next window re-covers the idle span. If charges stop for an active tenant, check the gateway log for `wallet charge failed tenant=…` (per-tenant failures are logged and the cycle continues) and that not all `WALLET_RATE_*` are `0` (`wallet enabled but all WALLET_RATE_* are 0` is logged at boot).
+
+### Failed webhook / missed credit
+
+| Case | What happens | Recovery |
+|---|---|---|
+| Webhook arrived while `WALLET_ENABLED` was unset | **503** `wallet_disabled` — Stripe retries, then stops | Enable the wallet, then replay the event from Stripe Dashboard → Webhooks |
+| Unknown tenant / bad metadata | **400** — retries, then stops | Fix `TENANTS_PATH` / include the tenant, replay; or credit manually with an `adjust` row |
+| Paid session, event never delivered | No `topup` row | Find the Checkout session in Stripe and replay the event; if it predates the endpoint, append a manual `adjust` (keep the session id in the reason/key) |
+| Duplicate / replayed event | `{"ok": true, "credited": false}` (idempotent, no double credit) | None |
+| Delayed payment method (unpaid at `checkout.session.completed`) | No credit until `checkout.session.async_payment_succeeded` arrives | Ensure the webhook subscription includes the async event, then replay it |
+| Subscription + top-up share the endpoint | Top-ups separated by `metadata.kind == "wallet_topup"` and `mode=payment` | Subscription flow unchanged |
+
+### Manual `adjust` (credit / debit)
+
+No admin route or CLI exists for adjustments; the `adjust` event kind is for ops use with Python on the gateway host (run from the gateway code dir — `/opt/gateway` in the image, `cd gateway` locally — so `wallet` imports). **Stop the gateway first** — the ledger lock is in-process, so an external writer could race the idempotency check:
+
+```python
+from datetime import datetime, timezone
+from wallet import WalletEvent, WalletLedger, usd_to_micro_usd
+
+wallet = WalletLedger("/data/usage")  # = $USAGE_DIR (or WalletLedger.from_env() with WALLET_ENABLED=1)
+wallet.append(WalletEvent(
+    ts=datetime.now(timezone.utc),
+    kind="adjust",
+    tenant_id="t_123",
+    amount_micro_usd=usd_to_micro_usd("25.00"),  # negative to debit
+    idempotency_key="adjust:INC-1234",           # unique; replay-safe
+    reason="Stripe top-up cs_live_... credited manually",
+    actor="ops@apron",
+))
+```
+
+Use a negative amount to debit (e.g. reversing a bad credit). The key must be unique for the life of the ledger; a repeated key is a no-op. A positive adjustment also counts as wallet activity for the lease gate (see caveats).
+
+### Low balance
+
+`GET /v1/wallet` logs `wallet low balance tenant=… balance_micro_usd=… threshold_micro_usd=…` when a tenant reads a balance below `WALLET_LOW_BALANCE_USD` (default `1.00`) and returns `low_balance: true`. New leases are refused with **402** `insufficient_balance` when the balance is below `WALLET_MIN_LEASE_RESERVE_USD` (or `<= 0` when the reserve is `0`); running leases are not killed. Watch for `wallet ledger enabled path=…` at boot to confirm charging is on.
+
+### Known caveats
+
+- **Single-writer ledger, blocking read on the async webhook:** `wallet.jsonl` assumes one gateway writer (same as the usage ledger). `billing_webhook` is `async` but `credit_wallet_topup` → `wallet.append` does a blocking full-file dedupe read under the ledger lock on the event loop — a large ledger briefly stalls other requests. Multi-replica gateways need a shared store first (see [metering-plan.md](metering-plan.md) §9).
+- **Activity-based gating vs plan flip:** the lease gate enforces any `shared_pool` tenant *and* any tenant that has **any** wallet row, so flipping a tenant from PAYG to a subscription plan does **not** un-gate it. To un-gate a non-shared tenant, credit the balance above the reserve (manual `adjust`) or remove that tenant's rows from `wallet.jsonl` while the gateway is stopped; a tenant with no wallet rows is never gated.
+- **Per-tenant `parked_ttl_sec` vs plan flip:** the TTL is resolved at lease/acquire time and stored on the slot, so a tenant/plan TTL change applies to new leases; already-parked seats keep the TTL they were parked with until recycled.
+- **Storage charges are 0:** the usage `snapshot_storage` producer is not wired into the reaper yet, so `storage_bytes` on charge rows is `0`. Rates are estimates until numeric `WALLET_RATE_*` values are set.
+- **Zero-reserve default:** `WALLET_MIN_LEASE_RESERVE_USD` defaults to `0` (= refuse only at balance `<= 0`); set it to at least a minute of the desktop rate in production.
 
 ## Kill a tenant (abuse)
 
@@ -194,7 +267,7 @@ curl -sf "$GW/ready" | python3 -m json.tool
 - **Park** (soft `DELETE`): keeps warm desktop; still counts toward tenant concurrent cap.
 - **Recycle**: wipe + free — use for stuck/idle seats when you need capacity back now (`POST …/recycle` or `DELETE ?recycle=true`).
 
-Parked-idle sweeper (`PARKED_TTL_SEC`) returns reserved seats to **free** after reset — prefer waiting when load is bursty and customers will reacquire.
+Parked-idle sweeper (`PARKED_TTL_SEC`, or a tenant's `parked_ttl_sec` / plan default) returns reserved seats to **free** after reset — prefer waiting when load is bursty and customers will reacquire. `parked_ttl_sec: 300` on a tenant recycles as the 300 s free grace ends, with no parked billing.
 
 ### Workspace seat-state snapshots (`preserve_state`)
 

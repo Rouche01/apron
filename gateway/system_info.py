@@ -35,6 +35,7 @@ import abuse as abuse_mod
 import billing as billing_mod
 import recording as recording_mod
 import usage as usage_mod
+import wallet_rating as wallet_rating_mod
 import workspace as workspace_mod
 from providers.phone_harness import DEFAULT_API_BASE as PHONE_HARNESS_DEFAULT_API_BASE
 
@@ -113,6 +114,12 @@ def _env_number(
     if minimum is not None:
         value = max(float(minimum), value)
     return int(value) if value.is_integer() else value
+
+
+def _plain_number(value: Any) -> int | float:
+    """Render a module-constant default as int/float (int when integral)."""
+    number = float(value)
+    return int(number) if number.is_integer() else number
 
 
 def _effective_int(
@@ -687,6 +694,114 @@ def _usage_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
     ]
 
 
+def _wallet_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
+    raw_enabled = _env_raw("WALLET_ENABLED").lower()
+    wallet_enabled = raw_enabled in _TRUE_VALUES
+    rate_defaults = wallet_rating_mod.WalletRates()
+    desktop_rate_default = _plain_number(rate_defaults.desktop_usd_per_hour)
+    phone_rate_default = _plain_number(rate_defaults.phone_usd_per_hour)
+    storage_rate_default = _plain_number(rate_defaults.storage_usd_per_gb_month)
+    low_balance_default = _plain_number(wallet_rating_mod.DEFAULT_LOW_BALANCE_USD)
+    min_reserve_default = _plain_number(
+        wallet_rating_mod.DEFAULT_MIN_LEASE_RESERVE_USD
+    )
+    return [
+        _value_entry(
+            "WALLET_ENABLED",
+            "Prepaid wallet enabled",
+            value=wallet_enabled,
+            default=False,
+            source=_env_source("WALLET_ENABLED"),
+            restart_required=True,
+            description="Enable the prepaid wallet ledger, charges, and /v1/wallet (WALLET_ENABLED=1; off by default).",
+        ),
+        _value_entry(
+            "WALLET_RATE_DESKTOP_USD_PER_HOUR",
+            "Desktop wallet rate",
+            value=_env_number(
+                "WALLET_RATE_DESKTOP_USD_PER_HOUR",
+                desktop_rate_default,
+                minimum=0.0,
+            ),
+            default=desktop_rate_default,
+            unit="USD/hour",
+            source=_env_source("WALLET_RATE_DESKTOP_USD_PER_HOUR"),
+            restart_required=True,
+            description="Hourly USD rate for active and parked desktop seat-seconds (0 = not charged).",
+        ),
+        _value_entry(
+            "WALLET_RATE_PHONE_USD_PER_HOUR",
+            "Phone wallet rate",
+            value=_env_number(
+                "WALLET_RATE_PHONE_USD_PER_HOUR",
+                phone_rate_default,
+                minimum=0.0,
+            ),
+            default=phone_rate_default,
+            unit="USD/hour",
+            source=_env_source("WALLET_RATE_PHONE_USD_PER_HOUR"),
+            restart_required=True,
+            description="Hourly USD rate for active and parked phone seat-seconds (0 = not charged).",
+        ),
+        _value_entry(
+            "WALLET_RATE_STORAGE_USD_PER_GB_MONTH",
+            "Storage wallet rate",
+            value=_env_number(
+                "WALLET_RATE_STORAGE_USD_PER_GB_MONTH",
+                storage_rate_default,
+                minimum=0.0,
+            ),
+            default=storage_rate_default,
+            unit="USD/GB-month",
+            source=_env_source("WALLET_RATE_STORAGE_USD_PER_GB_MONTH"),
+            restart_required=True,
+            description="Monthly USD rate per GB of stored workspace/recording bytes, prorated over the charge window (0 = not charged).",
+        ),
+        _value_entry(
+            "WALLET_LOW_BALANCE_USD",
+            "Low balance threshold",
+            value=_env_number(
+                "WALLET_LOW_BALANCE_USD",
+                low_balance_default,
+                minimum=0.0,
+            ),
+            default=low_balance_default,
+            unit="USD",
+            source=_env_source("WALLET_LOW_BALANCE_USD"),
+            restart_required=True,
+            description="Balance below which a tenant wallet is flagged low_balance (USD).",
+        ),
+        _value_entry(
+            "WALLET_MIN_LEASE_RESERVE_USD",
+            "Minimum lease reserve",
+            value=_env_number(
+                "WALLET_MIN_LEASE_RESERVE_USD",
+                min_reserve_default,
+                minimum=0.0,
+            ),
+            default=min_reserve_default,
+            unit="USD",
+            source=_env_source("WALLET_MIN_LEASE_RESERVE_USD"),
+            restart_required=True,
+            description="Minimum wallet balance required for a new gated lease (USD; 0 gates only zero/negative balances).",
+        ),
+        _value_entry(
+            "WALLET_CHARGE_INTERVAL_SEC",
+            "Wallet charge interval",
+            value=_env_int(
+                "WALLET_CHARGE_INTERVAL_SEC",
+                wallet_rating_mod.DEFAULT_CHARGE_INTERVAL_SEC,
+                minimum=1,
+            ),
+            default=wallet_rating_mod.DEFAULT_CHARGE_INTERVAL_SEC,
+            unit="sec",
+            source=_env_source("WALLET_CHARGE_INTERVAL_SEC"),
+            restart_required=True,
+            description="Seconds between wallet charge cycles in the gateway background loop (minimum 1).",
+        ),
+    ]
+
+
 def _abuse_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
     if cfg.rate_limiter is not None:
         rl_config = getattr(cfg.rate_limiter, "config", None)
@@ -1112,6 +1227,7 @@ _GROUP_BUILDERS: list[
     ("burst", "Burst", _burst_settings),
     ("admin", "Admin UI", _admin_settings),
     ("billing", "Billing (hosted)", _billing_settings),
+    ("wallet", "Prepaid wallet", _wallet_settings),
 ]
 
 _NOTES = [
