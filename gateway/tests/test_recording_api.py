@@ -18,6 +18,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from recording import RecordingStore, resolve_record_flag  # noqa: E402
@@ -52,8 +53,8 @@ def test_pool_recording_park_queues_finalize():
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    monkeypatch.setattr(app_mod, "recordings", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "recordings", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
 
     fake = SessionPool(
         [
@@ -67,7 +68,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
 
     png = b"\x89PNG\r\n\x1a\n" + b"fake"
     b64 = base64.b64encode(png).decode("ascii")
@@ -176,8 +177,8 @@ def test_utility_proxy_and_recording(client):
 
 def test_utility_phone_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     store = RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    monkeypatch.setattr(app_mod, "recordings", store)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "recordings", store)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
 
     fake = SessionPool(
         [
@@ -191,7 +192,7 @@ def test_utility_phone_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
     monkeypatch.setattr(
         fake,
         "proxy_post",

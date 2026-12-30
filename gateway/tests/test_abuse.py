@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+import runtime
 from abuse import (
     BUCKET_BILLING,
     BUCKET_GENERAL,
@@ -140,17 +143,17 @@ def test_tenant_rate_limit_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     monkeypatch.setattr(
-        app_mod,
+        runtime,
         "rate_limiter",
         SlidingWindowLimiter(
             RateLimitConfig(general_rpm=2, observe_rpm=1, billing_rpm=20)
         ),
     )
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
     fake = SessionPool(
         [
@@ -164,7 +167,7 @@ def test_tenant_rate_limit_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
     tc = TestClient(app_mod.app)
     auth = {"Authorization": "Bearer key-acme"}
 
@@ -211,19 +214,19 @@ def test_billing_ip_rate_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
+    monkeypatch.setattr(runtime, "tenants", reg)
     monkeypatch.setattr(
-        app_mod,
+        runtime,
         "rate_limiter",
         SlidingWindowLimiter(
             RateLimitConfig(general_rpm=100, observe_rpm=100, billing_rpm=2)
         ),
     )
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
     monkeypatch.setattr(
-        app_mod,
+        runtime,
         "pool",
         SessionPool(
             [
@@ -291,10 +294,10 @@ def test_tenant_disabled_403(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
     fake = SessionPool(
         [
@@ -314,7 +317,7 @@ def test_tenant_disabled_403(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         default_ttl_sec=600,
         parked_ttl_sec=1800,
     )
-    monkeypatch.setattr(app_mod, "pool", fake)
+    monkeypatch.setattr(runtime, "pool", fake)
     tc = TestClient(app_mod.app)
 
     r = tc.get("/v1/seats", headers={"Authorization": "Bearer key-acme"})

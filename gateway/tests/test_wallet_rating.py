@@ -15,6 +15,7 @@ os.environ.setdefault("WORKER_INVENTORY_PATH", str(_GATEWAY_DIR / "workers.json"
 os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
+import runtime  # noqa: E402
 import wallet_rating as rating  # noqa: E402
 from usage import MeterRules, UsageEvent, UsageLedger  # noqa: E402
 from wallet import (  # noqa: E402
@@ -47,7 +48,7 @@ RATE_ENV = (
 )
 
 
-def _rates(**overrides: str) -> WalletRates:
+def _rates(**overrides: Decimal | int) -> WalletRates:
     base = {
         "desktop_usd_per_hour": Decimal(DESKTOP_RATE),
         "phone_usd_per_hour": Decimal(PHONE_RATE),
@@ -579,9 +580,9 @@ def reaper_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     wallet, usage = _ledgers(tmp_path)
     _topup(wallet, ts=datetime.now(timezone.utc) - timedelta(hours=1))
-    monkeypatch.setattr(app_mod, "wallet", wallet)
-    monkeypatch.setattr(app_mod, "wallet_rates", _rates())
-    monkeypatch.setattr(app_mod, "usage_ledger", usage)
+    monkeypatch.setattr(runtime, "wallet", wallet)
+    monkeypatch.setattr(runtime, "wallet_rates", _rates())
+    monkeypatch.setattr(runtime, "usage_ledger", usage)
     monkeypatch.setattr(app_mod, "_WALLET_CHARGE_LAST_MONO", None)
     return app_mod, wallet, usage
 
@@ -624,8 +625,10 @@ def test_reaper_respects_charge_interval(
     assert app_mod._WALLET_CHARGE_LAST_MONO == first_mono
 
     # Once the cadence elapsed the next tick charges again.
+    rates = runtime.wallet_rates
+    assert rates is not None
     app_mod._WALLET_CHARGE_LAST_MONO = (
-        time.monotonic() - app_mod.wallet_rates.charge_interval_sec - 1
+        time.monotonic() - rates.charge_interval_sec - 1
     )
     app_mod._reap_cycle()
     assert len(calls) == 2
@@ -655,8 +658,8 @@ def test_reaper_does_nothing_when_wallet_disabled(
     usage.append(_usage_ev("lease", now - timedelta(hours=1), sid="s1"))
     usage.append(_usage_ev("recycle", now - timedelta(seconds=600), sid="s1"))
     # WALLET_ENABLED unset → WalletLedger.from_env() is None at import.
-    monkeypatch.setattr(app_mod, "wallet", None)
-    monkeypatch.setattr(app_mod, "wallet_rates", None)
+    monkeypatch.setattr(runtime, "wallet", None)
+    monkeypatch.setattr(runtime, "wallet_rates", None)
 
     app_mod._reap_cycle()
 

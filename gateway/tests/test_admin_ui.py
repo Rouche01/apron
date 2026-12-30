@@ -15,6 +15,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import app as app_mod  # noqa: E402
+import runtime  # noqa: E402
 
 ADMIN_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -26,7 +27,7 @@ ADMIN_CSP = (
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ADMIN_UI", raising=False)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
     with TestClient(app_mod.app) as c:
         yield c
 
@@ -106,7 +107,7 @@ def test_admin_shell_contains_no_secrets_or_inventory_data(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     secret = "ops-secret-token-xyz"
-    monkeypatch.setattr(app_mod, "API_TOKEN", secret)
+    monkeypatch.setattr(runtime, "API_TOKEN", secret)
     r = client.get("/admin")
     assert r.status_code == 200
     html = r.text

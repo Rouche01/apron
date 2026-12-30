@@ -483,7 +483,8 @@ def _subscription_id_from_session(session: dict[str, Any]) -> str | None:
 
 
 def _plan_id_from_session(session: dict[str, Any]) -> str:
-    meta = session.get("metadata") if isinstance(session.get("metadata"), dict) else {}
+    metadata = session.get("metadata")
+    meta = metadata if isinstance(metadata, dict) else {}
     plan = str(meta.get("plan") or "").strip().lower()
     if plan in PLANS:
         return plan

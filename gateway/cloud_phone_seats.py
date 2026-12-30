@@ -25,7 +25,7 @@ class CloudSlot(Protocol):
     bound_serial: str | None
     vnc_url: str
     base_url: str
-    state: str
+    state: Any
     seat_id: str
 
 

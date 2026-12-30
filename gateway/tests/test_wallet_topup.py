@@ -22,6 +22,7 @@ os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import runtime  # noqa: E402
 from billing import (  # noqa: E402
     TOPUP_MAX_CENTS,
     TOPUP_MIN_CENTS,
@@ -141,14 +142,14 @@ def _patch_app(
     path = _write_tenants(tmp_path, rows)
     reg = tenancy_mod.TenantRegistry.from_path(path)
     pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
-    monkeypatch.setattr(app_mod, "tenants", reg)
-    monkeypatch.setattr(app_mod, "API_TOKEN", "ops-token")
-    monkeypatch.setattr(app_mod, "pool", pool)
-    monkeypatch.setattr(app_mod, "wallet", wallet)
-    monkeypatch.setattr(app_mod, "wallet_rates", None)
-    monkeypatch.setattr(app_mod, "usage_ledger", UsageLedger(tmp_path / "usage"))
+    monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
+    monkeypatch.setattr(runtime, "pool", pool)
+    monkeypatch.setattr(runtime, "wallet", wallet)
+    monkeypatch.setattr(runtime, "wallet_rates", None)
+    monkeypatch.setattr(runtime, "usage_ledger", UsageLedger(tmp_path / "usage"))
     monkeypatch.setattr(
-        app_mod, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
+        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
     )
     return TestClient(app_mod.app), reg
 
@@ -638,7 +639,7 @@ def test_topup_route_tenancy_unset_503(
 
     wallet = WalletLedger(tmp_path / "wallet")
     tc, _reg = _patch_app(tmp_path, monkeypatch, [PAYG], wallet=wallet)
-    monkeypatch.setattr(app_mod, "tenants", None)
+    monkeypatch.setattr(runtime, "tenants", None)
     r = tc.post("/v1/billing/topup", json={"amount_cents": 2500}, headers=OPS_AUTH)
     assert r.status_code == 503, r.text
     assert "tenancy required" in r.json()["detail"]

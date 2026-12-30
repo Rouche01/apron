@@ -6,12 +6,14 @@ import json
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from wallet import (
     MICRO_PER_CENT,
     MICRO_PER_USD,
+    EventKind,
     WalletEvent,
     WalletLedger,
     WalletLedgerError,
@@ -264,7 +266,8 @@ def test_rejects_bad_kind_and_sign():
     with pytest.raises(ValueError):
         WalletEvent(
             ts=T0,
-            kind="refund",
+            # Intentionally invalid kind: the ledger must reject it at runtime.
+            kind=cast(EventKind, "refund"),
             tenant_id=TENANT,
             amount_micro_usd=1,
             idempotency_key="k",

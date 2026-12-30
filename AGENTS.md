@@ -25,7 +25,9 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/watch_auth.py` | **Watch auth helpers** — per-lease view token mint/append, control-code generation/hash, URL scrub |
 | `gateway/recording.py` | **RecordingStore** — opt-in screenshot/action journals (local volume, TTL; not video) |
 | `gateway/wallet.py` · `wallet_rating.py` · `wallet_topup.py` | **Prepaid wallet** — append-only wallet ledger (`$USAGE_DIR/wallet.jsonl`, integer micro-USD), rate/charge from the usage ledger, Stripe top-up credit (opt-in `WALLET_ENABLED=1`) |
-| `gateway/routes/` | **Wallet HTTP routes** — `GET /v1/wallet`, `POST /v1/billing/topup` (`APIRouter` factories receiving auth helpers from `app.py`) |
+| `gateway/routes/` | **HTTP route modules** — `admin`, `billing`, `recordings`, `seats`, `sessions`, `usage`, `wallet`, `workspaces` (`APIRouter` modules registered from `app.py`) |
+| `gateway/runtime.py` | **Mutable process globals** — `pool`, `tenants`, `recordings`, `workspaces`, `usage_ledger`, `wallet`, `wallet_rates`, `API_TOKEN`, `rate_limiter` shared by routes and tests |
+| `gateway/auth.py` | **Auth + rate limits** — `require_tenant` / `TenantDep`, session/seat access checks, abuse rate-limit helpers |
 | `gateway/tenancy.py` | **TenantRegistry** — optional multi-customer API keys + seat allowlists (soft isolation) |
 | `gateway/system_info.py` | **System info** — curated read-only gateway settings allowlist + redaction for `GET /v1/system-info` (ops-only; secrets configured/unset only; backs the `/admin` System tab) |
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
@@ -169,6 +171,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 - Display: set **`ASPECT_RATIO`** (e.g. `16:9`, `16:10`) + **`WIDTH`**; `entrypoint.sh` derives `HEIGHT` (default `16:10` → 1280×800). Explicit `WIDTH`+`HEIGHT` with empty `ASPECT_RATIO` still works. VNC uses **local** `resize=scale`, not remote desktop resize.
 - Gateway injects `autoconnect=1&resize=scale` on inventory `vnc_url` if missing, then appends the per-lease `token=…&expires_at=…` to a leased desktop `vnc_url` (preserving the existing query).
 - **Import order is enforced** — `ruff check gateway` (config `ruff.toml`, isort rules only; `src = ["gateway"]` keeps gateway flat imports first-party). Style: stdlib → third-party → first-party (gateway modules), blank line between groups, alphabetical within group. CI runs it; when you touch a file, run `ruff check --fix <file>` so its imports are sorted in the same change.
+- **Types are checked** — `pyright` from the repo root (config `pyrightconfig.json`, venv `.venv-test`, basic mode, include `gateway`). CI enforces 0 errors; prefer Optional narrowing (`assert x is not None`) over blanket ignores. Fresh checkout: `python -m venv --system-site-packages .venv-test && .venv-test/bin/pip install -r gateway/requirements-dev.txt`.
 - **Keep gateway modules small and modular** — new HTTP route groups go in their own module under `gateway/routes/` (FastAPI `APIRouter`) registered from `app.py`; new business logic goes in a focused module (`gateway/wallet.py` is the reference) rather than growing `app.py`/`pool.py`. Refactors are separate, behavior-free PRs with the gateway suite green — see [`.pi/plans/gateway-modularization.md`](.pi/plans/gateway-modularization.md).
 
 ### Env that matters

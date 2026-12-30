@@ -272,7 +272,8 @@ def test_seat_state_dedicated_cap(tmp_path: Path):
     assert exc.value.limit == 10
     assert "SEAT_STATE_MAX_BYTES" in str(exc.value)
     assert store.get_seat_state(wid) is None
-    assert store.get(wid)["bytes"] == 0
+    empty = store.get(wid)
+    assert empty is not None and empty["bytes"] == 0
     meta = store.put_seat_state(wid, b"x" * 10)
     assert meta["seat_state"]["bytes"] == 10
 
@@ -386,7 +387,8 @@ def test_seat_state_artifact_paths_rejected(tmp_path: Path):
         store.mirror_artifacts(
             wid, [(".seat-state/firefox.tar.gz", b"x", "application/gzip")]
         )
-    assert store.get(wid)["artifact_count"] == 0
+    zero = store.get(wid)
+    assert zero is not None and zero["artifact_count"] == 0
 
 
 def test_tenant_quota_includes_seat_state(tmp_path: Path):

@@ -1,0 +1,120 @@
+"""Gateway auth + abuse rate-limit dependencies.
+
+Reads mutable process state (``runtime.rate_limiter``, ``runtime.tenants``,
+``runtime.API_TOKEN``, ``runtime.pool``) at call time so tests and the app see
+the same globals.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+import abuse as abuse_mod
+import runtime
+from abuse import BUCKET_BILLING, BUCKET_GENERAL, BUCKET_OBSERVE
+from tenancy import TenantContext, ops_context, oss_context
+
+_security = HTTPBearer(auto_error=False)
+
+
+def _client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    if request.client and request.client.host:
+        return request.client.host
+    return "_"
+
+
+def _rate_limit_or_429(bucket: str, key: str) -> None:
+    limiter = runtime.rate_limiter
+    assert limiter is not None
+    result = limiter.check(bucket, key)
+    if result.allowed:
+        return
+    headers: dict[str, str] = {}
+    if result.retry_after_sec is not None:
+        headers["Retry-After"] = str(max(1, int(result.retry_after_sec + 0.999)))
+    raise HTTPException(
+        status_code=429,
+        detail={
+            "error": "rate limit exceeded",
+            "code": "rate_limited",
+            "limit": result.limit,
+            "bucket": bucket,
+        },
+        headers=headers,
+    )
+
+
+def _enforce_billing_ip_limit(request: Request) -> None:
+    """Public billing routes: per-IP limit when tenancy (hosted) is on."""
+    if runtime.tenants is None:
+        return
+    _rate_limit_or_429(BUCKET_BILLING, _client_ip(request))
+
+
+def require_tenant(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_security)],
+) -> TenantContext:
+    """Resolve Bearer → TenantContext (OSS single-token or multi-tenant keys)."""
+    token = ""
+    if creds is not None and creds.scheme.lower() == "bearer":
+        token = (creds.credentials or "").strip()
+
+    if runtime.tenants is not None:
+        if runtime.API_TOKEN and token == runtime.API_TOKEN:
+            return ops_context()
+        if token:
+            ctx = runtime.tenants.authenticate_key(token)
+            if ctx is not None:
+                if ctx.disabled or abuse_mod.is_tenant_denied(ctx.id):
+                    raise HTTPException(
+                        status_code=403,
+                        detail={
+                            "error": "tenant disabled",
+                            "code": "tenant_disabled",
+                            "tenant_id": ctx.id,
+                        },
+                    )
+                # Hosted: per-tenant rate limit (stricter on screenshot/observe/action)
+                bucket = (
+                    BUCKET_OBSERVE
+                    if abuse_mod.observe_path(request.url.path)
+                    else BUCKET_GENERAL
+                )
+                _rate_limit_or_429(bucket, ctx.id or "_")
+                return ctx
+        raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+
+    # OSS: optional single COMPUTER_API_TOKEN
+    if not runtime.API_TOKEN:
+        return oss_context()
+    if token == runtime.API_TOKEN:
+        return oss_context()
+    raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+
+
+TenantDep = Annotated[TenantContext, Depends(require_tenant)]
+# Backward-compatible alias for any external imports / older patches
+AuthDep = TenantDep
+
+
+def _require_session_access(ctx: TenantContext, session_id: str) -> None:
+    """Cross-tenant session ids look like missing (404)."""
+    if ctx.is_ops:
+        return
+    pool = runtime.pool
+    assert pool is not None
+    if pool.session_tenant(session_id) != ctx.id:
+        raise HTTPException(status_code=404, detail="session not found or expired")
+
+
+def _require_seat_access(ctx: TenantContext, seat_id: str) -> None:
+    if ctx.may_use_seat(seat_id):
+        return
+    raise HTTPException(status_code=404, detail="seat not found")

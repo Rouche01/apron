@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from inventory import WorkerSpec
 from pool import DEFAULT_SEAT_WORK_MAX_BYTES, SessionPool
-from workers.base import SpawnedWorker
+from workers.base import LiveBurstWorker, SpawnedWorker
 
 
 class FakeWorkerFactory:
@@ -28,6 +28,9 @@ class FakeWorkerFactory:
 
     def destroy(self, handle: str) -> None:
         self.destroyed.append(handle)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
 
 
 def _pool(*, burst_max: int = 1, factory=None) -> SessionPool:

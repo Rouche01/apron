@@ -550,11 +550,13 @@ class WalletLedger:
         Ties (same ``period_end``) keep the later row in file order.
         """
         latest: WalletEvent | None = None
+        latest_end: datetime | None = None
         for e in self.events(tenant_id):
             if e.kind != "charge" or e.period_end is None:
                 continue
-            if latest is None or e.period_end >= latest.period_end:
+            if latest is None or latest_end is None or e.period_end >= latest_end:
                 latest = e
+                latest_end = e.period_end
         return latest
 
     def last_charge_key(self, tenant_id: str) -> str | None:

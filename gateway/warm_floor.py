@@ -13,11 +13,11 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from burst_seats import phone_burst_provider
 from inventory import SeatKind
-from workers.base import WorkerFactoryError
+from workers.base import LiveBurstWorker, WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.warm_floor")
 
@@ -298,7 +298,7 @@ def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
         logger.info("warm-floor reconcile skipped: factory has no list_live")
         return _empty_reconcile_stats()
     try:
-        live = list(list_fn())
+        live = list(cast("list[LiveBurstWorker]", list_fn()))
     except Exception as e:
         logger.warning(
             "warm-floor reconcile list_live failed (%s); skipping adopt/destroy",
