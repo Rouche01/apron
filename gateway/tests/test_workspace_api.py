@@ -11,12 +11,6 @@ _GATEWAY_DIR = Path(__file__).resolve().parent.parent
 os.environ.setdefault("WORKER_INVENTORY_PATH", str(_GATEWAY_DIR / "workers.json"))
 os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
-os.environ.setdefault(
-    "RECORDING_DIR", str(_GATEWAY_DIR / ".pytest_recordings_ws_api")
-)
-os.environ.setdefault(
-    "WORKSPACE_DIR", str(_GATEWAY_DIR / ".pytest_workspaces_ws_api")
-)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
