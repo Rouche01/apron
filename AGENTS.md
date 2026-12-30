@@ -28,6 +28,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/system_info.py` | **System info** — curated read-only gateway settings allowlist + redaction for `GET /v1/system-info` (ops-only; secrets configured/unset only; backs the `/admin` System tab) |
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
 | `gateway/providers/` | **Cloud phone providers** — `CloudPhoneProvider` registry; `phone-harness` first impl |
+| `gateway/tests/` | **Gateway tests** — `pytest tests` from `gateway/` (`conftest.py` puts `gateway/` on `sys.path`); CI runs the whole folder |
 | `gateway/workers/` | **Burst WorkerFactory** — disabled by default; k3s backend for on-demand seats |
 | `gateway/admin/` | **Admin UI** — static dashboard shell served at `/admin` (read views incl. read-only System settings + guarded actions: workspace fork/delete, session recycle, watch-control arm/disable; vanilla HTML/CSS/JS, no build; CSP, same-origin Bearer token in `sessionStorage`; [docs/admin-ui.md](docs/admin-ui.md)) |
 | `deploy/k3s/` | **k3s manifests** — namespace + desktop burst Job template ([README](deploy/k3s/README.md); self-host prod: [docs/self-host-burst-prod.md](docs/self-host-burst-prod.md)) |
@@ -163,6 +164,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 - Keep worker `:8000` off the public/tailnet face; publish the watch server (`:6080`) + gateway via Caddy (or localhost only). Desktop Watch is token-auth and view-only by default; control is the `watch-control` code + overlay.
 - Display: set **`ASPECT_RATIO`** (e.g. `16:9`, `16:10`) + **`WIDTH`**; `entrypoint.sh` derives `HEIGHT` (default `16:10` → 1280×800). Explicit `WIDTH`+`HEIGHT` with empty `ASPECT_RATIO` still works. VNC uses **local** `resize=scale`, not remote desktop resize.
 - Gateway injects `autoconnect=1&resize=scale` on inventory `vnc_url` if missing, then appends the per-lease `token=…&expires_at=…` to a leased desktop `vnc_url` (preserving the existing query).
+- **Keep gateway modules small and modular** — new HTTP route groups go in their own module under `gateway/routes/` (FastAPI `APIRouter`) registered from `app.py`; new business logic goes in a focused module (`gateway/wallet.py` is the reference) rather than growing `app.py`/`pool.py`. Refactors are separate, behavior-free PRs with the gateway suite green — see [`.pi/plans/gateway-modularization.md`](.pi/plans/gateway-modularization.md).
 
 ### Env that matters
 
