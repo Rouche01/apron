@@ -535,8 +535,8 @@ def test_webhook_non_topup_checkout_ignored_no_tenant_created(
     )
     assert r.status_code == 200, r.text
     assert r.json() == {"ok": True, "ignored": "checkout.session.completed"}
-    assert reg.get_by_stripe_customer("cus_sub_1") is None
     assert reg.tenant_ids() == ["payg"]
+    assert all(t.stripe_customer_id is None for t in reg.iter_tenants())
     # Pricing/plan events never touch the wallet ledger either.
     assert wallet.events() == []
 
@@ -553,7 +553,8 @@ def test_webhook_non_topup_checkout_ignored_no_tenant_created(
         "ok": True,
         "ignored": "checkout.session.async_payment_succeeded",
     }
-    assert reg.get_by_stripe_customer("cus_sub_2") is None
+    assert reg.tenant_ids() == ["payg"]
+    assert all(t.stripe_customer_id is None for t in reg.iter_tenants())
 
 
 def test_topup_checkout_dedicated_return_urls_configurable(
