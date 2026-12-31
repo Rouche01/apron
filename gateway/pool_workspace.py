@@ -9,10 +9,15 @@ block below.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pool import SeatStateStatus, WorkerSlot, WorkspaceStatus
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 @dataclass
@@ -94,6 +99,55 @@ class WorkspaceMixin:
             if not slot or slot.state == "free":
                 return "none"
             return slot.workspace_status or "none"
+
+    def workspace_auto_export_candidates(
+        self, now: datetime | None = None
+    ) -> list[str]:
+        """Session ids due for a best-effort mirror before park/sweep frees the seat."""
+        if now is None:
+            now = _utcnow()
+        with self._lock:
+            out: list[str] = []
+            for slot in self._slots:
+                if not (
+                    slot.session_id
+                    and slot.attached_workspace_id
+                    and slot.workspace_auto_export
+                ):
+                    continue
+                if (slot.workspace_status or "none") == "importing":
+                    continue
+                if slot.workspace_auto_exported:
+                    continue
+                lease_ending = slot.state == "parked" or (
+                    slot.state == "leased"
+                    and slot.expires_at is not None
+                    and slot.expires_at <= now
+                )
+                if lease_ending:
+                    sid = slot.session_id
+                    out.append(sid)
+            return out
+
+    def mark_workspace_auto_exported(
+        self, session_id: str, *, ending_only: bool = False
+    ) -> None:
+        """Record that this lease interval already attempted its workspace mirror.
+
+        In-memory per-lease guard (not persisted: a restart re-mirrors once).
+        ``ending_only`` guards the reaper path against a concurrent acquire
+        starting a new lease interval while the mirror HTTP call was running.
+        """
+        now = _utcnow()
+        with self._lock:
+            slot = self._find_locked(session_id)
+            if not slot or slot.state == "free":
+                return
+            if ending_only and slot.state == "leased" and (
+                slot.expires_at is None or slot.expires_at > now
+            ):
+                return  # a concurrent acquire/heartbeat started a new interval
+            slot.workspace_auto_exported = True
 
     def set_seat_state_status(
         self, session_id: str, status: SeatStateStatus

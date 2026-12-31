@@ -35,6 +35,7 @@ from routes.usage import router as usage_router
 from routes.wallet import router as wallet_router
 from routes.workspaces import (
     _finish_seat_state_exports,
+    _maybe_auto_export_workspace,
     _perform_seat_state_export,  # re-exported for tests / existing callers
     _resume_pending_workspace_imports,
 )
@@ -168,12 +169,18 @@ def _wallet_charge_cycle() -> None:
 
 
 def _reap_cycle() -> None:
-    """One reaper tick: sweep parks, pull videos, finalize journals, TTL sweep."""
+    """One reaper tick: mirror expiring workspaces, sweep parks, pull videos, finalize journals, TTL sweep."""
     # Lease TTL → park (no reset). Parked idle TTL → free + Firefox reset.
     pool = runtime.pool
     recordings = runtime.recordings
     assert pool is not None
     assert recordings is not None
+    # Mirror workspace work dirs while slots are still held (before sweep frees/resets).
+    for sid in pool.workspace_auto_export_candidates():
+        try:
+            _maybe_auto_export_workspace(sid, ending_only=True, timeout=15.0)
+        except Exception as e:
+            logger.warning("workspace auto-export reaper failed session=%s: %s", sid, e)
     urls = pool.sweep_expired()
     _finish_pending_videos()
     _finish_seat_state_exports()
@@ -204,6 +211,13 @@ async def lifespan(_app: FastAPI):
     reconciled = False
     pool = runtime.pool
     assert pool is not None
+    # Mirror workspace work dirs for seats expiring while the gateway was down,
+    # before reconcile/sweep can free or destroy them.
+    for sid in pool.workspace_auto_export_candidates():
+        try:
+            _maybe_auto_export_workspace(sid, ending_only=True, timeout=15.0)
+        except Exception as e:
+            logger.warning("workspace auto-export startup failed session=%s: %s", sid, e)
     if (
         getattr(_FACTORY, "name", "") == "k3s"
         or pool.deferred_burst_rows()

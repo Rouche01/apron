@@ -115,6 +115,7 @@ class WorkerSlot:
     preserve_state: bool = False  # opt-in: snapshot Firefox profile on wipe paths
     seat_state_status: SeatStateStatus = "none"  # restore outcome for this claim
     seat_state_exported: bool = False  # per-transition guard: export at most once
+    workspace_auto_exported: bool = False  # per-interval guard: mirror at most once
     seat_work_capacity_bytes: int | None = None  # from worker /health (desktop)
     seat_work_max_bytes: int | None = None  # effective ceiling advertised on lease
     video_requested: bool = False  # record_video opt-in (survives park → acquire)
@@ -570,6 +571,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         slot.preserve_state = False
         slot.seat_state_status = "none"
         slot.seat_state_exported = False
+        slot.workspace_auto_exported = False
         slot.seat_work_max_bytes = None
         self._clear_watch_fields_locked(slot)
         # Drop live cloud session fields; inventory provider name stays.
@@ -962,6 +964,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                         )
                     ):
                         slot.state = "leased"
+                        slot.workspace_auto_exported = False
                         slot.parked_at = None
                         slot.agent_id = agent_id if agent_id is not None else slot.agent_id
                         slot.expires_at = now + timedelta(seconds=ttl)
@@ -1020,6 +1023,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     if job_id is not None:
                         slot.job_id = job_id
                 slot.state = "leased"
+                slot.workspace_auto_exported = False
                 slot.parked_at = None
                 slot.expires_at = now + timedelta(seconds=ttl)
                 if tenant_id is not None:
@@ -1064,6 +1068,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     slot.preserve_state = bool(preserve_state)
                     slot.seat_state_status = "none"
                     slot.seat_state_exported = False
+                    slot.workspace_auto_exported = False
                     if tenant_id is not None:
                         slot.tenant_id = tenant_id
                         slot.parked_ttl_sec = parked_ttl_sec
@@ -1186,6 +1191,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                 err = "not_found"
             else:
                 slot.state = "leased"
+                slot.workspace_auto_exported = False
                 slot.parked_at = None
                 if agent_id is not None:
                     slot.agent_id = agent_id
