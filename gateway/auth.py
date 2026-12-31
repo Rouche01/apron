@@ -14,7 +14,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 import abuse as abuse_mod
 import runtime
-from abuse import BUCKET_BILLING, BUCKET_GENERAL, BUCKET_OBSERVE
+from abuse import (
+    BUCKET_BILLING,
+    BUCKET_GENERAL,
+    BUCKET_OBSERVE,
+    BUCKET_PROVISIONING,
+)
 from tenancy import TenantContext, ops_context, oss_context
 
 _security = HTTPBearer(auto_error=False)
@@ -55,6 +60,13 @@ def _enforce_billing_ip_limit(request: Request) -> None:
     if runtime.tenants is None:
         return
     _rate_limit_or_429(BUCKET_BILLING, _client_ip(request))
+
+
+def _enforce_provisioning_ip_limit(request: Request) -> None:
+    """Tenant provisioning route: per-IP limit (also throttles token guessing)."""
+    if runtime.tenants is None or runtime.rate_limiter is None:
+        return
+    _rate_limit_or_429(BUCKET_PROVISIONING, _client_ip(request))
 
 
 def require_tenant(

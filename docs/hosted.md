@@ -18,24 +18,35 @@ Also covered here: **public `GATEWAY_PUBLIC_BASE` + desktop Watch URLs** behind 
 # .env / Compose
 TENANTS_PATH=/etc/computer/tenants.json
 COMPUTER_API_TOKEN=ops-secret   # ops principal: all seats (Desk / bind / register)
+# Only for POST /v1/admin/tenants (server-side provisioning; never COMPUTER_API_TOKEN)
+PROVISIONING_TOKEN=high-entropy-provisioner-secret
 ```
 
-Compose mount example:
+Compose mount example (invite-only — ops edits `tenants.json` by hand):
 
 ```yaml
 environment:
   TENANTS_PATH: /etc/computer/tenants.json
 volumes:
-  # Invite-only (ops edits tenants.json by hand): :ro is fine
   - ./gateway/tenants.json:/etc/computer/tenants.json:ro
 ```
 
-> **Before any in-gateway or provisioner writes** (ops script / future `apron-web`
-> provisioning endpoint): mount a writable **directory**, not a single file —
-> `os.replace` over a single-file bind mount fails with `EROFS`/`EBUSY`.
-> E.g. `./deploy/tenants:/etc/computer/tenants:rw` + `TENANTS_PATH=/etc/computer/tenants/tenants.json`.
-> The gateway's own billing routes never write tenants. See
-> `.pi/plans/payg-tenant-onboarding.md` (decision: invite-only hand-edit + recreate for launch).
+**Automated provisioning** (`POST /v1/admin/tenants`, e.g. `apron-web` signup) writes
+`tenants.json` in place with temp-file + `os.replace`, so mount a writable
+**directory**, not a single file (replacing over a single-file bind mount fails with
+`EROFS`/`EBUSY`):
+
+```yaml
+environment:
+  TENANTS_PATH: /etc/computer/tenants/tenants.json
+  PROVISIONING_TOKEN: ${PROVISIONING_TOKEN}
+volumes:
+  - ./deploy/tenants:/etc/computer/tenants:rw
+```
+
+The invite-only single-file `:ro` mount still works when the provisioning endpoint
+is unused (the gateway's billing routes only read `tenants.json`). Directory must
+already contain `tenants.json` (seed it from `gateway/tenants.example.json`).
 
 3. Validate the file, then recreate gateway:
 
@@ -45,31 +56,62 @@ cd gateway && python3 -c "from tenancy import TenantRegistry; TenantRegistry.fro
 docker compose up -d --force-recreate gateway
 ```
 
-### Onboard a PAYG tenant (invite-only launch)
+### Onboard a PAYG tenant
 
-Self-serve signup is owned by the separate `apron-web` repo (a later integration
-milestone, not a launch gate). Until then, ops onboards a PAYG tenant by hand:
+**Automated (recommended for `apron-web` signup / a server-side provisioner).**
+With a writable tenants directory and a separate high-entropy `PROVISIONING_TOKEN`
+(never `COMPUTER_API_TOKEN`), the provisioner calls `POST /v1/admin/tenants` with
+the customer API's Bearer token set to `PROVISIONING_TOKEN`:
+
+```bash
+curl -s -X POST "$GW/v1/admin/tenants" \
+  -H "Authorization: Bearer $PROVISIONING_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"buyer@example.com","plan":"starter","max_concurrent_leases":1,"parked_ttl_sec":300}'
+```
+
+- Creates a shared-pool PAYG tenant (`shared_pool: true`, empty `seat_ids`, generated
+  `t_…` id) and returns **201** `{"tenant_id", "api_key", "tenant"}` with
+  `Cache-Control: no-store`. The `cwa_…` key is shown **once**; only its SHA-256
+  digest is written to `tenants.json` (`api_key_hashes`) — never log or persist
+  the plaintext key server-side. The gateway logs `provisioning audit action=create`
+  with the tenant id and key fingerprint only.
+- Auth: `PROVISIONING_TOKEN` only — `COMPUTER_API_TOKEN` and tenant keys get **401**;
+  **404** when `PROVISIONING_TOKEN` is unset or tenancy is off; **400** unknown `plan`;
+  **429** per-IP limit (`ABUSE_RATE_LIMIT_PROVISIONING_RPM`, default 20/min);
+  **503** `provisioning_unavailable` when the registry has no writable path, or
+  `provisioning_misconfigured` if `PROVISIONING_TOKEN` equals the ops token or matches
+  a tenant API key (fail closed). See
+  [v1.md](v1.md) **Tenant provisioning (server-side)**.
+- No caller-chosen tenant id, and no caller-supplied key: the endpoint always mints
+  the id and key. Top-up still needs a creditor path (open follow-up, see
+  `.pi/plans/payg-tenant-onboarding.md`).
+
+**Manual (invite-only launch).** Ops can still onboard a tenant by hand (the `:ro`
+single-file mount is fine for this):
 
 1. Generate a high-entropy key: `python3 -c "import secrets; print('cwa_' + secrets.token_urlsafe(32))"`.
 2. Add/update the row in `tenants.json` — `shared_pool: true`, empty `seat_ids`,
    explicit `max_concurrent_leases` (and optional `email`, `max_lease_ttl_sec`,
    `max_recording_bytes`; example in [`gateway/tenants.example.json`](../gateway/tenants.example.json)).
+   Manual rows use plaintext `api_keys`; provisioned rows use `api_key_hashes`.
 3. Validate the file (command above), recreate gateway, and verify the key
    authenticates: `curl -s -H "Authorization: Bearer <key>" "$GW/v1/wallet"`.
-4. Deliver the key once over a secure channel. To rotate/revoke, edit `api_keys`
-   (or set `"disabled": true`) and recreate gateway again — see
+4. Deliver the key once over a secure channel. To rotate/revoke, edit `api_keys` /
+   `api_key_hashes` (or set `"disabled": true`) and recreate gateway again — see
    [`hosted-security.md`](hosted-security.md) **Token rotation**.
 
-Automated onboarding requirements recorded for when `apron-web` signup ships
-(hashed keys, separate `PROVISIONING_TOKEN`, tenant-scoped top-up credential):
-`.pi/plans/payg-tenant-onboarding.md`.
+Keys created through provisioning are stored hashed only; legacy/manual plaintext
+`api_keys` rows remain accepted for manual/self-host tenants. Tenant-scoped top-up
+credential gap and other follow-ups: `.pi/plans/payg-tenant-onboarding.md`.
 
 ## Auth
 
 | Bearer | Access |
 |--------|--------|
-| Customer key from `tenants.json` | Shared-pool PAYG (`shared_pool: true`): any seat; allowlist/reserved tenant: only its `seat_ids`. Both: own sessions + recordings |
+| Customer key from `tenants.json` (plaintext `api_keys` or hashed `api_key_hashes`) | Shared-pool PAYG (`shared_pool: true`): any seat; allowlist/reserved tenant: only its `seat_ids`. Both: own sessions + recordings |
 | `COMPUTER_API_TOKEN` | Ops — all seats / sessions / recordings |
+| `PROVISIONING_TOKEN` | Provisioner only: `POST /v1/admin/tenants` (never maps to ops; cannot lease or read tenant data). 404 when unset |
 | Missing / wrong | **401** |
 
 When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional in dev).
@@ -87,6 +129,7 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 | Field | Meaning |
 |-------|---------|
+| `api_keys` / `api_key_hashes` | Tenant API keys. `api_keys` holds plaintext keys (manual/self-host rows); `api_key_hashes` holds SHA-256 hex digests written by provisioning (the plaintext `cwa_…` key is returned once and never stored). Both authenticate; a key/key-hash must not clash across tenants |
 | `seat_ids` | Optional allowlist of inventory seats this tenant may claim — for reserved tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing) |
 | `shared_pool` | Optional bool (default `false`; launch PAYG tenants set `true`). Shared-pool entitlement: any free warm seat + lease-burst within `*_BURST_MAX`; auth stays tenant-scoped |
 | `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/plans.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. `plan` is a defaults preset only (`starter`/`pro`), not a billing entitlement. A number ≥ 1 is an explicit override |
@@ -229,7 +272,7 @@ Hosted billing is **prepaid wallet top-ups only** (launch model: shared-pool PAY
 | `BILLING_TOPUP_SUCCESS_URL` / `BILLING_TOPUP_CANCEL_URL` | Optional dedicated return pages for top-up Checkout |
 | `TENANTS_PATH` | **Required** for billing — registry the top-up route/webhook reads |
 
-The gateway's billing routes only **read** `tenants.json` (top-up looks up the caller's tenant; the webhook credits its wallet), so the invite-only `:ro` mount works. Mount **rw** only if an external provisioner (ops script / `apron-web`) writes tenants.
+The gateway's billing routes only **read** `tenants.json` (top-up looks up the caller's tenant; the webhook credits its wallet), so the invite-only `:ro` mount works. Mount a writable **directory** (`./deploy/tenants:/etc/computer/tenants:rw` + `TENANTS_PATH=/etc/computer/tenants/tenants.json`) when using `POST /v1/admin/tenants` provisioning — see **Enable** above.
 
 ### Tenant plans
 

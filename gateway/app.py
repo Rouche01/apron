@@ -27,6 +27,7 @@ from routes.billing import router as billing_router
 from routes.recordings import router as recordings_router
 from routes.seats import router as seats_router
 from routes.sessions import router as sessions_router
+from routes.tenants import router as tenants_router
 from routes.usage import router as usage_router
 from routes.wallet import router as wallet_router
 from routes.workspaces import router as workspaces_router
@@ -328,6 +329,7 @@ app.include_router(usage_router)
 app.include_router(recordings_router)
 app.include_router(seats_router)
 app.include_router(sessions_router)
+app.include_router(tenants_router)
 app.include_router(workspaces_router)
 
 

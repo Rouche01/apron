@@ -191,6 +191,160 @@ def test_upsert_reload_atomic(tmp_path: Path):
     assert reg.authenticate_key("key-acme") is None
 
 
+def test_hashed_api_key_auth_and_round_trip(tmp_path: Path):
+    from tenancy import hash_api_key
+
+    key = "cwa_hashed_key_123"
+    digest = hash_api_key(key)
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    {
+                        "id": "payg",
+                        "api_keys": [],
+                        "api_key_hashes": [digest],
+                        "seat_ids": [],
+                        "shared_pool": True,
+                        "plan": "starter",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+    ctx = reg.authenticate_key(key)
+    assert ctx is not None and ctx.id == "payg" and ctx.shared_pool is True
+    assert reg.authenticate_key("cwa_wrong") is None
+    # The stored digest itself is not a usable bearer token.
+    assert reg.authenticate_key(digest) is None
+
+    tenant = reg.get("payg")
+    assert tenant is not None
+    assert tenant.api_key_hashes == frozenset({digest})
+    assert tenant.api_keys == frozenset()
+
+    reg.upsert_tenant(tenant)
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    assert disk["tenants"][0]["api_key_hashes"] == [digest]
+    reg.reload()
+    assert reg.authenticate_key(key) is not None
+
+    # Plaintext-only tenants omit api_key_hashes on rewrite.
+    reg.upsert_tenant(
+        Tenant(
+            id="plain",
+            api_keys=frozenset({"key-plain"}),
+            seat_ids=frozenset(),
+        )
+    )
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    rows = {r["id"]: r for r in disk["tenants"]}
+    assert "api_key_hashes" not in rows["plain"]
+    assert rows["payg"]["api_key_hashes"] == [digest]
+
+
+@pytest.mark.parametrize(
+    "bad", ["not-hex", "A" * 64, "0" * 63, "g" * 64, 123]
+)
+def test_invalid_api_key_hash_rejected(tmp_path: Path, bad):
+    path = tmp_path / "bad-hash.json"
+    path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    {
+                        "id": "payg",
+                        "api_key_hashes": [bad],
+                        "seat_ids": [],
+                        "shared_pool": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="api_key_hashes"):
+        TenantRegistry.from_path(path)
+
+
+def test_hashed_key_duplicate_and_cross_form_rejected(tmp_path: Path):
+    from tenancy import hash_api_key
+
+    shared = hash_api_key("key-same")
+
+    def _write(name: str, rows: list[dict]) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps({"tenants": rows}), encoding="utf-8")
+        return path
+
+    dup_hash = _write(
+        "dup-hash.json",
+        [
+            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
+            {"id": "b", "api_key_hashes": [shared], "seat_ids": []},
+        ],
+    )
+    with pytest.raises(ValueError, match="duplicate api_key_hash"):
+        TenantRegistry.from_path(dup_hash)
+
+    cross = _write(
+        "cross.json",
+        [
+            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
+            {"id": "b", "api_keys": ["key-same"], "seat_ids": []},
+        ],
+    )
+    with pytest.raises(ValueError, match="clashes"):
+        TenantRegistry.from_path(cross)
+
+    cross_rev = _write(
+        "cross-rev.json",
+        [
+            {"id": "b", "api_keys": ["key-same"], "seat_ids": []},
+            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
+        ],
+    )
+    with pytest.raises(ValueError, match="clashes|duplicate"):
+        TenantRegistry.from_path(cross_rev)
+
+    # A plaintext key equal to another tenant's stored digest is rejected too.
+    literal = _write(
+        "literal.json",
+        [
+            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
+            {"id": "b", "api_keys": [shared], "seat_ids": []},
+        ],
+    )
+    with pytest.raises(ValueError, match="clashes"):
+        TenantRegistry.from_path(literal)
+
+    path = _write(
+        "upsert-clash.json",
+        [{"id": "a", "api_key_hashes": [shared], "seat_ids": []}],
+    )
+    reg = TenantRegistry.from_path(path)
+    with pytest.raises(ValueError, match="already used"):
+        reg.upsert_tenant(
+            Tenant(
+                id="b",
+                api_keys=frozenset({"key-same"}),
+                seat_ids=frozenset(),
+            )
+        )
+    with pytest.raises(ValueError, match="already used"):
+        reg.upsert_tenant(
+            Tenant(
+                id="c",
+                api_keys=frozenset(),
+                seat_ids=frozenset(),
+                api_key_hashes=frozenset({shared}),
+            )
+        )
+
+
 def test_upsert_write_failure_does_not_publish_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

@@ -18,11 +18,13 @@ from parseutil import env_nonneg_int
 DEFAULT_RPM = 120
 DEFAULT_OBSERVE_RPM = 60
 DEFAULT_BILLING_RPM = 20
+DEFAULT_PROVISIONING_RPM = 20
 WINDOW_SEC = 60.0
 
 BUCKET_GENERAL = "general"
 BUCKET_OBSERVE = "observe"
 BUCKET_BILLING = "billing"
+BUCKET_PROVISIONING = "provisioning"
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class RateLimitConfig:
     general_rpm: int = DEFAULT_RPM
     observe_rpm: int = DEFAULT_OBSERVE_RPM
     billing_rpm: int = DEFAULT_BILLING_RPM
+    provisioning_rpm: int = DEFAULT_PROVISIONING_RPM
     window_sec: float = WINDOW_SEC
 
     @classmethod
@@ -44,6 +47,9 @@ class RateLimitConfig:
             billing_rpm=env_nonneg_int(
                 "ABUSE_RATE_LIMIT_BILLING_RPM", DEFAULT_BILLING_RPM
             ),
+            provisioning_rpm=env_nonneg_int(
+                "ABUSE_RATE_LIMIT_PROVISIONING_RPM", DEFAULT_PROVISIONING_RPM
+            ),
         )
 
     def limit_for(self, bucket: str) -> int:
@@ -51,6 +57,8 @@ class RateLimitConfig:
             return self.observe_rpm
         if bucket == BUCKET_BILLING:
             return self.billing_rpm
+        if bucket == BUCKET_PROVISIONING:
+            return self.provisioning_rpm
         return self.general_rpm
 
 
