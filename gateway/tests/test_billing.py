@@ -156,7 +156,7 @@ def test_webhook_non_topup_checkout_ignored_no_tenant(billing_client):
     )
     assert ok.status_code == 200, ok.text
     assert ok.json() == {"ok": True, "ignored": "checkout.session.completed"}
-    assert reg.get_by_stripe_customer("cus_route") is None
+    assert reg.iter_tenants() == []
     assert reg.tenant_ids() == []
 
     # Subscription lifecycle events are ignored too (no suspend/resize).

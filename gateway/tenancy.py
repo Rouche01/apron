@@ -40,8 +40,6 @@ class Tenant:
     email: str | None = None
     plan: str | None = None
     stripe_customer_id: str | None = None
-    stripe_subscription_id: str | None = None
-    api_key_revealed_at: str | None = None  # ISO-8601 when key was shown once
     disabled: bool = False  # kill switch — auth resolves key then 403
     shared_pool: bool = False  # PAYG: unrestricted seat access (empty seat_ids)
 
@@ -212,8 +210,6 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
         email=opt_str(row, "email"),
         plan=opt_str(row, "plan"),
         stripe_customer_id=opt_str(row, "stripe_customer_id"),
-        stripe_subscription_id=opt_str(row, "stripe_subscription_id"),
-        api_key_revealed_at=opt_str(row, "api_key_revealed_at"),
         disabled=opt_bool(row, "disabled", default=False),
         shared_pool=shared_pool,
     )
@@ -248,10 +244,6 @@ def _tenant_to_row(t: Tenant) -> dict[str, Any]:
         row["plan"] = t.plan
     if t.stripe_customer_id:
         row["stripe_customer_id"] = t.stripe_customer_id
-    if t.stripe_subscription_id:
-        row["stripe_subscription_id"] = t.stripe_subscription_id
-    if t.api_key_revealed_at:
-        row["api_key_revealed_at"] = t.api_key_revealed_at
     if t.disabled:
         row["disabled"] = True
     if t.shared_pool:
@@ -367,27 +359,9 @@ class TenantRegistry:
                     self._path,
                 )
 
-    def claimed_seat_ids(self) -> set[str]:
-        """Union of all tenant seat allowlists."""
-        with self._lock:
-            out: set[str] = set()
-            for t in self._tenants:
-                out |= set(t.seat_ids)
-            return out
-
     def get(self, tenant_id: str) -> Tenant | None:
         with self._lock:
             return self._by_id.get(tenant_id)
-
-    def get_by_stripe_customer(self, customer_id: str) -> Tenant | None:
-        cid = (customer_id or "").strip()
-        if not cid:
-            return None
-        with self._lock:
-            for t in self._tenants:
-                if t.stripe_customer_id == cid:
-                    return t
-            return None
 
     def upsert_tenant(self, tenant: Tenant, *, allow_seat_steal: bool = False) -> Tenant:
         """Insert or replace a tenant by id; persist atomically when path is set.

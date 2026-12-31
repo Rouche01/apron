@@ -81,7 +81,6 @@ def test_registry_empty_file_and_billing_fields(tmp_path: Path):
                         "email": "a@example.com",
                         "plan": "starter",
                         "stripe_customer_id": "cus_1",
-                        "stripe_subscription_id": "sub_1",
                     }
                 ]
             }
@@ -95,15 +94,14 @@ def test_registry_empty_file_and_billing_fields(tmp_path: Path):
     assert t.email == "a@example.com"
     assert t.plan == "starter"
     assert t.stripe_customer_id == "cus_1"
-    assert reg.get_by_stripe_customer("cus_1") is t
-    assert reg.get_by_stripe_customer("cus_missing") is None
-    assert reg.claimed_seat_ids() == {"desk1"}
+    assert t.seat_ids == frozenset({"desk1"})
+    assert reg.get("missing") is None
 
     empty = tmp_path / "empty.json"
     empty.write_text(json.dumps({"tenants": []}), encoding="utf-8")
     empty_reg = TenantRegistry.from_path(empty)
     assert empty_reg.iter_tenants() == []
-    assert empty_reg.claimed_seat_ids() == set()
+    assert empty_reg.tenant_ids() == []
 
 
 def test_upsert_reload_atomic(tmp_path: Path):
@@ -122,12 +120,12 @@ def test_upsert_reload_atomic(tmp_path: Path):
             email="a@example.com",
             plan="starter",
             stripe_customer_id="cus_1",
-            stripe_subscription_id="sub_1",
         )
     )
     assert created.id == "acme"
     assert reg.authenticate_key("key-acme") is not None
-    assert reg.claimed_seat_ids() == {"desk1"}
+    stored = reg.get("acme")
+    assert stored is not None and stored.seat_ids == frozenset({"desk1"})
 
     on_disk = json.loads(path.read_text(encoding="utf-8"))
     assert on_disk["tenants"][0]["id"] == "acme"
@@ -167,10 +165,10 @@ def test_upsert_reload_atomic(tmp_path: Path):
         encoding="utf-8",
     )
     reg.reload()
-    assert reg.claimed_seat_ids() == {"desk1", "desk2"}
     assert reg.authenticate_key("key-acme-2") is not None
     acme = reg.get("acme")
     assert acme is not None and acme.plan == "pro"
+    assert acme.seat_ids == frozenset({"desk1", "desk2"})
 
     # Suspend-style upsert: empty seats/keys still round-trip
     reg.upsert_tenant(
@@ -186,10 +184,11 @@ def test_upsert_reload_atomic(tmp_path: Path):
         )
     )
     reg.reload()
-    assert reg.get("acme") is not None
+    acme = reg.get("acme")
+    assert acme is not None
+    assert acme.stripe_customer_id == "cus_1"
+    assert acme.seat_ids == frozenset()
     assert reg.authenticate_key("key-acme") is None
-    assert reg.claimed_seat_ids() == set()
-    assert reg.get_by_stripe_customer("cus_1") is not None
 
 
 def test_disabled_field_round_trip(tmp_path: Path):
@@ -478,3 +477,33 @@ def test_tenant_concurrent_cap_429(capped_tenant_client):
     assert reattach.status_code == 200, reattach.text
     assert reattach.json()["session_id"] == sid
     assert pool.tenant_held_count("acme") == 1
+
+
+def test_stale_subscription_keys_ignored_and_dropped_on_rewrite(tmp_path: Path):
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    {
+                        "id": "legacy",
+                        "api_keys": ["key-legacy"],
+                        "seat_ids": ["desk1"],
+                        "stripe_subscription_id": "sub_legacy",
+                        "api_key_revealed_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+    tenant = reg.get("legacy")
+    assert tenant is not None
+    assert reg.authenticate_key("key-legacy") is not None
+
+    reg.upsert_tenant(tenant)
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    row = disk["tenants"][0]
+    assert "stripe_subscription_id" not in row
+    assert "api_key_revealed_at" not in row
