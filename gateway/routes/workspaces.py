@@ -241,6 +241,7 @@ def _mirror_export_session_to_workspace(
     workspace_id: str,
     *,
     allow_parked: bool = False,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Mirror seat work dir into an existing workspace. Raises HTTPException."""
     workspaces = runtime.workspaces
@@ -250,7 +251,7 @@ def _mirror_export_session_to_workspace(
     status, data = pool.proxy_get(
         session_id,
         "/work/export",
-        timeout=_WORK_IO_TIMEOUT,
+        timeout=timeout if timeout is not None else _WORK_IO_TIMEOUT,
         allow_parked=allow_parked,
     )
     if status >= 400:
@@ -301,8 +302,13 @@ def _mirror_export_session_to_workspace(
     }
 
 
-def _maybe_auto_export_workspace(session_id: str) -> None:
-    """Best-effort mirror into attached workspace before park/recycle."""
+def _maybe_auto_export_workspace(
+    session_id: str,
+    *,
+    ending_only: bool = False,
+    timeout: float | None = None,
+) -> None:
+    """Best-effort mirror into attached workspace before park/recycle/sweep."""
     pool = runtime.pool
     assert pool is not None
     wid, auto = pool.get_workspace_attach(session_id)
@@ -318,7 +324,7 @@ def _maybe_auto_export_workspace(session_id: str) -> None:
         return
     try:
         _mirror_export_session_to_workspace(
-            session_id, wid, allow_parked=True
+            session_id, wid, allow_parked=True, timeout=timeout
         )
         logger.info(
             "workspace auto-export session=%s workspace=%s", session_id, wid
@@ -338,6 +344,7 @@ def _maybe_auto_export_workspace(session_id: str) -> None:
             wid,
             e,
         )
+    pool.mark_workspace_auto_exported(session_id, ending_only=ending_only)
 
 
 def _resume_pending_workspace_imports() -> None:

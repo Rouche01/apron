@@ -419,6 +419,7 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
         seat_status = "none"
     slot.seat_state_status = seat_status
     slot.seat_state_exported = False
+    slot.workspace_auto_exported = False
     if row.provider_session_id is not None:
         slot.provider_session_id = row.provider_session_id
     if row.cloud_watch_url is not None:
