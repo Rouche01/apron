@@ -50,7 +50,7 @@ This replaces the old “URL knowledge” model for desktop seats:
 
 - **Public, no data.** The shell HTML contains no token, inventory, tenant, or seat data, so serving it on the public face is not a leak. `/admin*` serves only an exact asset whitelist (traversal → 404) and is disabled entirely with `ADMIN_UI=0` (or `false`/`off`).
 - **Token stays in the browser.** The operator pastes a Bearer token; it is kept in `sessionStorage` (cleared on Sign out / tab close) and sent only as an `Authorization` header to same-origin `/v1/...` — never in URLs, cookies, or server sessions; never logged. Browser-XSS is the residual risk, mitigated by strict CSP (`script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:`), no inline script/style, no third-party deps, and DOM `textContent`-only rendering (no `innerHTML` with API data).
-- **Scoping comes from `/v1`.** Tenant keys see and act only on their tenant's seats/workspaces/recordings/sessions; the ops token sees and can act on everything and bypasses per-tenant abuse rate limits — keep ops tokens with operators. The UI never adds a write path or bypasses `/v1` auth/tenant checks. `vnc_url` is masked by default (Reveal/Copy/Open only); the `seat_state` snapshot blob is never served (metadata only) and `.seat-state/...` is never fetched; artifact/frame/video downloads use Bearer `fetch` → Blob, not URL tokens.
+- **Scoping comes from `/v1`.** Tenant keys see the seats their entitlement allows (shared-pool PAYG: the whole pool; allowlist: `seat_ids`) and act only on their own sessions/workspaces/recordings; the ops token sees and can act on everything and bypasses per-tenant abuse rate limits — keep ops tokens with operators. The UI never adds a write path or bypasses `/v1` auth/tenant checks. `vnc_url` is masked by default (Reveal/Copy/Open only); the `seat_state` snapshot blob is never served (metadata only) and `.seat-state/...` is never fetched; artifact/frame/video downloads use Bearer `fetch` → Blob, not URL tokens.
 - **Guarded actions.** Destructive actions require explicit confirmation (workspace delete requires typing the exact id; recycle/disable default-focus Cancel; buttons disable while pending). No CSRF token is needed because the Bearer header is not ambient. Watch-control arm returns a **one-time control code** shown once in a modal; the UI never persists it (`sessionStorage`/`localStorage`, URL/hash, logs) and clears it when the dialog closes or the view changes; view-only remains the default until the code is entered in the Watch overlay. `ADMIN_UI=0` disables the entire UI (shell, reads, and actions).
 - **Caddy** `reverse_proxy` for the gateway already covers `/admin`; optional proxy auth / IP allowlist remains compatible. Disable with `ADMIN_UI=0` if the UI should not be reachable at all.
 
@@ -60,11 +60,13 @@ Hosted mode is **soft isolation** on one gateway process:
 
 | Layer | What you get | What you do not get |
 |-------|--------------|---------------------|
-| API | Per-tenant seat allowlist; cross-tenant session/recording → **404** | Separate VPC / network namespace per customer |
-| Seats | Customer can only lease their `seat_ids` | Hard guarantee workers cannot talk to each other on the bridge |
+| API | Tenant-scoped keys + session/recording/workspace ownership (cross-tenant → **404**); shared-pool PAYG tenants may claim any free warm seat; optional `seat_ids` allowlist for reserved tenants | Separate VPC / network namespace per customer |
+| Seats | Shared warm pool for PAYG tenants (any free seat); allowlist tenants limited to `seat_ids` | Hard guarantee workers cannot talk to each other on the bridge |
 | Recordings | Tenant-scoped list/get; S3 prefix `t/{tenant_id}/` | Crypto isolation between tenants on one disk |
 | Seat snapshots | Tenant-scoped workspace blob (`preserve_state`); never served by artifact routes | Encryption at rest (plaintext Firefox profile for the workspace TTL) |
-| Billing | Key issued per Stripe customer | Automatic purge of all worker state on key rotate |
+| Billing | Key issued per tenant; prepaid wallet + `402 insufficient_balance` lease gate for PAYG | Automatic purge of all worker state on key rotate |
+
+Seat allowlists (`seat_ids`) are an optional control for reserved/subscription tenants and ops pinning — not part of the launch PAYG isolation boundary; quotas, rate limits and wallet gating apply to shared-pool tenants.
 
 **Escape hatch:** run a dedicated Compose stack (or cluster namespace) per large customer — still the same `/v1` contract; ops wires a different `GATEWAY_PUBLIC_BASE` / inventory.
 

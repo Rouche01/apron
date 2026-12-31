@@ -13,7 +13,7 @@ docker compose up --build -d
 ```
 
 - Use the gateway origin you already call (`GATEWAY_PUBLIC_BASE` behind Caddy on hosted/self-host).
-- Paste a Bearer token into the sign-in panel: `COMPUTER_API_TOKEN` (ops key — sees everything) or a tenant API key (scoped to that tenant's seats, workspaces, and recordings by the gateway's `/v1` auth checks).
+- Paste a Bearer token into the sign-in panel: `COMPUTER_API_TOKEN` (ops key — sees everything) or a tenant API key (scoped by the gateway's `/v1` auth checks: shared-pool PAYG tenants see the pool; allowlist tenants see only their `seat_ids`; own workspaces, sessions, and recordings).
 - The shell itself contains **no data and no token**. `/admin`, `/admin/app.js`, and `/admin/styles.css` are safe to serve publicly; everything sensitive comes from authenticated `/v1` calls.
 - API references stay available at [`/docs`](http://localhost:9000/docs) and `/openapi.json` (linked from the sidebar and the Overview Gateway card).
 
@@ -23,7 +23,7 @@ docker compose up --build -d
 - The token is stored in the browser tab's `sessionStorage` (key `apron.admin.token`). It is cleared on **Sign out** and when the tab closes.
 - Every request sends `Authorization: Bearer <token>`. The token is never placed in a URL, query string, cookie, or server-side session; neither the UI nor the gateway logs it.
 - A `401`, `403`, or network failure shows a banner; stale/invalid stored tokens can be cleared with **Sign out**.
-- The UI never bypasses `/v1`: reads and guarded actions use the same routes, tenant scoping, seat allowlists, recording/workspace ownership, and hosted tenant rate limits as any API client. Tenant keys can read/act only on their own seats/workspaces/sessions; the ops token sees and can act on everything and bypasses per-tenant abuse rate limits — keep ops tokens with operators. No separate CSRF token is needed because the Bearer header is not ambient (no cookie auth).
+- The UI never bypasses `/v1`: reads and guarded actions use the same routes, tenant scoping (shared-pool PAYG entitlement or optional `seat_ids` allowlist), recording/workspace ownership, and hosted tenant rate limits as any API client. Tenant keys can read/act only on their own sessions/workspaces/recordings; the ops token sees and can act on everything and bypasses per-tenant abuse rate limits — keep ops tokens with operators. No separate CSRF token is needed because the Bearer header is not ambient (no cookie auth).
 
 ## Read views (Phase A) and guarded actions (Phase B)
 

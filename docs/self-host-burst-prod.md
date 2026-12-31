@@ -2,7 +2,7 @@
 
 For operators running **Apron on their own machines** who want **lease-burst** (k3s / OrbStack Jobs beyond warm Compose seats) in a production-like setup.
 
-This is **not** the Apron hosted product path. Hosted beta uses **reserved inventory + tenant allowlists**; customers do not get shared-pool burst ([hosted.md](hosted.md)).
+This is **not** the Apron hosted product path. The hosted launch model is **shared-pool pay-as-you-go**: tenants share the warm pool + burst within the global `*_BURST_MAX` ceiling, gated by tenant keys, layered `max_concurrent_leases` and the prepaid wallet; `seat_ids` allowlists are an optional control for reserved/subscription tenants ([hosted.md](hosted.md)).
 
 Warm-only self-host (Compose desks, no burst) does **not** need this document — see [AGENTS.md](../AGENTS.md) and [profiles.md](profiles.md).
 
@@ -44,7 +44,8 @@ How to turn burst on and run the local pass bar: [deploy/k3s/README.md](../deplo
 Only if untrusted tenants share infrastructure:
 
 - [ ] Separate Compose stacks or cluster namespaces per customer (or accept soft-isolation risk)
-- [ ] Per-tenant seat allowlists — do not expose shared-pool burst to strangers
+- [ ] Shared-pool PAYG burst gated by tenant keys + layered concurrency caps + prepaid wallet (never expose uncovered burst to untrusted strangers)
+- [ ] Per-tenant `seat_ids` allowlists for reserved/subscription tenants (optional; not required for PAYG)
 - [ ] Harder isolation (microVM) is **deferred** — not available yet ([`.cursor/plans/microvm_seat_isolation.plan.md`](../.cursor/plans/microvm_seat_isolation.plan.md))
 
 ## Explicitly not required

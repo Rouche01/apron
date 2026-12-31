@@ -1,6 +1,6 @@
 # Hosted mode (tenancy + public URLs)
 
-Invite-only / multi-customer mode on **one** gateway process. By default each customer API key may only claim and see seats in its allowlist (`seat_ids`); a pay-as-you-go tenant can opt into the shared pool with `shared_pool: true`. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
+Invite-only / multi-customer mode on **one** gateway process. The **launch hosted model is shared-pool pay-as-you-go**: a tenant with `shared_pool: true` (empty `seat_ids`) may claim any free warm seat (plus burst within the global `*_BURST_MAX` ceiling), is capped by layered `max_concurrent_leases`, and is gated by the prepaid wallet. Per-tenant seat allowlists (`seat_ids`) remain supported for reserved/subscription-plan tenants and ops pinning, but reserved-seat tenants are **deferred for launch**. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
 
 Hard isolation (separate Compose stacks per customer) remains an ops escape hatch — not required for this MVP.
 
@@ -11,7 +11,7 @@ Also covered here: **public `GATEWAY_PUBLIC_BASE` + desktop Watch URLs** behind 
 
 ## Enable
 
-1. Copy [`gateway/tenants.example.json`](../gateway/tenants.example.json) → e.g. `gateway/tenants.json` and replace placeholder keys / `seat_ids`.
+1. Copy [`gateway/tenants.example.json`](../gateway/tenants.example.json) → e.g. `gateway/tenants.json` and replace placeholder keys (shared-pool PAYG tenant: `shared_pool: true` + empty `seat_ids`; optional allowlist tenant: `seat_ids`).
 2. Point the gateway at it:
 
 ```bash
@@ -38,7 +38,7 @@ volumes:
 
 | Bearer | Access |
 |--------|--------|
-| Customer key from `tenants.json` | Only that tenant’s `seat_ids` (or any seat when `shared_pool: true`); own sessions + recordings |
+| Customer key from `tenants.json` | Shared-pool PAYG (`shared_pool: true`): any seat; allowlist/reserved tenant: only its `seat_ids`. Both: own sessions + recordings |
 | `COMPUTER_API_TOKEN` | Ops — all seats / sessions / recordings |
 | Missing / wrong | **401** |
 
@@ -46,19 +46,19 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 ## Isolation rules
 
-- Lease / pin only within allowlist (foreign pin → **404**)
+- Shared-pool PAYG tenants may lease / pin any free warm seat; allowlist tenants lease / pin only within `seat_ids` (foreign pin → **404**)
 - Cross-tenant session id on screenshot/action/release → **404**
-- `GET /v1/seats` and recordings list are filtered per tenant (shared-pool tenants see all seats, like ops minus ops-only data)
-- Lease-burst is **not** used for allowlisted customers (no spawn outside their seats); shared-pool tenants may burst within the global `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` ceiling
+- `GET /v1/seats` and recordings list are filtered per tenant (shared-pool tenants see all seats, like ops minus ops-only data; allowlist tenants see only `seat_ids`)
+- Lease-burst: shared-pool tenants may burst within the global `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` ceiling; allowlist tenants do **not** burst outside their `seat_ids`
 
 ## Capacity model + metering
 
-**Reserved seats + plan caps** (still not a full autoscaler).
+**Shared warm pool + per-tenant caps** (launch PAYG; allowlists optional for reserved/subscription tenants; still not a full autoscaler).
 
 | Field | Meaning |
 |-------|---------|
-| `seat_ids` | Fixed allowlist of inventory seats this tenant may claim (required empty when `shared_pool: true`) |
-| `shared_pool` | Optional bool (default `false`). Pay-as-you-go entitlement: any free warm seat + lease-burst; auth stays tenant-scoped |
+| `seat_ids` | Optional allowlist of inventory seats this tenant may claim — for reserved/subscription tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing) |
+| `shared_pool` | Optional bool (default `false`; launch PAYG tenants set `true`). Shared-pool entitlement: any free warm seat + lease-burst within `*_BURST_MAX`; auth stays tenant-scoped |
 | `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/billing.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. A number ≥ 1 is an explicit override |
 | `max_lease_ttl_sec` | Optional clamp on lease / heartbeat / acquire TTL (min 30) |
 | `parked_ttl_sec` | Optional parked-idle TTL override (seconds, min 30). Omit/`null` = inherit: plan → global `PARKED_TTL_SEC` (default 1800). Set `300` for opt-in auto-recycle at grace |
@@ -68,24 +68,25 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 | New lease while at cap | **429** `tenant_lease_cap` (plan overage — not the same as pool empty) |
 | New lease with low wallet balance (`WALLET_ENABLED=1`) | **402** `insufficient_balance` — see **Prepaid wallet (PAYG)** |
 | Reattach (`job_id` / parked pin) | Does **not** consume an extra concurrent slot |
-| No free seat in allowlist | **503** `no free … workers` (capacity) |
+| No free seat | **503** `no free … workers` (capacity) — allowlist tenants: none free in `seat_ids`; shared-pool: none claimable/free (warm + burst unavailable) |
 | On-the-fly new computers | Allowlist tenants: **No** (cannot burst outside `seat_ids`). Shared-pool tenants: **Yes**, within global `*_BURST_MAX` |
 | Warm floor (shared PAYG) | `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off) keep free spare warm seats ready: below the floor the gateway spawns a replacement into `free` off the request path; above it spawned-warm seats are retired (static inventory never destroyed). Spawns count against the global `*_BURST_MAX` ceiling; with `SEAT_BURST_BACKEND=disabled` the floor stays unmet without crashing. Phone floor counts cloud-provider seats only |
-| Growing a customer | Ops adds seats to inventory + `seat_ids`, and/or raises `max_concurrent_leases` (cannot exceed seats they can actually claim) |
+| Growing a customer | Shared-pool tenants: add inventory / enable the warm floor (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and/or raise `max_concurrent_leases`. Allowlist tenants additionally add `seat_ids` (cannot exceed seats they can actually claim) |
 
-Example: `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
+Shared-pool example (launch): `{"id": "payg", "api_keys": ["…"], "seat_ids": [], "shared_pool": true, "max_concurrent_leases": 1}` → any free seat, lease-burst when full within `*_BURST_MAX`; concurrency is the explicit `max_concurrent_leases` if set, else plan default, else `TENANT_DEFAULT_MAX_CONCURRENT_LEASES`, else unlimited. `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` unset/empty/`0` = unlimited; values ≥ 1 set the fallback only when neither an explicit tenant field nor a known `plan` supplies a cap.
 
-Shared-pool example: `{"id": "payg", "api_keys": ["…"], "shared_pool": true, "plan": "starter"}` → any free seat, lease-burst when full; concurrency inherits plan `starter` (1) unless `max_concurrent_leases` is set or `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` applies. `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` unset/empty/`0` = unlimited; values ≥ 1 set the fallback only when neither an explicit tenant field nor a known `plan` supplies a cap.
+Allowlist example (reserved/subscription): `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
 
 **Parked seats hold a slot.** A parked (soft-released) seat still counts against `max_concurrent_leases` and stays warm until the parked TTL — tenant `parked_ttl_sec`, else plan, else `PARKED_TTL_SEC` (default 1800s). Hosted / pay-per-use deploys should prefer a shorter parked window (300–600s) so abandoned sessions free quickly; `APRON_ON_EXIT=recycle` on MCP hosts frees the seat immediately on exit. The first `PARKED_FREE_GRACE_SEC` (default 300s) of a parked interval is free; beyond grace parked seconds bill at `PARKED_RATE_FACTOR` (default 0.25) of active (`billable_parked_seconds` in `/v1/usage`; charged to the wallet when enabled) — cloud-phone parked seconds are never free-graced and keep vendor billing. See **Prepaid wallet (PAYG)** and `docs/metering-plan.md`.
 
-### What fuller elasticity would look like (later)
+### Elasticity (built vs later)
 
-1. Shared pool / optional empty allowlist + burst under the same concurrent cap + global warm floor — **implemented** (PR A: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor spawn/retire)  
-2. Cumulative seat-time billing / quotas (beyond per-lease TTL clamp)  
-3. Hard stacks per large customer  
+1. Shared pool + burst under the same concurrent cap + global warm floor — **implemented** (launch model; PR A: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor spawn/retire)  
+2. Reserved-seat tiers / per-tenant burst allowances — **deferred for launch** (optional `seat_ids` allowlists remain supported for reserved/subscription tenants and ops pinning)  
+3. Cumulative seat-time billing / quotas (beyond per-lease TTL clamp)  
+4. Hard stacks per large customer  
 
-Until then, treat `seat_ids` as reserved inventory and caps as the plan envelope.
+Launch hosted tenants are shared-pool PAYG: warm inventory + `*_BURST_MAX` are one pool, `max_concurrent_leases` is the per-tenant envelope, and the prepaid wallet is the spending limit.
 
 ## Public URLs (desktop first)
 
@@ -185,7 +186,7 @@ TTL remains `RECORDING_TTL_SEC` (default 7d) via the existing sweeper.
 
 **Repo boundary:** gateway keeps the billing/tenant **API** endpoints below; the customer-facing hosted web app (signup/checkout pages, account, API-key UI, usage/invoice views, Stripe portal links) lives in the separate `apron-web` repo. `/admin` is the internal operator console, not a customer portal — see [`docs/boundaries.md`](boundaries.md).
 
-Open signup for the paid hosted fleet. Same `/v1` lease API; keys land in `tenants.json` via webhook. Off when `STRIPE_SECRET_KEY` is unset.
+Open signup for paid subscription plans. Same `/v1` lease API; keys land in `tenants.json` via webhook. Off when `STRIPE_SECRET_KEY` is unset. This subscription flow still provisions a `seat_ids` allowlist (for reserved/subscription tenants); launch **PAYG tenants** are created by ops (or `apron-web`) with `shared_pool: true` (empty `seat_ids`) and then topped up through the wallet — see **Prepaid wallet (PAYG)**.
 
 ### Env
 
@@ -213,19 +214,19 @@ Mount `tenants.json` **read-write** (no `:ro`) so Checkout provision can persist
    - Idempotent if that customer already has seats + keys
 4. Success page: `GET /v1/billing/checkout/{CHECKOUT_SESSION_ID}` — returns `api_key` **once**, then `revealed: true` / `api_key: null`.
 5. Invoices / cancel: `POST /v1/billing/portal` with the customer Bearer → Stripe Customer Portal URL.
-6. `customer.subscription.deleted` (or unpaid/canceled update) → suspend (clear keys + seats). Plan change → grow/shrink allowlist.
+6. `customer.subscription.deleted` (or unpaid/canceled update) → suspend (clear keys + seats). Plan change → grow/shrink the tenant's `seat_ids` allowlist.
 
 Undersupply (not enough free desktop seats for the plan) → webhook **500** so Stripe retries; **no** partial tenant.
 
 ### Capacity rule
 
-Unclaimed desktop seats in inventory must cover open signups:  
+Unclaimed desktop seats in inventory must cover open subscription signups:  
 `Σ plan.seats for active subscriptions ≤ desktop inventory − seats already in any tenant allowlist`.  
-Grow workers + inventory before marketing a plan tier you cannot fulfill. Phone seats are **not** auto-claimed.
+Shared-pool PAYG tenants do not auto-claim seats — they draw from the same free warm pool (plus burst / warm floor), so size inventory and `DESKTOP_WARM_MIN` / `*_BURST_MAX` for expected shared concurrency. Grow workers + inventory before marketing a plan tier you cannot fulfill. Phone seats are **not** auto-claimed.
 
 ### Not in this pack
 
-- Shared-pool / burst elasticity beyond the seat allowlist  
+- Reserved-seat tiers / mixed plans / per-tenant burst allowances (deferred for launch; `seat_ids` allowlists remain supported as an ops/reserved-tenant option)  
 - Postpaid Stripe usage meters, monthly usage caps and customer-facing wallet UI (wallet mechanics are in **Prepaid wallet (PAYG)** below; the UI lives in `apron-web`)  
 - Phone seats in auto-claim  
 

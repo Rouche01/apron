@@ -35,7 +35,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/routes/` | **HTTP route modules** — `admin`, `billing`, `recordings`, `seats`, `sessions`, `usage`, `wallet`, `workspaces` (`APIRouter` modules registered from `app.py`) |
 | `gateway/runtime.py` | **Mutable process globals** — `pool`, `tenants`, `recordings`, `workspaces`, `usage_ledger`, `wallet`, `wallet_rates`, `API_TOKEN`, `rate_limiter` shared by routes and tests |
 | `gateway/auth.py` | **Auth + rate limits** — `require_tenant` / `TenantDep`, session/seat access checks, abuse rate-limit helpers |
-| `gateway/tenancy.py` | **TenantRegistry** — optional multi-customer API keys + seat allowlists (soft isolation) |
+| `gateway/tenancy.py` | **TenantRegistry** — optional multi-customer API keys + shared-pool PAYG entitlement (`shared_pool`) + optional `seat_ids` allowlist (soft isolation) |
 | `gateway/system_info.py` · `system_info_groups.py` | **System info** — `system_info.py` builds `GET /v1/system-info`; `system_info_groups.py` holds the per-group curated read-only settings allowlist + redaction (ops-only; secrets configured/unset only; backs the `/admin` System tab) |
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
 | `gateway/providers/` | **Cloud phone providers** — `CloudPhoneProvider` registry; `phone-harness` first impl |
@@ -247,7 +247,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `PHONE_WARM_SPAWN_MAX` | Max register-spawned reserved physical seats (default `0` = bind existing only) |
 | `KUBECONFIG` | kubeconfig for k3s burst (when backend is `k3s`) |
 
-**Tenant fields (`tenants.json`):** `seat_ids` is the per-tenant allowlist. `shared_pool: true` marks a pay-as-you-go tenant as unrestricted for seat access (any free warm seat + burst within `*_BURST_MAX`); it requires empty `seat_ids` and auth stays tenant-scoped. `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. `parked_ttl_sec` is optional: omit/`null` = inherit (plan → `PARKED_TTL_SEC`); min 30 s; stored on the parked slot and persisted in lease state; set `300` for opt-in auto-recycle at the free grace. Concurrency counts leased + parked; reattach does not consume a slot.
+**Tenant fields (`tenants.json`):** hosted launch tenants are shared-pool PAYG: `shared_pool: true` with empty `seat_ids` → any free warm seat + burst within `*_BURST_MAX`; auth stays tenant-scoped (`shared_pool` defaults `false`). `seat_ids` is an optional per-tenant allowlist for reserved/subscription-plan tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing). `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. `parked_ttl_sec` is optional: omit/`null` = inherit (plan → `PARKED_TTL_SEC`); min 30 s; stored on the parked slot and persisted in lease state; set `300` for opt-in auto-recycle at the free grace. Concurrency counts leased + parked; reattach does not consume a slot.
 
 **Per-environment inventory:** do not reuse one `vnc_url` across hosts. Point `.env` at the right file:
 
