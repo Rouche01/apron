@@ -1,5 +1,5 @@
 {
-  "_comment": "Hosted launch model is shared-pool pay-as-you-go: shared_pool: true + empty seat_ids = any free warm seat + burst within *_BURST_MAX (wallet-gated). seat_ids = optional allowlist for reserved/subscription tenants or ops pinning (must be empty when shared_pool: true). Omit max_concurrent_leases to inherit (plan -> TENANT_DEFAULT_MAX_CONCURRENT_LEASES -> unlimited). See docs/hosted.md.",
+  "_comment": "Hosted launch model is shared-pool pay-as-you-go: shared_pool: true + empty seat_ids = any free warm seat + burst within *_BURST_MAX (wallet-gated). seat_ids = optional allowlist for reserved tenants or ops pinning (must be empty when shared_pool: true). Omit max_concurrent_leases to inherit (plan -> TENANT_DEFAULT_MAX_CONCURRENT_LEASES -> unlimited). See docs/hosted.md.",
   "tenants": [
     {
       "id": "payg",

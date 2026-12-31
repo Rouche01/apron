@@ -12,10 +12,10 @@ Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings)
 |------|--------|
 | Host | Linux with Docker Compose; loopback-bound published ports |
 | DNS / TLS | `GATEWAY_PUBLIC_BASE` + inventory `vnc_url` hostnames → Caddy/LB |
-| Secrets | `.env` with real `COMPUTER_API_TOKEN`, tenant keys, optional `RECORDING_S3_*`, Stripe billing vars if open signup |
+| Secrets | `.env` with real `COMPUTER_API_TOKEN`, tenant keys, optional `RECORDING_S3_*`, Stripe top-up billing vars if the prepaid wallet is on |
 | Inventory | Hosted desktop JSON (not localhost Watch URLs) |
 | Tenants | `gateway/tenants.json` mounted; ops token ≠ customer keys |
-| Billing (optional) | Public HTTPS to `/v1/billing/webhook`; **rw** tenants mount; Stripe Price IDs + webhook secret |
+| Billing (optional) | Public HTTPS to `/v1/billing/webhook`; Stripe secret + webhook secret; tenants mount can stay `:ro` (billing only reads it) |
 
 ### First bring-up
 
@@ -29,7 +29,7 @@ cp -n .env.example .env
 cp gateway/workers.hosted.example.json gateway/workers.hosted.json
 cp gateway/tenants.example.json gateway/tenants.json
 # Replace example.com / placeholder API keys (shared_pool PAYG example included;
-# optional seat_ids allowlists for reserved/subscription tenants)
+# optional seat_ids allowlists for reserved tenants)
 
 # Loopback binds (local override — do not commit host-specific compose)
 cat > docker-compose.override.yml <<'EOF'
@@ -38,16 +38,15 @@ services:
     ports: ["127.0.0.1:9000:9000"]
     environment:
       TENANTS_PATH: /etc/computer/tenants.json
-      # Optional Stripe open signup — see docs/hosted.md Billing
+      # Optional Stripe wallet top-ups — see docs/hosted.md Billing
       # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       # STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
-      # STRIPE_PRICE_STARTER: ${STRIPE_PRICE_STARTER:-}
-      # STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
       # BILLING_SUCCESS_URL: ${BILLING_SUCCESS_URL:-}
       # BILLING_CANCEL_URL: ${BILLING_CANCEL_URL:-}
-      # BILLING_PORTAL_RETURN_URL: ${BILLING_PORTAL_RETURN_URL:-}
+      # BILLING_TOPUP_SUCCESS_URL: ${BILLING_TOPUP_SUCCESS_URL:-}
+      # BILLING_TOPUP_CANCEL_URL: ${BILLING_TOPUP_CANCEL_URL:-}
     volumes:
-      # Invite-only hand-edited keys: :ro is fine. Stripe provision needs rw (no :ro).
+      # Invite-only hand-edited keys: :ro is fine (billing only reads tenants).
       - ${TENANTS_FILE:-./gateway/tenants.json}:/etc/computer/tenants.json:ro
   worker-1:
     ports: ["127.0.0.1:6081:6080"]
@@ -134,25 +133,23 @@ Do **not** alert on `/ready` 503 alone during planned full utilization without a
 
 Compose already healthchecks gateway `:9000/health` and each worker. Prefer probing the **public** `GATEWAY_PUBLIC_BASE` from outside the host so Caddy is in the path for API alerts; probe loopback for worker-only issues.
 
-## Stripe webhook + billing capacity
+## Stripe webhook (wallet top-ups)
 
-When open signup is on ([hosted.md](hosted.md) Billing):
+When wallet top-ups are enabled ([hosted.md](hosted.md) Billing / Prepaid wallet):
 
 1. In Stripe Dashboard → Webhooks, endpoint  
    `https://<GATEWAY_PUBLIC_BASE host>/v1/billing/webhook`  
-   Events: `checkout.session.completed`, **`checkout.session.async_payment_succeeded`** (delayed-payment wallet top-ups — see **Prepaid wallet ops**), `customer.subscription.updated`, `customer.subscription.deleted`.
+   Events: `checkout.session.completed`, **`checkout.session.async_payment_succeeded`** (delayed-payment wallet top-ups — see **Prepaid wallet ops**). Do not subscribe to subscription events — any other event type is logged and acknowledged with `{"ok": true, "ignored": "<type>"}` and never creates or modifies a tenant.
 2. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Endpoint must be reachable on **public HTTPS** (same Caddy path as the API).
-3. Mount `tenants.json` **rw** so provision/suspend persist without gateway recreate.
-4. Capacity (subscription plans): unclaimed **desktop** inventory seats ≥ sum of seats for plans you sell. Webhook returns **500** on undersupply (Stripe retries); no partial tenant. Watch signup 500s in gateway logs as a capacity page.
+3. Launch PAYG tenants are not created by Checkout: ops (or `apron-web`) upserts a tenant with `"shared_pool": true` (empty `seat_ids`), and the customer funds it through `POST /v1/billing/topup` (see **Prepaid wallet ops**). The gateway's billing routes only read `tenants.json`, so the invite-only `:ro` mount is fine.
 
-Launch PAYG tenants are not created by Checkout: ops (or `apron-web`) upserts a tenant with `"shared_pool": true` (empty `seat_ids`), and the customer funds it through `POST /v1/billing/topup` (see **Prepaid wallet ops**).
-
-Smoke (after a test Checkout in Stripe test mode):
+Smoke (after a test top-up in Stripe test mode):
 
 ```bash
-curl -sf "$GW/v1/billing/plans" | python3 -m json.tool
-# Complete Checkout in browser → success URL should call:
-# GET $GW/v1/billing/checkout/{CHECKOUT_SESSION_ID}  → api_key once
+curl -s -H "Authorization: Bearer <tenant-key>" -H 'Content-Type: application/json' \
+  -d '{"amount_cents": 2500}' "$GW/v1/billing/topup" | python3 -m json.tool
+# Complete Checkout in the browser → Stripe posts checkout.session.completed →
+# GET "$GW/v1/wallet" shows the credited balance.
 ```
 
 ## Prepaid wallet ops
@@ -192,7 +189,7 @@ The charge cursor is the tenant's latest `charge` `period_end`; before the first
 | Paid session, event never delivered | No `topup` row | Find the Checkout session in Stripe and replay the event; if it predates the endpoint, append a manual `adjust` (keep the session id in the reason/key) |
 | Duplicate / replayed event | `{"ok": true, "credited": false}` (idempotent, no double credit) | None |
 | Delayed payment method (unpaid at `checkout.session.completed`) | No credit until `checkout.session.async_payment_succeeded` arrives | Ensure the webhook subscription includes the async event, then replay it |
-| Subscription + top-up share the endpoint | Top-ups separated by `metadata.kind == "wallet_topup"` and `mode=payment` | Subscription flow unchanged |
+| Non-top-up `checkout.session.*` event | Ignored: `{"ok": true, "ignored": "<type>"}`, no tenant created or changed | None |
 
 ### Manual `adjust` (credit / debit)
 
@@ -223,7 +220,7 @@ Use a negative amount to debit (e.g. reversing a bad credit). The key must be un
 ### Known caveats
 
 - **Single-writer ledger, blocking read on the async webhook:** `wallet.jsonl` assumes one gateway writer (same as the usage ledger). `billing_webhook` is `async` but `credit_wallet_topup` → `wallet.append` does a blocking full-file dedupe read under the ledger lock on the event loop — a large ledger briefly stalls other requests. Multi-replica gateways need a shared store first (see [metering-plan.md](metering-plan.md) §9).
-- **Activity-based gating vs plan flip:** the lease gate enforces any `shared_pool` tenant *and* any tenant that has **any** wallet row, so flipping a tenant from PAYG to a subscription plan does **not** un-gate it. To un-gate a non-shared tenant, credit the balance above the reserve (manual `adjust`); only as a last resort (the ledger is append-only — never hand-edit to change a balance) remove that tenant's rows from `wallet.jsonl` while the gateway is stopped. A tenant with no wallet rows is never gated.
+- **Activity-based gating vs plan flip:** the lease gate enforces any `shared_pool` tenant *and* any tenant that has **any** wallet row, so moving a tenant from PAYG to an allowlist plan does **not** un-gate it. To un-gate a non-shared tenant, credit the balance above the reserve (manual `adjust`); only as a last resort (the ledger is append-only — never hand-edit to change a balance) remove that tenant's rows from `wallet.jsonl` while the gateway is stopped. A tenant with no wallet rows is never gated.
 - **Per-tenant `parked_ttl_sec` vs plan flip:** the TTL is resolved at lease/acquire time and stored on the slot, so a tenant/plan TTL change applies to new leases; already-parked seats keep the TTL they were parked with until recycled.
 - **Storage charges are 0:** the usage `snapshot_storage` producer is not wired into the reaper yet, so `storage_bytes` on charge rows is `0`. Rates are estimates until numeric `WALLET_RATE_*` values are set.
 - **Zero-reserve default:** `WALLET_MIN_LEASE_RESERVE_USD` defaults to `0` (= refuse only at balance `<= 0`); set it to at least a minute of the desktop rate in production.
@@ -232,16 +229,16 @@ Use a negative amount to debit (e.g. reversing a bad credit). The key must be un
 
 Instant deny without waiting on Stripe:
 
-1. Set `"disabled": true` on the tenant in `tenants.json` (rw mount — gateway hot-reloads on next upsert/`reload`, or recreate gateway after a hand edit), **or**
+1. Set `"disabled": true` on the tenant in `tenants.json` and recreate the gateway (hand edits are read on boot/`reload`), **or**
 2. Set `ABUSE_DISABLED_TENANT_IDS=cus_…,other_id` and recreate gateway.
 
-Customer Bearer → **403** `tenant_disabled`. Ops token still works. Subscription cancel / webhook suspend also clears keys + seats and sets `disabled`.
+Customer Bearer → **403** `tenant_disabled`. Ops token still works. Billing webhooks never suspend or modify tenants; the kill switch is the only disable path.
 
 Rate-limit spikes: lower `ABUSE_RATE_LIMIT_*` or investigate; Watch bandwidth is Caddy/LB, not the gateway.
 
 ## Capacity playbook
 
-Hosted launch capacity = **shared warm pool** + global **`*_BURST_MAX`** + warm floor (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) + per-tenant **`max_concurrent_leases`**. Shared-pool PAYG tenants may claim any free warm seat and burst within the global ceiling; with `WALLET_ENABLED=1` new leases are gated by the prepaid wallet (`402 insufficient_balance`). Per-tenant `seat_ids` allowlists are only for reserved/subscription tenants — with Stripe subscription billing, new signups **auto-claim** unused desktop seats into that tenant’s allowlist, so keep spare inventory ahead of that demand.
+Hosted launch capacity = **shared warm pool** + global **`*_BURST_MAX`** + warm floor (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) + per-tenant **`max_concurrent_leases`**. Shared-pool PAYG tenants may claim any free warm seat and burst within the global ceiling; with `WALLET_ENABLED=1` new leases are gated by the prepaid wallet (`402 insufficient_balance`). Per-tenant `seat_ids` allowlists are an ops option for reserved tenants; billing never auto-claims seats, so size inventory for expected shared concurrency.
 
 ### Read the room
 

@@ -51,7 +51,7 @@ def _rate_limit_or_429(bucket: str, key: str) -> None:
 
 
 def _enforce_billing_ip_limit(request: Request) -> None:
-    """Public billing routes: per-IP limit when tenancy (hosted) is on."""
+    """Billing top-up route: per-IP limit when tenancy (hosted) is on."""
     if runtime.tenants is None:
         return
     _rate_limit_or_429(BUCKET_BILLING, _client_ip(request))

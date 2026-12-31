@@ -810,7 +810,7 @@ def _abuse_settings(cfg: EffectiveConfig) -> list[dict[str, Any]]:
             unit="rpm",
             source=_env_source("ABUSE_RATE_LIMIT_BILLING_RPM"),
             restart_required=True,
-            description="Per-IP public billing requests per minute (0 disables).",
+            description="Per-IP billing top-up requests per minute (0 disables).",
         ),
         _value_entry(
             "ABUSE_DISABLED_TENANT_IDS",
@@ -910,7 +910,6 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
         "STRIPE_WEBHOOK_SECRET",
         "BILLING_SUCCESS_URL",
         "BILLING_CANCEL_URL",
-        "BILLING_PORTAL_RETURN_URL",
     )
     any_set = any(_env_has(name) for name in required)
     complete = all(_env_has(name) for name in required)
@@ -945,47 +944,6 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             description="Stripe Checkout cancel redirect URL.",
             copyable=True,
         ),
-        _string_value_entry(
-            "BILLING_PORTAL_RETURN_URL",
-            "Customer portal return URL",
-            value=_env_str("BILLING_PORTAL_RETURN_URL", None),
-            default=None,
-            restart_required=False,
-            description="Stripe customer portal return URL.",
-            copyable=True,
-        ),
-        _string_value_entry(
-            "STRIPE_PRICE_STARTER",
-            "Starter plan price id",
-            value=_env_str("STRIPE_PRICE_STARTER", None),
-            default=None,
-            restart_required=False,
-            description="Stripe price id for the starter plan.",
-            copyable=True,
-        ),
-        _string_value_entry(
-            "STRIPE_PRICE_PRO",
-            "Pro plan price id",
-            value=_env_str("STRIPE_PRICE_PRO", None),
-            default=None,
-            restart_required=False,
-            description="Stripe price id for the pro plan.",
-            copyable=True,
-        ),
-        _value_entry(
-            "BILLING_DEFAULT_RECORDING_BYTES",
-            "Default tenant recording quota",
-            value=_env_int(
-                "BILLING_DEFAULT_RECORDING_BYTES",
-                billing_mod.DEFAULT_RECORDING_BYTES,
-                minimum=0,
-            ),
-            default=billing_mod.DEFAULT_RECORDING_BYTES,
-            unit="bytes",
-            source=_env_source("BILLING_DEFAULT_RECORDING_BYTES"),
-            restart_required=False,
-            description="Default recording storage quota for Stripe-provisioned tenants (0 = unlimited).",
-        ),
         _value_entry(
             "billing_complete",
             "Billing configured (complete)",
@@ -993,7 +951,7 @@ def _billing_settings(_cfg: EffectiveConfig) -> list[dict[str, Any]]:
             default=False,
             source="env" if any_set else "default",
             restart_required=False,
-            description="True when the Stripe secret, webhook secret, and success/cancel/portal URLs are all set.",
+            description="True when the Stripe secret, webhook secret, and success/cancel URLs are all set."
         ),
     ]
 

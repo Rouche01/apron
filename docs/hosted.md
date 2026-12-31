@@ -1,6 +1,6 @@
 # Hosted mode (tenancy + public URLs)
 
-Invite-only / multi-customer mode on **one** gateway process. The **launch hosted model is shared-pool pay-as-you-go**: a tenant with `shared_pool: true` (empty `seat_ids`) may claim any free warm seat (plus burst within the global `*_BURST_MAX` ceiling), is capped by layered `max_concurrent_leases`, and is gated by the prepaid wallet. Per-tenant seat allowlists (`seat_ids`) remain supported for reserved/subscription-plan tenants and ops pinning, but reserved-seat tenants are **deferred for launch**. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
+Invite-only / multi-customer mode on **one** gateway process. The **launch hosted model is shared-pool pay-as-you-go**: a tenant with `shared_pool: true` (empty `seat_ids`) may claim any free warm seat (plus burst within the global `*_BURST_MAX` ceiling), is capped by layered `max_concurrent_leases`, and is gated by the prepaid wallet. Per-tenant seat allowlists (`seat_ids`) remain supported for reserved tenants and ops pinning, but reserved-seat tenants are **deferred for launch**. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
 
 Hard isolation (separate Compose stacks per customer) remains an ops escape hatch — not required for this MVP.
 
@@ -28,7 +28,8 @@ environment:
 volumes:
   # Invite-only (ops edits tenants.json by hand): :ro is fine
   - ./gateway/tenants.json:/etc/computer/tenants.json:ro
-  # Stripe signup provision (see Billing below): mount rw — drop :ro
+  # Mount rw only if an external provisioner (ops script / apron-web) writes
+  # the file; the gateway's own billing routes never write tenants.
   # - ./gateway/tenants.json:/etc/computer/tenants.json
 ```
 
@@ -53,13 +54,13 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 ## Capacity model + metering
 
-**Shared warm pool + per-tenant caps** (launch PAYG; allowlists optional for reserved/subscription tenants; still not a full autoscaler).
+**Shared warm pool + per-tenant caps** (launch PAYG; allowlists optional for reserved tenants; still not a full autoscaler).
 
 | Field | Meaning |
 |-------|---------|
-| `seat_ids` | Optional allowlist of inventory seats this tenant may claim — for reserved/subscription tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing) |
+| `seat_ids` | Optional allowlist of inventory seats this tenant may claim — for reserved tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing) |
 | `shared_pool` | Optional bool (default `false`; launch PAYG tenants set `true`). Shared-pool entitlement: any free warm seat + lease-burst within `*_BURST_MAX`; auth stays tenant-scoped |
-| `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/billing.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. A number ≥ 1 is an explicit override |
+| `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/plans.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. `plan` is a defaults preset only (`starter`/`pro`), not a billing entitlement. A number ≥ 1 is an explicit override |
 | `max_lease_ttl_sec` | Optional clamp on lease / heartbeat / acquire TTL (min 30) |
 | `parked_ttl_sec` | Optional parked-idle TTL override (seconds, min 30). Omit/`null` = inherit: plan → global `PARKED_TTL_SEC` (default 1800). Set `300` for opt-in auto-recycle at grace |
 
@@ -75,14 +76,14 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 Shared-pool example (launch): `{"id": "payg", "api_keys": ["…"], "seat_ids": [], "shared_pool": true, "max_concurrent_leases": 1}` → any free seat, lease-burst when full within `*_BURST_MAX`; concurrency is the explicit `max_concurrent_leases` if set, else plan default, else `TENANT_DEFAULT_MAX_CONCURRENT_LEASES`, else unlimited. `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` unset/empty/`0` = unlimited; values ≥ 1 set the fallback only when neither an explicit tenant field nor a known `plan` supplies a cap.
 
-Allowlist example (reserved/subscription): `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
+Allowlist example (reserved): `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
 
 **Parked seats hold a slot.** A parked (soft-released) seat still counts against `max_concurrent_leases` and stays warm until the parked TTL — tenant `parked_ttl_sec`, else plan, else `PARKED_TTL_SEC` (default 1800s). Hosted / pay-per-use deploys should prefer a shorter parked window (300–600s) so abandoned sessions free quickly; `APRON_ON_EXIT=recycle` on MCP hosts frees the seat immediately on exit. The first `PARKED_FREE_GRACE_SEC` (default 300s) of a parked interval is free; beyond grace parked seconds bill at `PARKED_RATE_FACTOR` (default 0.25) of active (`billable_parked_seconds` in `/v1/usage`; charged to the wallet when enabled) — cloud-phone parked seconds are never free-graced and keep vendor billing. See **Prepaid wallet (PAYG)** and `docs/metering-plan.md`.
 
 ### Elasticity (built vs later)
 
 1. Shared pool + burst under the same concurrent cap + global warm floor — **implemented** (launch model; PR A: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor spawn/retire)  
-2. Reserved-seat tiers / per-tenant burst allowances — **deferred for launch** (optional `seat_ids` allowlists remain supported for reserved/subscription tenants and ops pinning)  
+2. Reserved-seat tiers / per-tenant burst allowances — **deferred for launch** (optional `seat_ids` allowlists remain supported for reserved tenants and ops pinning)  
 3. Cumulative seat-time billing / quotas (beyond per-lease TTL clamp)  
 4. Hard stacks per large customer  
 
@@ -182,11 +183,11 @@ Optional tenant field `max_recording_bytes`. When set:
 
 TTL remains `RECORDING_TTL_SEC` (default 7d) via the existing sweeper.
 
-## Billing (Stripe Checkout → API key)
+## Billing (Stripe wallet top-ups)
 
-**Repo boundary:** gateway keeps the billing/tenant **API** endpoints below; the customer-facing hosted web app (signup/checkout pages, account, API-key UI, usage/invoice views, Stripe portal links) lives in the separate `apron-web` repo. `/admin` is the internal operator console, not a customer portal — see [`docs/boundaries.md`](boundaries.md).
+Hosted billing is **prepaid wallet top-ups only** (launch model: shared-pool PAYG). Tenants are created by ops (or `apron-web`) in `tenants.json` — a PAYG tenant sets `shared_pool: true` with empty `seat_ids` — then funded through `POST /v1/billing/topup`. There is no subscription signup, seat claiming, Stripe Customer Portal, or tenant provisioning via Stripe: the pre-launch subscription endpoints (`GET /v1/billing/plans`, `POST /v1/billing/checkout`, `GET /v1/billing/checkout/{session_id}`, `POST /v1/billing/portal`) were removed. Off when `STRIPE_SECRET_KEY` is unset.
 
-Open signup for paid subscription plans. Same `/v1` lease API; keys land in `tenants.json` via webhook. Off when `STRIPE_SECRET_KEY` is unset. This subscription flow still provisions a `seat_ids` allowlist (for reserved/subscription tenants); launch **PAYG tenants** are created by ops (or `apron-web`) with `shared_pool: true` (empty `seat_ids`) and then topped up through the wallet — see **Prepaid wallet (PAYG)**.
+**Repo boundary:** gateway keeps the billing **API** endpoints below; the customer-facing hosted web app (pricing/wallet pages, top-up buttons, account, API-key UI, usage views) lives in the separate `apron-web` repo. `/admin` is the internal operator console, not a customer portal — see [`docs/boundaries.md`](boundaries.md).
 
 ### Env
 
@@ -194,45 +195,34 @@ Open signup for paid subscription plans. Same `/v1` lease API; keys land in `ten
 |----------|------|
 | `STRIPE_SECRET_KEY` | Stripe secret; billing disabled if empty |
 | `STRIPE_WEBHOOK_SECRET` | Verify `Stripe-Signature` on `/v1/billing/webhook` |
-| `STRIPE_PRICE_STARTER` / `STRIPE_PRICE_PRO` | Recurring Price IDs (`starter` = 1 seat, `pro` = 2) |
 | `BILLING_SUCCESS_URL` | Checkout return (include `{CHECKOUT_SESSION_ID}`) |
 | `BILLING_CANCEL_URL` | Checkout cancel |
-| `BILLING_PORTAL_RETURN_URL` | Customer Portal return (invoices / cancel) |
-| `BILLING_DEFAULT_RECORDING_BYTES` | Recording fair-use quota on provision (default **500 MiB**; `0` = unlimited) |
-| `TENANTS_PATH` | **Required** for billing — registry the webhook upserts |
+| `BILLING_TOPUP_SUCCESS_URL` / `BILLING_TOPUP_CANCEL_URL` | Optional dedicated return pages for top-up Checkout |
+| `TENANTS_PATH` | **Required** for billing — registry the top-up route/webhook reads |
 
-Mount `tenants.json` **read-write** (no `:ro`) so Checkout provision can persist tenants without recreating the gateway.
+The gateway's billing routes only **read** `tenants.json` (top-up looks up the caller's tenant; the webhook credits its wallet), so the invite-only `:ro` mount works. Mount **rw** only if an external provisioner (ops script / `apron-web`) writes tenants.
 
-### Flow
+### Tenant plans
 
-1. `GET /v1/billing/plans` — public plan matrix (seats; whether a price id is configured).
-2. `POST /v1/billing/checkout` `{"email","plan"}` — returns Stripe Checkout `url` + `checkout_session_id` (**404** if billing off).
-3. Stripe → `POST /v1/billing/webhook` (`checkout.session.completed`) — gateway:
-   (wallet top-ups share this endpoint — see **Prepaid wallet (PAYG)**; subscribe the webhook to `checkout.session.async_payment_succeeded` too, or delayed-payment top-ups never credit)
-   - Claims **N unclaimed non-ephemeral desktop** inventory seats (prefers `state=free`; skips phone / burst)
-   - Upserts tenant (`id` = Stripe `customer`; `cwa_…` API key; plan caps)
-   - Idempotent if that customer already has seats + keys
-4. Success page: `GET /v1/billing/checkout/{CHECKOUT_SESSION_ID}` — returns `api_key` **once**, then `revealed: true` / `api_key: null`.
-5. Invoices / cancel: `POST /v1/billing/portal` with the customer Bearer → Stripe Customer Portal URL.
-6. `customer.subscription.deleted` (or unpaid/canceled update) → suspend (clear keys + seats). Plan change → grow/shrink the tenant's `seat_ids` allowlist.
+`tenants.json` accepts an optional `plan` label (`starter` = concurrency 1, `pro` = concurrency 2; catalog in `gateway/plans.py`). It is a **defaults preset only**: omitted `max_concurrent_leases` / `parked_ttl_sec` resolve from the plan. It is not a Stripe product and grants no seat claim or allowlist.
 
-Undersupply (not enough free desktop seats for the plan) → webhook **500** so Stripe retries; **no** partial tenant.
+### Flow (wallet top-up)
+
+See **Prepaid wallet (PAYG)** → Top-up flow below. The webhook credits paid wallet top-ups (`checkout.session.completed` / `checkout.session.async_payment_succeeded` with `metadata.kind == "wallet_topup"`). Any other event type is logged and acknowledged with `{"ok": true, "ignored": "<type>"}` — no tenant is created or modified.
 
 ### Capacity rule
 
-Unclaimed desktop seats in inventory must cover open subscription signups:  
-`Σ plan.seats for active subscriptions ≤ desktop inventory − seats already in any tenant allowlist`.  
-Shared-pool PAYG tenants do not auto-claim seats — they draw from the same free warm pool (plus burst / warm floor), so size inventory and `DESKTOP_WARM_MIN` / `*_BURST_MAX` for expected shared concurrency. Grow workers + inventory before marketing a plan tier you cannot fulfill. Phone seats are **not** auto-claimed.
+Size inventory and `DESKTOP_WARM_MIN` / `*_BURST_MAX` for expected shared concurrency. Shared-pool PAYG tenants do not auto-claim seats; `seat_ids` allowlists are an ops option (reserved tiers are deferred for launch).
 
 ### Not in this pack
 
 - Reserved-seat tiers / mixed plans / per-tenant burst allowances (deferred for launch; `seat_ids` allowlists remain supported as an ops/reserved-tenant option)  
+- Subscription signup, seat auto-claim and Stripe Customer Portal (retired pre-launch) — removed from `/v1`  
 - Postpaid Stripe usage meters, monthly usage caps and customer-facing wallet UI (wallet mechanics are in **Prepaid wallet (PAYG)** below; the UI lives in `apron-web`)  
-- Phone seats in auto-claim  
 
 ## Prepaid wallet (PAYG)
 
-Hosted pay-as-you-go is **prepaid**: a tenant tops up a USD balance and usage deducts from it. **The balance is the spending limit** — no monthly active-seconds cap and no postpaid metered invoices at launch. Stripe is used for **one-off top-up payments** (Checkout `mode=payment`) and signed webhooks; receipts/portal stay in Stripe. Off unless `WALLET_ENABLED=1` (self-host / OSS unchanged). Mechanics: `gateway/wallet.py` (ledger), `gateway/wallet_rating.py` (pricing + charge cycle), `gateway/wallet_topup.py` (webhook credit), `gateway/routes/wallet.py`, `gateway/routes/billing.py`. API contract: [v1.md](v1.md) **Wallet (prepaid)**; ops: [hosted-ops.md](hosted-ops.md) **Prepaid wallet ops**.
+Hosted pay-as-you-go is **prepaid**: a tenant tops up a USD balance and usage deducts from it. **The balance is the spending limit** — no monthly active-seconds cap and no postpaid metered invoices at launch. Stripe is used for **one-off top-up payments** (Checkout `mode=payment`) and signed webhooks; receipts stay in Stripe. Off unless `WALLET_ENABLED=1` (self-host / OSS unchanged). Mechanics: `gateway/wallet.py` (ledger), `gateway/wallet_rating.py` (pricing + charge cycle), `gateway/wallet_topup.py` (webhook credit), `gateway/routes/wallet.py`, `gateway/routes/billing.py`. API contract: [v1.md](v1.md) **Wallet (prepaid)**; ops: [hosted-ops.md](hosted-ops.md) **Prepaid wallet ops**.
 
 **Repo boundary:** gateway owns the wallet ledger, charging, enforcement (`402 insufficient_balance`) and the minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`). `apron-web` owns the customer wallet/pricing pages, top-up buttons, balance/low-balance display and receipts — see [boundaries.md](boundaries.md).
 
@@ -263,7 +253,7 @@ Charging also needs the usage ledger (`USAGE_ENABLED=1`) — the wallet prices t
 
 `POST /v1/sessions` refuses with **402** `insufficient_balance` before any seat is claimed when the tenant's balance is below `WALLET_MIN_LEASE_RESERVE_USD` (or `<= 0` when the reserve is `0`); `detail` carries `balance_micro_usd`, `balance_usd`, `reserve_usd` and `topup_endpoint`.
 
-- **Enforced tenants:** `shared_pool: true` (PAYG) tenants always; any other tenant only once it has wallet activity. **Subscription-plan tenants with no wallet activity are not gated** (their Checkout/subscription flow is unchanged). Ops token, OSS and `WALLET_ENABLED` unset are unaffected.
+- **Enforced tenants:** `shared_pool: true` (PAYG) tenants always; any other tenant (e.g. an allowlist/reserved tenant) only once it has wallet activity. Ops token, OSS and `WALLET_ENABLED` unset are unaffected.
 - **Exempt:** reattach to the tenant's own parked seat (`job_id` / `seat_id` pin) — probed before the gate, so a low balance cannot strand a parked session.
 - **Running leases are not killed** — heartbeat / park / recycle keep working; a lease may overspend slightly while charging catches up or its TTL ends. A negative balance blocks new leases until topped up.
 - Unreadable ledger → **503** `wallet_unavailable` (fail closed on the lease gate and `GET /v1/wallet`).
@@ -288,15 +278,15 @@ Active when **tenancy is on** (`TENANTS_PATH` set). OSS single-token mode is unc
 | Control | Behavior |
 |---------|----------|
 | Rate limit | Per-tenant sliding window on authenticated `/v1/*` (**429** `rate_limited`). Screenshot / observe / action use a stricter bucket. |
-| Billing IP limit | Public `GET/POST /v1/billing/plans` + checkout + key reveal (not webhook). |
+| Billing IP limit | `POST /v1/billing/topup` per client IP (not webhook; still subject to the per-tenant general limit). |
 | Kill switch | Tenant `"disabled": true` in `tenants.json`, or `ABUSE_DISABLED_TENANT_IDS` — **403** `tenant_disabled`. Ops Bearer (`COMPUTER_API_TOKEN`) is exempt. |
-| Recording fair-use | Stripe provision sets `max_recording_bytes` (see Billing); existing quota already refuses overage. |
+| Recording fair-use | Tenant `max_recording_bytes` (see Hosted recordings); billing no longer provisions tenants. |
 
 | Variable | Default | Role |
 |----------|---------|------|
 | `ABUSE_RATE_LIMIT_RPM` | `120` | General `/v1` per tenant (`0` = off) |
 | `ABUSE_RATE_LIMIT_OBSERVE_RPM` | `60` | Screenshot / observe / action |
-| `ABUSE_RATE_LIMIT_BILLING_RPM` | `20` | Public billing per client IP |
+| `ABUSE_RATE_LIMIT_BILLING_RPM` | `20` | Billing top-up requests per client IP |
 | `ABUSE_DISABLED_TENANT_IDS` | (empty) | Comma-separated tenant ids to deny immediately |
 
 **Watch (noVNC / scrcpy):** the gateway does **not** proxy Watch bytes — desktop Watch is enforced per seat by the worker's token-auth `:6080` server (view-only default; control code for HITL). Fair-use there is infra (Caddy/LB). Agent load is controlled via the observe/action rate limits above.

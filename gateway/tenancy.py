@@ -3,8 +3,8 @@
 When TENANTS_PATH is unset, the gateway stays OSS single-token mode
 (COMPUTER_API_TOKEN). When set, Bearer must match a tenant key or the ops token.
 
-The registry can reload and atomically upsert tenants (billing provision) when
-backed by a path — in-process lock + flock + write-temp-rename.
+The registry can reload and atomically upsert tenants when backed by a path —
+in-process lock + flock + write-temp-rename.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from parseutil import env_int, opt_bool, opt_str
+from plans import PLANS
 
 logger = logging.getLogger("computer.gateway.tenancy")
 
@@ -100,9 +101,6 @@ def effective_max_concurrent_leases(tenant: Tenant) -> int | None:
         return tenant.max_concurrent_leases
     plan = (tenant.plan or "").strip().lower()
     if plan:
-        # Lazy import: billing imports tenancy at module load.
-        from billing import PLANS
-
         spec = PLANS.get(plan)
         if spec is not None:
             return spec.max_concurrent_leases
@@ -115,9 +113,6 @@ def effective_parked_ttl_sec(tenant: Tenant) -> int | None:
         return tenant.parked_ttl_sec
     plan = (tenant.plan or "").strip().lower()
     if plan:
-        # Lazy import: billing imports tenancy at module load.
-        from billing import PLANS
-
         spec = PLANS.get(plan)
         if spec is not None:
             return spec.parked_ttl_sec
@@ -373,7 +368,7 @@ class TenantRegistry:
                 )
 
     def claimed_seat_ids(self) -> set[str]:
-        """Union of all tenant seat allowlists (for billing auto-claim)."""
+        """Union of all tenant seat allowlists."""
         with self._lock:
             out: set[str] = set()
             for t in self._tenants:

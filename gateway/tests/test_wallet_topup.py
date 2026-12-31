@@ -119,7 +119,6 @@ def _billing_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "BILLING_SUCCESS_URL", "https://ex.example/wallet?sid={CHECKOUT_SESSION_ID}"
     )
     monkeypatch.setenv("BILLING_CANCEL_URL", "https://ex.example/wallet/cancel")
-    monkeypatch.setenv("BILLING_PORTAL_RETURN_URL", "https://ex.example/account")
 
 
 def _write_tenants(tmp_path: Path, rows: list[dict]) -> Path:
@@ -517,10 +516,9 @@ def test_webhook_topup_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert bad.status_code == 400
 
 
-def test_webhook_non_topup_checkout_still_provisions_subscription(
+def test_webhook_non_topup_checkout_ignored_no_tenant_created(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setenv("STRIPE_PRICE_STARTER", "price_starter")
     wallet = WalletLedger(tmp_path / "wallet")
     tc, reg = _patch_app(tmp_path, monkeypatch, [PAYG], wallet=wallet)
 
@@ -536,15 +534,13 @@ def test_webhook_non_topup_checkout_still_provisions_subscription(
         tc, _webhook_payload("checkout.session.completed", session_obj)
     )
     assert r.status_code == 200, r.text
-    assert r.json() == {"ok": True, "tenant_id": "cus_sub_1"}
-    tenant = reg.get_by_stripe_customer("cus_sub_1")
-    assert tenant is not None
-    assert tenant.plan == "starter"
-    assert tenant.seat_ids == frozenset({"desk1"})
-    # Subscription path never touches the wallet ledger.
+    assert r.json() == {"ok": True, "ignored": "checkout.session.completed"}
+    assert reg.get_by_stripe_customer("cus_sub_1") is None
+    assert reg.tenant_ids() == ["payg"]
+    # Pricing/plan events never touch the wallet ledger either.
     assert wallet.events() == []
 
-    # async_payment_succeeded for a non-topup session is ignored (no provision).
+    # async_payment_succeeded for a non-topup session is ignored too.
     ignored = _post_webhook(
         tc,
         _webhook_payload(

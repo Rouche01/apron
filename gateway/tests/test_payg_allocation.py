@@ -744,16 +744,14 @@ def test_parked_ttl_parse_validation_and_round_trip(tmp_path: Path):
 def test_effective_parked_ttl_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from billing import PLANS, PlanSpec
+    from plans import PLANS, PlanSpec
 
     monkeypatch.setitem(
         PLANS,
         "parked_plan",
         PlanSpec(
             id="parked_plan",
-            seats=1,
             max_concurrent_leases=1,
-            price_env="STRIPE_PRICE_PARKED",
             parked_ttl_sec=600,
         ),
     )
@@ -982,3 +980,12 @@ def test_parked_ttl_min_clamp_30():
     assert pool.sweep_expired() == []
     short_slot.parked_at = now - timedelta(seconds=31)
     assert pool.sweep_expired() == [short_slot.base_url]
+
+
+def test_plans_catalog_get_plan():
+    from plans import get_plan
+
+    assert get_plan("starter").max_concurrent_leases == 1
+    assert get_plan("PRO").id == "pro"
+    with pytest.raises(ValueError):
+        get_plan("unknown-plan")
