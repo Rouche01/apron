@@ -115,6 +115,8 @@ EXPECTED_KEYS = {
     "STRIPE_WEBHOOK_SECRET",
     "BILLING_SUCCESS_URL",
     "BILLING_CANCEL_URL",
+    "BILLING_TOPUP_SUCCESS_URL",
+    "BILLING_TOPUP_CANCEL_URL",
     "billing_complete",
     # wallet
     "WALLET_ENABLED",
@@ -153,6 +155,8 @@ DYNAMIC_KEYS = {
     "STRIPE_WEBHOOK_SECRET",
     "BILLING_SUCCESS_URL",
     "BILLING_CANCEL_URL",
+    "BILLING_TOPUP_SUCCESS_URL",
+    "BILLING_TOPUP_CANCEL_URL",
     "billing_complete",
 }
 
@@ -534,6 +538,8 @@ def test_system_info_safe_values_and_billing_dynamic(
         "STRIPE_WEBHOOK_SECRET",
         "BILLING_SUCCESS_URL",
         "BILLING_CANCEL_URL",
+        "BILLING_TOPUP_SUCCESS_URL",
+        "BILLING_TOPUP_CANCEL_URL",
         "GATEWAY_PUBLIC_BASE",
         "PHONE_HARNESS_API_BASE",
     ):
@@ -544,6 +550,10 @@ def test_system_info_safe_values_and_billing_dynamic(
     assert settings["BILLING_SUCCESS_URL"]["configured"] is False
     assert settings["BILLING_SUCCESS_URL"]["source"] == "default"
     assert settings["BILLING_CANCEL_URL"]["value"] is None
+    assert settings["BILLING_TOPUP_SUCCESS_URL"]["value"] is None
+    assert settings["BILLING_TOPUP_SUCCESS_URL"]["configured"] is False
+    assert settings["BILLING_TOPUP_SUCCESS_URL"]["source"] == "default"
+    assert settings["BILLING_TOPUP_CANCEL_URL"]["value"] is None
     assert settings["billing_complete"]["value"] is False
     assert settings["billing_complete"]["source"] == "default"
     assert settings["GATEWAY_PUBLIC_BASE"]["value"] == "http://localhost:9000"
@@ -558,6 +568,8 @@ def test_system_info_safe_values_and_billing_dynamic(
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec-zqcanarygamma")
     monkeypatch.setenv("BILLING_SUCCESS_URL", "https://pay.example/success")
     monkeypatch.setenv("BILLING_CANCEL_URL", "https://pay.example/cancel")
+    monkeypatch.setenv("BILLING_TOPUP_SUCCESS_URL", "https://pay.example/wallet/ok")
+    monkeypatch.setenv("BILLING_TOPUP_CANCEL_URL", "https://pay.example/wallet/cancel")
     monkeypatch.setenv("GATEWAY_PUBLIC_BASE", "https://desk.example/")
     monkeypatch.setenv("PHONE_HARNESS_API_BASE", "https://ph.example/")
 
@@ -568,6 +580,12 @@ def test_system_info_safe_values_and_billing_dynamic(
     assert settings["BILLING_SUCCESS_URL"]["source"] == "env"
     assert settings["BILLING_SUCCESS_URL"]["restart_required"] is False
     assert settings["BILLING_CANCEL_URL"]["value"] == "https://pay.example/cancel"
+    assert settings["BILLING_TOPUP_SUCCESS_URL"]["value"] == "https://pay.example/wallet/ok"
+    assert settings["BILLING_TOPUP_SUCCESS_URL"]["configured"] is True
+    assert settings["BILLING_TOPUP_SUCCESS_URL"]["source"] == "env"
+    assert settings["BILLING_TOPUP_CANCEL_URL"]["value"] == "https://pay.example/wallet/cancel"
+    assert settings["BILLING_TOPUP_CANCEL_URL"]["configured"] is True
+    assert settings["BILLING_TOPUP_CANCEL_URL"]["source"] == "env"
     assert settings["billing_complete"]["value"] is True
     assert settings["billing_complete"]["source"] == "env"
     assert settings["GATEWAY_PUBLIC_BASE"]["value"] == "https://desk.example"
@@ -633,6 +651,8 @@ def test_system_info_copyable_only_for_urls(
         "PHONE_HARNESS_API_BASE",
         "BILLING_SUCCESS_URL",
         "BILLING_CANCEL_URL",
+        "BILLING_TOPUP_SUCCESS_URL",
+        "BILLING_TOPUP_CANCEL_URL",
     }
     copyable = {k for k, e in entries.items() if e.get("copyable") is True}
     assert copyable == expected
