@@ -27,6 +27,8 @@ from lease_state import (
     LeaseStateStore,  # noqa: E402
 )
 from pool import SeatStateExport, SessionPool  # noqa: E402
+from routes.sessions import _recycle_session  # noqa: E402
+from routes.workspaces import _perform_seat_state_export  # noqa: E402
 from tenancy import TenantRegistry  # noqa: E402
 from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402
@@ -502,7 +504,7 @@ def test_tenant_cannot_restore_or_export_foreign_workspace(
 
     # Tenant guard on the export helper refuses a foreign target too.
     before = store.get_seat_state(wid)
-    ok, err = app_mod._perform_seat_state_export(
+    ok, err = _perform_seat_state_export(
         SeatStateExport(
             session_id="sid-x",
             worker_url="http://worker-1:8000",
@@ -598,7 +600,7 @@ def test_burst_adopt_keeps_export_target_then_recycle_exports(
     monkeypatch.setattr(pool, "proxy_get", fake.proxy_get)
     monkeypatch.setattr(pool, "reset_worker", lambda *a, **k: None)
 
-    body = app_mod._recycle_session("sid-burst")
+    body = _recycle_session("sid-burst")
     assert body["recycled"] is True
     assert body["seat_state_exported"] is True
     got = store.get_seat_state(wid)
