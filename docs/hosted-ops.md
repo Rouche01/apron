@@ -1,6 +1,6 @@
 # Hosted beta ops
 
-Runbook for an invite-only hosted fleet on this repo’s Compose gateway + desktop workers. Product surface stays `/v1`; this doc is for the operator who deploys and pages on it.
+Runbook for an invite-only hosted fleet (launch model: shared-pool pay-as-you-go) on this repo’s Compose gateway + desktop workers. Product surface stays `/v1`; this doc is for the operator who deploys and pages on it.
 
 Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings), [hosted-security.md](hosted-security.md) (threat model / ports / token rotation), and [v1.md](v1.md) (API contract).
 
@@ -28,7 +28,8 @@ cp -n .env.example .env
 
 cp gateway/workers.hosted.example.json gateway/workers.hosted.json
 cp gateway/tenants.example.json gateway/tenants.json
-# Replace example.com / placeholder API keys / seat_ids
+# Replace example.com / placeholder API keys (shared_pool PAYG example included;
+# optional seat_ids allowlists for reserved/subscription tenants)
 
 # Loopback binds (local override — do not commit host-specific compose)
 cat > docker-compose.override.yml <<'EOF'
@@ -93,8 +94,8 @@ curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
 |------|---------------------|
 | Recreate gateway | `docker volume rm` of `gateway_recordings` |
 | Soft release / park | Bulk recycle of customer seats mid-job |
-| Raise `max_concurrent_leases` within `seat_ids` | Publishing worker `:8000` |
-| Add seats to inventory + tenant allowlist | Sharing one customer API key across orgs |
+| Raise `max_concurrent_leases` (allowlist tenants: within `seat_ids`) | Publishing worker `:8000` |
+| Add seats to inventory / enable warm floor (plus `seat_ids` for reserved tenants) | Sharing one customer API key across orgs |
 
 ## Health / ready alerts
 
@@ -124,8 +125,9 @@ code=$(curl -s -o /tmp/ready.json -w '%{http_code}' --max-time 5 "$GW/ready")
 | `/health` fail ≥2m | **P1** | `docker compose ps`; gateway logs; recreate gateway if crashed |
 | `/ready` 503, `healthy_workers: false` | **P1** | Worker healthchecks; `docker compose logs worker-1`; restart unhealthy worker |
 | `/ready` 503, `free: 0`, workers healthy | **P2** | Capacity playbook — pool full (expected under load) |
-| Sustained `leased` ≈ `workers` while customers 429 | **P2** | Grow inventory / rebalance tenant `seat_ids` |
-| Tenant 429 `tenant_lease_cap` spikes | **P3** | Plan/cap — not infra failure; raise cap or seat allowlist |
+| Sustained `leased` ≈ `workers` while customers 429 | **P2** | Grow inventory / warm floor (`DESKTOP_WARM_MIN`); allowlist tenants: rebalance `seat_ids` |
+| Tenant 429 `tenant_lease_cap` spikes | **P3** | Plan/cap — not infra failure; raise `max_concurrent_leases` (or `seat_ids` for reserved tenants) |
+| 402 `insufficient_balance` spikes / low-balance warnings | **P3** | Customer wallet exhausted — billing, not infra; check `GET /v1/wallet` and top-up webhook delivery |
 | Caddy / TLS errors on Watch | **P2** | Confirm loopback ports + Host routes; lease `vnc_url` hostnames |
 
 Do **not** alert on `/ready` 503 alone during planned full utilization without a free-seat SLO. For beta, treat “health down” and “zero healthy workers” as pages; treat “free=0” as a capacity ticket unless it lasts beyond your advertised seat count.
@@ -141,7 +143,9 @@ When open signup is on ([hosted.md](hosted.md) Billing):
    Events: `checkout.session.completed`, **`checkout.session.async_payment_succeeded`** (delayed-payment wallet top-ups — see **Prepaid wallet ops**), `customer.subscription.updated`, `customer.subscription.deleted`.
 2. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Endpoint must be reachable on **public HTTPS** (same Caddy path as the API).
 3. Mount `tenants.json` **rw** so provision/suspend persist without gateway recreate.
-4. Capacity: unclaimed **desktop** inventory seats ≥ sum of seats for plans you sell. Webhook returns **500** on undersupply (Stripe retries); no partial tenant. Watch signup 500s in gateway logs as a capacity page.
+4. Capacity (subscription plans): unclaimed **desktop** inventory seats ≥ sum of seats for plans you sell. Webhook returns **500** on undersupply (Stripe retries); no partial tenant. Watch signup 500s in gateway logs as a capacity page.
+
+Launch PAYG tenants are not created by Checkout: ops (or `apron-web`) upserts a tenant with `"shared_pool": true` (empty `seat_ids`), and the customer funds it through `POST /v1/billing/topup` (see **Prepaid wallet ops**).
 
 Smoke (after a test Checkout in Stripe test mode):
 
@@ -237,7 +241,7 @@ Rate-limit spikes: lower `ABUSE_RATE_LIMIT_*` or investigate; Watch bandwidth is
 
 ## Capacity playbook
 
-Hosted beta capacity = **reserved inventory** + **per-tenant caps**. Customers do not get lease-burst outside `seat_ids`. With Stripe billing, new signups **auto-claim** unused desktop seats into the new tenant’s allowlist — keep spare inventory ahead of demand.
+Hosted launch capacity = **shared warm pool** + global **`*_BURST_MAX`** + warm floor (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) + per-tenant **`max_concurrent_leases`**. Shared-pool PAYG tenants may claim any free warm seat and burst within the global ceiling; with `WALLET_ENABLED=1` new leases are gated by the prepaid wallet (`402 insufficient_balance`). Per-tenant `seat_ids` allowlists are only for reserved/subscription tenants — with Stripe subscription billing, new signups **auto-claim** unused desktop seats into that tenant’s allowlist, so keep spare inventory ahead of that demand.
 
 ### Read the room
 
@@ -249,17 +253,17 @@ curl -sf "$GW/ready" | python3 -m json.tool
 
 | Symptom | Likely cause | Action |
 |---------|--------------|--------|
-| Agent **503** `no free … workers` | Allowlist seats all leased/parked or unhealthy | Wait park TTL, recycle idle parked, fix worker, or add seats |
+| Agent **503** `no free … workers` | No claimable seat (allowlist tenant: `seat_ids` all leased/parked or unhealthy; shared-pool: no free warm seat and no burst capacity) | Wait park TTL, recycle idle parked, fix worker, add seats or warm floor |
 | Agent **429** `tenant_lease_cap` | Hit `max_concurrent_leases` | Raise cap (≤ claimable seats) or free their sessions |
-| `/ready` 503, `free: 0` | Fleet saturated | Add desktop workers + inventory + Caddy routes; update tenant `seat_ids` |
-| One tenant starves others | Uneven allowlists | Rebalance `seat_ids`; keep ops token for Desk intervention |
+| `/ready` 503, `free: 0` | Fleet saturated | Add desktop workers + inventory + Caddy routes; enable warm floor (`DESKTOP_WARM_MIN`); allowlist tenants: also update `seat_ids` |
+| One tenant starves others | Shared pool exhausted or uneven allowlists | Add inventory / warm floor; reserved tenants: rebalance `seat_ids`; keep ops token for Desk intervention |
 
 ### Grow a desktop seat (checklist)
 
 1. Add Compose worker service (or scale pattern) with loopback noVNC port.
 2. Append seat to inventory JSON (`id`, `url` internal, public `vnc_url`).
 3. Caddy Host route → new loopback port.
-4. Add `id` to the customer’s `seat_ids` (and bump `max_concurrent_leases` if the plan allows).
+4. Shared-pool PAYG: nothing tenant-side — the seat joins the shared pool (and warm floor picks up the count). Reserved/allowlist tenants: add `id` to the tenant’s `seat_ids` (and bump `max_concurrent_leases` if the plan allows).
 5. Recreate gateway; confirm `GET /v1/seats`.
 
 ### Park vs recycle under pressure
@@ -267,7 +271,7 @@ curl -sf "$GW/ready" | python3 -m json.tool
 - **Park** (soft `DELETE`): keeps warm desktop; still counts toward tenant concurrent cap.
 - **Recycle**: wipe + free — use for stuck/idle seats when you need capacity back now (`POST …/recycle` or `DELETE ?recycle=true`).
 
-Parked-idle sweeper (`PARKED_TTL_SEC`, or a tenant's `parked_ttl_sec` / plan default) returns reserved seats to **free** after reset — prefer waiting when load is bursty and customers will reacquire. `parked_ttl_sec: 300` on a tenant recycles as the 300 s free grace ends, with no parked billing.
+Parked-idle sweeper (`PARKED_TTL_SEC`, or a tenant's `parked_ttl_sec` / plan default) returns seats to **free** after reset — prefer waiting when load is bursty and customers will reacquire. `parked_ttl_sec: 300` on a tenant recycles as the 300 s free grace ends, with no parked billing.
 
 ### Workspace seat-state snapshots (`preserve_state`)
 

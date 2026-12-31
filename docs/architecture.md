@@ -141,7 +141,7 @@ stateDiagram-v2
 ### Lease path (happy)
 
 1. `POST /v1/sessions` (`kind`: `desktop` default, or `phone`; optional `seat_id`, `record`, …).
-2. Pool picks a **free** claimable seat (tenancy allowlist if hosted). If none and burst enabled → `WorkerFactory` spawn.
+2. Pool picks a **free** claimable seat (shared-pool PAYG entitlement; optional `seat_ids` allowlist for reserved tenants). If none and burst enabled → `WorkerFactory` spawn.
 3. Phone cloud: provider **provision** + bind; `vnc_url` = watch URL. Physical: existing bind / scrcpy Watch. Desktop: mint a per-lease Watch view token and push it synchronously to that seat's watch server.
 4. Response: `session_id`, `api_base`, `vnc_url` (desktop: inventory URL + `token`/`expires_at`), `vnc_token`, `vnc_token_expires_at`, `seat_id`, …
 5. Fresh desktop claim (async): restore a stored `preserve_state` snapshot (fail-open), then `POST /session/begin` starts Firefox; a parked reattach / `acquire` skips both (Firefox is already running).
@@ -175,5 +175,5 @@ Recording journals are separate (`record: true`) and survive park/recycle for au
 | Layer | Today |
 |-------|--------|
 | Per seat | One container (or phone worker + device) |
-| Hosted tenants | Soft API allowlists — [hosted-security.md](hosted-security.md) |
+| Hosted tenants | Soft tenant scoping — shared-pool PAYG (keys, quotas, rate limits, wallet gating); optional `seat_ids` allowlist for reserved tenants — [hosted-security.md](hosted-security.md) |
 | Harder box | Deferred opt-in microVM tier — [`.cursor/plans/microvm_seat_isolation.plan.md`](../.cursor/plans/microvm_seat_isolation.plan.md) |

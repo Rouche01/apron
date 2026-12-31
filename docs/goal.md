@@ -19,7 +19,7 @@ Inference never lives in this repo. Any model that can call HTTP can drive a sea
 1. **A complete lease loop over HTTP.** An agent can lease a seat, act on it, and release it without any other integration: `POST /v1/sessions` → screenshot/observe → `POST …/action` → `DELETE /v1/sessions/{id}` (or `?recycle=true`).
 2. **Work leaves durable artifacts.** What an agent does on a seat can be saved into a **workspace** (files, downloads, documents) that outlives the lease — either **picked up again** on a later seat, or **transferred / forked** to a different seat or agent. Recordings give a replayable journal of the same work.
 3. **Self-hosters run the whole thing.** A self-hoster can stand up the gateway plus any number of seats of any kind from one Compose file, add seats in inventory, and scale into a cluster they already run (k3s burst) — no Apron-hosted dependency.
-4. **Hosted operators can charge for seats.** The same control plane can serve multiple customers as pay-per-use computers: per-tenant keys and allowlists, seat quotas, recording/workspace quotas, and usage metered by what the customer consumes — active lease time, parked warm time, and stored workspace/recording bytes — so the price covers the idle cost of warm seats and billing stops when the customer stops paying. Hosted seats are isolated by a **VM boundary per seat**, not a shared container network.
+4. **Hosted operators can charge for seats.** The same control plane can serve multiple customers as pay-per-use computers: per-tenant keys with a **shared-pool PAYG entitlement** (seat allowlists remain an ops option for reserved/subscription tenants — reserved tiers are deferred at launch), layered concurrency caps (`max_concurrent_leases`), recording/workspace quotas, and usage metered from an append-only ledger — active lease time, parked warm time, and stored workspace/recording bytes — so the price covers the idle cost of warm seats. Hosted PAYG is **prepaid**: tenants top up a USD wallet via Stripe one-off Checkout, usage deducts from the balance, low balance warns, and new leases fail with **402 `insufficient_balance`** below the reserve — so billing stops when the customer stops paying. Parked seats recycle at the tenant/plan `parked_ttl_sec`. Target isolation is a **VM boundary per seat** (microVM on k3s); a hosted beta may instead ship with an explicit sign-off on per-tenant network policy + allowlisted egress.
 
 ## The two faces — one control plane
 
@@ -29,8 +29,8 @@ Both deployment models speak the same `/v1` contract; hosting only wraps it in b
 |---|---|---|
 | Who runs it | The user, on their own hardware / cluster | An operator |
 | Seats | Inventory file + Compose profiles + k3s burst | Reserved + burst, per tenant |
-| Identity | One API token (optional) | Tenant keys, allowlists, quotas, rate limits |
-| Money | None | Billing, metering, suspension |
+| Identity | One API token (optional) | Tenant keys (shared-pool PAYG; allowlist only for reserved/subscription tenants), concurrency caps, rate limits |
+| Money | None | Prepaid wallet + Stripe top-ups, metering, suspension |
 | Watch | noVNC / scrcpy on localhost / tailnet | Watch URLs behind the operator's proxy |
 
 ## In scope
@@ -65,14 +65,14 @@ The control plane works; the hosted face is not customer-ready until these are c
 | HTTP lease loop; park / recycle | Built |
 | Durable workspaces (save, resume, fork, transfer) + recordings | Built |
 | Self-host multi-seat (inventory, Compose profiles, k3s burst) | Built |
-| Hosted tenants, plans, Stripe billing, quotas | Built — plan subscriptions; usage ledger + `GET /v1/usage` implemented |
+| Hosted tenants, plans, Stripe billing, quotas | Built — plan subscriptions, shared-pool PAYG tenants (`shared_pool: true`), recording/workspace quotas, usage ledger + `GET /v1/usage` |
 | **Pay-per-use billing** | **Built** — prepaid wallet ledger + charging from `/v1/usage` (active/parked; storage pricing coded but not charged until the storage-snapshot producer is wired), `402 insufficient_balance` + low-balance warning, `GET /v1/wallet`, Stripe one-off top-ups (`POST /v1/billing/topup` + webhook credit), park policy (300 s grace + per-tenant `parked_ttl_sec`); numeric `WALLET_RATE_*` values pending measured host cost; customer UI in `apron-web` |
-| **Warm-seat economics** | **Open** — the price must cover idle capacity: track seat utilization, size the warm pool from expected concurrency, set park TTL / recycle defaults, and let burst cover peaks |
-| **VM isolation for hosted seats** | **Open** — today hosted is soft isolation on one Compose network. Target: one microVM per seat (Kata / Firecracker on k3s), per-tenant network policy, allowlisted egress |
+| **Warm-seat economics** | **Partly built** — warm-floor manager (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`), park grace/TTL, and usage ledger exist; still open: seat-utilization tracking, pool sizing from expected concurrency, and numeric `WALLET_RATE_*` from measured host cost |
+| **VM isolation for hosted seats** | **Open** — today hosted is soft isolation on one Compose network. Decision pending: one microVM per seat (Kata / Firecracker on k3s) **or** explicit beta sign-off with per-tenant NetworkPolicy + allowlisted egress |
 | Gateway HA / multi-replica | **Open** — single replica with in-process reaper and a local lease snapshot |
 | **Phone launch parity** | **Open** — phone seats need the desktop launch contract: token-gated Watch, durable workspaces, `record_video` screenrecord, metering/allocation/warm-floor parity verified; `preserve_state` documented exception |
 
-Suggested order: metering + pricing model → per-tenant network isolation → microVM seats → multi-replica gateway.
+Suggested order (remaining): isolation decision (per-tenant network policy + beta sign-off, or microVM seats) → backup/restore rehearsal, load test, HA decision (multi-replica or documented single-replica limit) → phone parity → final docs/hosting.
 
 ## Focus for the first public release
 
@@ -107,8 +107,8 @@ Tracked as todos in `.pi/plans/public-launch.md`.
 - [ ] Self-host quickstart (one entry point) + hosted deploy guide
 
 **Demo & distribution**
-- [ ] MCP server (`@useapron/mcp`) — stdio v1, see `.pi/plans/apron-mcp-server.md`
-- [ ] pi + MCP demo — resume-after-park walkthrough in `demos/`
+- [x] MCP server (`@useapron/mcp`) — stdio v1, see `.pi/plans/apron-mcp-server.md`
+- [x] pi + MCP demo — resume-after-park walkthrough in `demos/`
 - [ ] README leads with the operated-seat pitch
 
 **Phone parity** (plan: `.pi/plans/phone-seat-parity.md`)
