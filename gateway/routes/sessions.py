@@ -350,7 +350,7 @@ def _prepare_seat(session_id: str, workspace_id: str | None) -> None:
 
 
 def _schedule_prepare_seat(session_id: str, workspace_id: str | None) -> None:
-    """Async fresh-claim prepare (state restore + begin + workspace import)."""
+    """Async fresh-claim / restart-resume prepare (state restore + begin + import)."""
     with _workspace_import_gens_lock:
         gen = _workspace_import_gens.get(session_id, 0) + 1
         _workspace_import_gens[session_id] = gen

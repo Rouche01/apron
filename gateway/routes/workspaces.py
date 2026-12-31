@@ -23,7 +23,7 @@ logger = logging.getLogger("computer.gateway")
 
 _WORK_IO_TIMEOUT = 120.0
 
-# Background workspace import (Phase 1b) — lease returns before copy finishes.
+# Background seat prepare / workspace import — lease returns before copy finishes.
 _workspace_import_pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="ws-import"
 )
@@ -111,63 +111,6 @@ def _cancel_workspace_import(session_id: str) -> None:
         _workspace_import_gens[session_id] = (
             _workspace_import_gens.get(session_id, 0) + 1
         )
-
-
-def _schedule_workspace_import(session_id: str, workspace_id: str) -> None:
-    """Start background import; ignore completion if session was recycled/cancelled."""
-    from routes.sessions import _abort_fresh_lease
-
-    with _workspace_import_gens_lock:
-        gen = _workspace_import_gens.get(session_id, 0) + 1
-        _workspace_import_gens[session_id] = gen
-
-    def _run() -> None:
-        pool = runtime.pool
-        assert pool is not None
-        try:
-            # allow_parked: soft-park mid-import / restart resume must still finish.
-            _import_workspace_to_session(
-                session_id, workspace_id, replace=True, allow_parked=True
-            )
-        except HTTPException as e:
-            with _workspace_import_gens_lock:
-                if _workspace_import_gens.get(session_id) != gen:
-                    return
-            logger.warning(
-                "workspace import failed session=%s workspace=%s status=%s detail=%s",
-                session_id,
-                workspace_id,
-                e.status_code,
-                e.detail,
-            )
-            pool.set_workspace_status(session_id, "failed")
-            _abort_fresh_lease(session_id)
-            return
-        except Exception as e:
-            with _workspace_import_gens_lock:
-                if _workspace_import_gens.get(session_id) != gen:
-                    return
-            logger.warning(
-                "workspace import failed session=%s workspace=%s: %s",
-                session_id,
-                workspace_id,
-                e,
-            )
-            pool.set_workspace_status(session_id, "failed")
-            _abort_fresh_lease(session_id)
-            return
-
-        with _workspace_import_gens_lock:
-            if _workspace_import_gens.get(session_id) != gen:
-                return
-        if pool.set_workspace_status(session_id, "ready"):
-            logger.info(
-                "workspace import ready session=%s workspace=%s",
-                session_id,
-                workspace_id,
-            )
-
-    _workspace_import_pool.submit(_run)
 
 
 def _require_workspace_ready(session_id: str) -> None:
@@ -348,15 +291,22 @@ def _maybe_auto_export_workspace(
 
 
 def _resume_pending_workspace_imports() -> None:
-    """Re-queue imports left as importing after gateway restart."""
+    """Re-run the full fresh-claim prepare for sessions left importing at restart.
+
+    Restores seat state, calls ``/session/begin``, then imports the workspace —
+    the same pipeline as ``create_session`` so Firefox and the watch token are
+    recovered too, not just the work-dir files.
+    """
+    from routes.sessions import _schedule_prepare_seat
+
     pool = runtime.pool
     assert pool is not None
     pending = pool.sessions_needing_workspace_import()
     for sid, wid in pending:
         logger.info(
-            "resume workspace import session=%s workspace=%s", sid, wid
+            "resume seat prepare session=%s workspace=%s", sid, wid
         )
-        _schedule_workspace_import(sid, wid)
+        _schedule_prepare_seat(sid, wid)
 
 
 # --- Workspaces (durable artifacts) -----------------------------------------

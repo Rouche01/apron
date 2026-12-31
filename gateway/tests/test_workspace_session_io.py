@@ -158,6 +158,8 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import_status = {"code": 200}
     # Optional gate: set Event cleared to block import; set() to release.
     import_gate: dict = {"event": None}
+    # Worker proxy_post call log + begin failure toggle for resume tests.
+    recorded: dict = {"events": [], "begin_status": {"code": 200}}
 
     def fake_proxy_get(session_id: str, path: str, *, timeout=None, allow_parked=False):
         if path == "/work/export":
@@ -165,7 +167,12 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return 404, {"detail": "nope"}
 
     def fake_proxy_post(session_id: str, path: str, body=None, *, timeout=None, allow_parked=False):
-        if path in ("/session/begin", "/session/state/import"):
+        recorded["events"].append((session_id, path, body))
+        if path == "/session/state/import":
+            return 200, {"ok": True}
+        if path == "/session/begin":
+            if recorded["begin_status"]["code"] >= 400:
+                return recorded["begin_status"]["code"], {"detail": "begin failed"}
             return 200, {"ok": True}
         if path == "/work/import":
             gate = import_gate.get("event")
@@ -206,7 +213,16 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pool, "_reconnect_cloud_adb", lambda *a, **k: None)
 
     with TestClient(app_mod.app) as c:
-        yield c, pool, store, imported, import_status, export_payload, import_gate
+        yield (
+            c,
+            pool,
+            store,
+            imported,
+            import_status,
+            export_payload,
+            import_gate,
+            recorded,
+        )
 
 
 def test_session_export_creates_workspace(client):
@@ -259,7 +275,7 @@ def test_session_import_pushes_to_worker(client):
 
 
 def test_lease_workspace_id_imports_async(free_pool):
-    c, pool, store, imported, _status, _export, _gate = free_pool
+    c, pool, store, imported, _status, _export, _gate, _recorded = free_pool
     wid = store.create(label="attach")["id"]
     store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
 
@@ -280,7 +296,7 @@ def test_lease_workspace_id_imports_async(free_pool):
 
 
 def test_lease_workspace_import_413_recycles_async(free_pool):
-    c, pool, store, imported, import_status, _export, _gate = free_pool
+    c, pool, store, imported, import_status, _export, _gate, _recorded = free_pool
     wid = store.create(label="huge")["id"]
     store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
     import_status["code"] = 413
@@ -305,7 +321,7 @@ def test_lease_workspace_import_413_recycles_async(free_pool):
 
 
 def test_lease_workspace_id_phone_rejected(free_pool):
-    c, _pool, store, _imported, _status, _export, _gate = free_pool
+    c, _pool, store, _imported, _status, _export, _gate, _recorded = free_pool
     wid = store.create(label="phone-no")["id"]
     r = c.post("/v1/sessions", json={"kind": "phone", "workspace_id": wid})
     assert r.status_code == 400, r.text
@@ -313,7 +329,7 @@ def test_lease_workspace_id_phone_rejected(free_pool):
 
 
 def test_lease_action_409_while_importing(free_pool):
-    c, pool, store, imported, _status, _export, import_gate = free_pool
+    c, pool, store, imported, _status, _export, import_gate, _recorded = free_pool
     gate = threading.Event()
     import_gate["event"] = gate
     wid = store.create(label="slow")["id"]
@@ -337,7 +353,7 @@ def test_lease_action_409_while_importing(free_pool):
 
 
 def test_lease_auto_export_on_delete_mirrors(free_pool):
-    c, pool, store, imported, _status, export_payload, _gate = free_pool
+    c, pool, store, imported, _status, export_payload, _gate, _recorded = free_pool
     wid = store.create(label="auto")["id"]
     store.put_artifact(wid, "note.txt", b"old", content_type="text/plain")
     store.put_artifact(wid, "gone.md", b"prune-me", content_type="text/markdown")
@@ -366,7 +382,7 @@ def test_lease_auto_export_on_delete_mirrors(free_pool):
 @pytest.fixture
 def reaper_workspace_pool(free_pool, monkeypatch):
     """free_pool + reaper-safe stubs + an ordered /work/export + reset event log."""
-    c, pool, store, _imported, _status, export_payload, _gate = free_pool
+    c, pool, store, _imported, _status, export_payload, _gate, _recorded = free_pool
     events: list[tuple] = []
     export_status = {"code": 200}
     fake_get = pool.proxy_get
@@ -684,7 +700,7 @@ def test_reaper_mirrors_ephemeral_slot_before_factory_destroy(
 
 
 def test_workspace_auto_exported_flag_resets_on_lease_transitions(free_pool):
-    _c, pool, _store, _imported, _status, _export, _gate = free_pool
+    _c, pool, _store, _imported, _status, _export, _gate, _recorded = free_pool
     info = pool.lease(kind="desktop", job_id="job-reset")
     assert info is not None
     sid = info.session_id
@@ -728,7 +744,7 @@ def test_workspace_auto_exported_flag_resets_on_lease_transitions(free_pool):
 
 
 def test_mark_auto_exported_ending_only_skips_new_lease_interval(free_pool):
-    c, pool, store, imported, _status, export_payload, _gate = free_pool
+    c, pool, store, imported, _status, export_payload, _gate, _recorded = free_pool
     wid = store.create(label="race")["id"]
     r = c.post(
         "/v1/sessions",
@@ -749,3 +765,108 @@ def test_mark_auto_exported_ending_only_skips_new_lease_interval(free_pool):
     pool.mark_workspace_auto_exported(sid, ending_only=True)
     slot = pool.get_seat(seat)
     assert slot is not None and slot.workspace_auto_exported is True
+
+
+def test_resume_pending_workspace_imports_runs_full_prepare(free_pool):
+    c, pool, store, imported, _status, _export, _gate, recorded = free_pool
+    wid = store.create(label="resume")["id"]
+    store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
+    store.put_seat_state(wid, b"resume-profile")
+
+    r = c.post("/v1/sessions", json={"workspace_id": wid, "preserve_state": True})
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    ready = _wait_workspace_status(c, sid, "ready")
+    assert ready["seat_state_status"] == "ready"
+
+    # Simulate a restart mid-prepare: the slot rehydrates as importing/restoring.
+    recorded["events"].clear()
+    imported.clear()
+    pool.set_workspace_status(sid, "importing")
+    pool.set_seat_state_status(sid, "restoring")
+    assert pool.sessions_needing_workspace_import() == [(sid, wid)]
+
+    app_mod._resume_pending_workspace_imports()
+
+    ready2 = _wait_workspace_status(c, sid, "ready")
+    assert ready2["seat_state_status"] == "ready"
+    events = [(path, body) for event_sid, path, body in recorded["events"] if event_sid == sid]
+    paths = [path for path, _body in events]
+    assert "/session/state/import" in paths
+    assert "/session/begin" in paths
+    assert "/work/import" in paths
+    assert paths.index("/session/state/import") < paths.index("/session/begin")
+    assert paths.index("/session/begin") < paths.index("/work/import")
+    begin_body = next(body for path, body in events if path == "/session/begin")
+    assert begin_body and begin_body.get("vnc_token")
+    assert begin_body.get("vnc_token_expires_at")
+    assert "body" in imported
+
+
+def test_resume_pending_workspace_import_failure_is_fail_closed(
+    free_pool, monkeypatch: pytest.MonkeyPatch
+):
+    c, pool, store, _imported, _status, _export, _gate, recorded = free_pool
+    wid = store.create(label="resume-fail")["id"]
+    store.put_artifact(wid, "note.txt", b"from-workspace", content_type="text/plain")
+
+    r = c.post("/v1/sessions", json={"workspace_id": wid})
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    _wait_workspace_status(c, sid, "ready")
+
+    statuses: list[str] = []
+    original = pool.set_workspace_status
+
+    def spy(session_id: str, status: str):
+        statuses.append(status)
+        return original(session_id, status)
+
+    monkeypatch.setattr(pool, "set_workspace_status", spy)
+    recorded["events"].clear()
+    pool.set_workspace_status(sid, "importing")
+    pool.set_seat_state_status(sid, "restoring")
+    recorded["begin_status"]["code"] = 500
+
+    app_mod._resume_pending_workspace_imports()
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and pool.free_count_for("desktop") != 1:
+        time.sleep(0.02)
+    assert pool.free_count_for("desktop") == 1
+    assert "failed" in statuses
+    assert pool.sessions_needing_workspace_import() == []
+    hb = c.post(f"/v1/sessions/{sid}/heartbeat", json={})
+    assert hb.status_code == 404
+
+
+def test_ready_session_not_resumed(free_pool):
+    c, pool, store, _imported, _status, _export, _gate, recorded = free_pool
+    wid = store.create(label="ready")["id"]
+    r = c.post("/v1/sessions", json={"workspace_id": wid})
+    assert r.status_code == 200, r.text
+    sid = r.json()["session_id"]
+    _wait_workspace_status(c, sid, "ready")
+
+    recorded["events"].clear()
+    assert pool.sessions_needing_workspace_import() == []
+    app_mod._resume_pending_workspace_imports()
+    time.sleep(0.05)
+    assert recorded["events"] == []
+    assert pool.get_workspace_status(sid) == "ready"
+
+
+def test_resume_skips_parked_slot_past_parked_ttl_and_phone(free_pool):
+    c, pool, store, _imported, _status, _export, _gate, _recorded = free_pool
+    wid = store.create(label="skip-expired")["id"]
+    r = c.post("/v1/sessions", json={"workspace_id": wid})
+    sid = r.json()["session_id"]
+    _wait_workspace_status(c, sid, "ready")
+    pool.set_workspace_status(sid, "importing")
+    assert pool.sessions_needing_workspace_import() == [(sid, wid)]
+
+    assert c.delete(f"/v1/sessions/{sid}").status_code == 200
+    slot = pool.get_seat(r.json()["seat_id"])
+    assert slot is not None
+    slot.parked_at = datetime.now(timezone.utc) - timedelta(seconds=9999)
+    assert pool.sessions_needing_workspace_import() == []

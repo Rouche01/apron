@@ -46,6 +46,8 @@ class WorkspaceMixin:
 
         def _find_locked(self, session_id: str) -> WorkerSlot | None: ...
 
+        def parked_ttl_for(self, slot: WorkerSlot) -> int: ...
+
         def persist_lease_state(self) -> None: ...
 
     def set_workspace_attach(
@@ -219,10 +221,21 @@ class WorkspaceMixin:
             return out
 
     def sessions_needing_workspace_import(self) -> list[tuple[str, str]]:
-        """(session_id, workspace_id) pairs still importing (e.g. after restart)."""
+        """(session_id, workspace_id) desktop pairs still importing (e.g. after restart).
+
+        Parked slots already past their parked-idle TTL are skipped: the sweep
+        will free/reset them, so resuming prepare would only race the reset.
+        """
+        now = datetime.now(timezone.utc)
         with self._lock:
             out: list[tuple[str, str]] = []
             for slot in self._slots:
+                if slot.kind != "desktop":
+                    continue
+                if slot.state == "parked" and slot.parked_at is not None:
+                    age = (now - slot.parked_at).total_seconds()
+                    if age >= self.parked_ttl_for(slot):
+                        continue
                 if (
                     slot.state in ("leased", "parked")
                     and slot.session_id
