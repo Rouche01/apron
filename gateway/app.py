@@ -21,21 +21,16 @@ from lease_state import LeaseStateStore
 from pool import SessionPool
 from providers import registered_names
 from recording import RecordingStore
+from recording_lifecycle import _finish_pending_videos
 from routes.admin import router as admin_router
 from routes.billing import router as billing_router
-from routes.recordings import _finish_pending_videos
 from routes.recordings import router as recordings_router
 from routes.seats import router as seats_router
-from routes.sessions import _finish_pending_watch_revocations
 from routes.sessions import router as sessions_router
 from routes.usage import router as usage_router
 from routes.wallet import router as wallet_router
-from routes.workspaces import (
-    _finish_seat_state_exports,
-    _maybe_auto_export_workspace,
-    _resume_pending_workspace_imports,
-)
 from routes.workspaces import router as workspaces_router
+from session_lifecycle import _finish_pending_watch_revocations
 from tenancy import load_registry_from_env
 from usage import UsageLedger
 from wallet import WalletLedger
@@ -43,6 +38,11 @@ from wallet_rating import WalletRates, charge_due
 from watch_auth import scrub_vnc_url
 from workers import build_worker_factory
 from workspace import WorkspaceStore
+from workspace_sync import (
+    _finish_seat_state_exports,
+    _maybe_auto_export_workspace,
+    _resume_pending_workspace_imports,
+)
 
 logger = logging.getLogger("computer.gateway")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
