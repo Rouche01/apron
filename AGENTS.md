@@ -21,7 +21,8 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `Dockerfile.phone` + `phone/` | **Phone worker** — ADB screenshot/tap/swipe/key/launch, soft/hard reset `:8000` |
 | `Dockerfile.scrcpy` + `scrcpy-web/` | **Phone HITL** — Mel0nFish/ws-scrcpy-enhanced (scrcpy-server 3.3.4) on host `:6083` (profile `phone`; Android 16 OK) |
 | `Dockerfile.gateway` + `gateway/` | **Gateway** — lease/park/release, proxy, Bearer auth, OpenAPI `:9000` |
-| `gateway/pool.py` | **SessionPool** — lock + lease/park/recycle/sweep/proxy; thin facade over seat helpers |
+| `gateway/pool.py` | **SessionPool** — lock + lease/park/recycle/sweep/proxy; thin facade over seat helpers + mixins |
+| `gateway/pool_watch.py` · `pool_workspace.py` · `pool_video.py` · `pool_capacity.py` | **Pool mixins** — watch token/control, workspace + seat-state attach, video bookkeeping, seat-work capacity + warm-floor/burst counts |
 | `gateway/watch_auth.py` | **Watch auth helpers** — per-lease view token mint/append, control-code generation/hash, URL scrub |
 | `gateway/recording.py` | **RecordingStore** — opt-in screenshot/action journals (local volume, TTL; not video) |
 | `gateway/wallet.py` · `wallet_rating.py` · `wallet_topup.py` | **Prepaid wallet** — append-only wallet ledger (`$USAGE_DIR/wallet.jsonl`, integer micro-USD), rate/charge from the usage ledger, Stripe top-up credit (opt-in `WALLET_ENABLED=1`) |
