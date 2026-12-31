@@ -2,9 +2,9 @@
 
 Status: **implemented — build-order steps 1–7 are live**: usage ledger + `GET /v1/usage`, park policy + per-tenant parked TTL + billable parked seconds, prepaid wallet ledger + charging + `402 insufficient_balance` enforcement + `GET /v1/wallet`, Stripe one-off top-ups (`POST /v1/billing/topup` + webhook credit), shared PAYG pool + warm floor, and the hosted pricing/wallet docs. Known gaps: numeric `WALLET_RATE_*` values still pending measured host cost, the `snapshot_storage` producer is not yet wired into the reaper (so wallet `storage_bytes` / storage charges are `0`), and the ledgers assume a single gateway writer. Companion to [goal.md](goal.md) (gap list), [hosted.md](hosted.md) (tenancy/billing) and [hosted-security.md](hosted-security.md) (isolation).
 
-**Repo boundary (locked 2026-12-29):** **gateway owns wallet mechanics; `apron-web` owns the customer experience.** This repo implements the usage ledger (`gateway/usage.py`) + `GET /v1/usage`, the wallet ledger (`gateway/wallet.py`), usage charging (`gateway/wallet_rating.py`), low-balance warning, lease enforcement (`402 insufficient_balance`), one-off Stripe Checkout top-ups + webhook credit (`gateway/wallet_topup.py`, `gateway/routes/billing.py`), and minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`) — no HTML/customer pages. `apron-web` owns pricing/wallet pages, top-up buttons, balance/transactions display, receipts/invoices and portal links. Enforcement stays local next to `pool.lease` (no web call on the lease path), and `gateway/wallet.py` stays behind a small interface so the balance source could move later. Self-host stays `WALLET_ENABLED=0` (no wallet endpoints/charging/enforcement). See [`docs/boundaries.md`](boundaries.md).
+**Repo boundary (locked 2026-12-29):** **gateway owns wallet mechanics; `apron-web` owns the customer experience.** This repo implements the usage ledger (`gateway/usage.py`) + `GET /v1/usage`, the wallet ledger (`gateway/wallet.py`), usage charging (`gateway/wallet_rating.py`), low-balance warning, lease enforcement (`402 insufficient_balance`), one-off Stripe Checkout top-ups + webhook credit (`gateway/wallet_topup.py`, `gateway/routes/billing.py`), and minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`) — no HTML/customer pages. `apron-web` owns pricing/wallet pages, top-up buttons, balance/transactions display and receipts/invoices. Enforcement stays local next to `pool.lease` (no web call on the lease path), and `gateway/wallet.py` stays behind a small interface so the balance source could move later. Self-host stays `WALLET_ENABLED=0` (no wallet endpoints/charging/enforcement). See [`docs/boundaries.md`](boundaries.md).
 
-Today `gateway/billing.py` is subscription-plan shaped for signup: Stripe Checkout for a `price_id` → webhook → provision / resize / suspend a tenant in `tenants.json`. The usage ledger records what each tenant consumes; the prepaid wallet now charges and gates over it. This plan adds a meter without changing the `/v1` contract.
+`gateway/billing.py` now handles one-off Stripe Checkout wallet top-ups + webhook verification only; the legacy subscription flow (price-id Checkout → provision / resize / suspend tenants and seat allowlists) was retired pre-launch because no subscription or payment ever ran. `gateway/plans.py` keeps the `starter`/`pro` presets as ops-tenant defaults for concurrency / parked TTL. The usage ledger records what each tenant consumes; the prepaid wallet charges and gates over it.
 
 ## 1. What we meter
 
@@ -106,7 +106,7 @@ Rules:
   | Priority | Source | Set by |
   |---|---|---|
   | 1 | Explicit tenant field (`max_concurrent_leases`) | Ops (or `apron-web` self-service within plan max) |
-  | 2 | Plan default (`gateway/billing.py` `PLANS`) | Product/owner |
+  | 2 | Plan preset default (`gateway/plans.py` `PLANS`) | Product/owner |
   | 3 | `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` (unset = unlimited) | Hosted config |
   | 4 | Unlimited | Ops token / OSS single-token mode |
 
@@ -130,9 +130,9 @@ Rules:
   `TENANTS_PATH` unset → single-token mode with no concurrency cap, no billing, no allowlist;
   `USAGE_ENABLED=0` (ledger off); warm floor `0`. Same worker image, same `/v1`; self-hosters can
   enable any piece via env. Out of the box a self-host gateway behaves exactly as today.
-- **Existing subscription plans** (`starter`/`pro`) remain as-is for now; whether they stay as
-  manual/legacy plans or are retired from self-serve before hosted pricing launch is an open
-  question (see §9).
+- **Plan presets** (`starter`/`pro`) are not subscriptions: they supply only default concurrency /
+  parked-TTL values for ops-created tenants (`gateway/plans.py`). Subscription billing was retired
+  pre-launch (see §9).
 
 ## 6. Prepaid wallet, top-ups and guardrails
 
@@ -166,7 +166,7 @@ payments** (Checkout `mode=payment`) and webhooks — not postpaid metered invoi
   when the reserve is `0`); running leases are not killed (small negative balance allowed, blocks
   new leases until top-up); reattach to the tenant's own parked seat is exempt. Enforced tenants
   are `shared_pool` (PAYG) tenants always, and any other tenant only once it has wallet activity
-  — subscription-plan tenants with no wallet activity are not gated. Ops token / OSS / self-host
+  — allowlist tenants with no wallet activity are not gated. Ops token / OSS / self-host
   are never charged or blocked. Low-balance warning log + `low_balance` flag on `GET /v1/wallet`.
 - **Top-ups (implemented):** `POST /v1/billing/topup` (tenant-authenticated, customer key only)
   creates a Stripe Checkout one-off payment (`mode=payment`, inline `price_data`, product
@@ -227,9 +227,9 @@ Steps 3–6 implementation detail (park policy + per-tenant `parked_ttl_sec`, bi
 ### Locked (2026-12-29)
 
 - **Park grace & parked TTL:** `PARKED_FREE_GRACE_SEC=300` (5 minutes free parked time). Beyond grace, parked seconds bill at `PARKED_RATE_FACTOR=0.25` of active; cloud-phone parked is never free-graced. `PARKED_TTL_SEC` (default `1800` s) controls when the parked-idle sweep recycles the seat; the parked TTL is **editable per tenant** via optional `Tenant.parked_ttl_sec` (None = inherit; tenant → plan → global `PARKED_TTL_SEC`; min 30 s), stored on the parked slot and persisted in lease state. **Auto-recycle-at-grace is off by default** and is opt-in per tenant by setting `parked_ttl_sec` to the grace time (`300` s) so the seat is recycled as free grace ends (saves cost; no parked billing); longer TTLs keep the seat resumable and bill 0.25× after grace.
-- **Billing shape — prepaid wallet:** hosted PAYG uses a **prepaid USD wallet**; the balance is the spending limit, so **no monthly active-seconds cap at launch** (optional caps deferred as an enterprise guardrail). Top-ups are **Stripe Checkout one-off payments** (`mode=payment`, webhook credit, idempotent by session/payment id); Stripe provides receipts/checkout/portal, no postpaid metered invoices at launch.
+- **Billing shape — prepaid wallet:** hosted PAYG uses a **prepaid USD wallet**; the balance is the spending limit, so **no monthly active-seconds cap at launch** (optional caps deferred as an enterprise guardrail). Top-ups are **Stripe Checkout one-off payments** (`mode=payment`, webhook credit, idempotent by session/payment id); Stripe Checkout provides receipts; no postpaid metered invoices at launch.
 - **Rates — structure:** wallet rates in gateway env per seat kind (desktop vs cloud phone); active seconds billed from `billable_active_seconds` (`METER_MIN_ACTIVE_SEC=30`), parked seconds after grace at 0.25×, storage GB-month; integer wallet accounting. Numeric rates live in env, never code; derive from measured host cost: `rate ≥ C / (u × (1 − margin))` (C = warm seat cost/hour, u = utilization); cloud phone = vendor session cost + margin. Initial numbers come after measuring C on real hosting.
-- **Wallet mechanics (locked during phases 5–6):** accounting unit is **integer micro-USD** (round half-up at conversion; cents for display); charges run from the reaper at most once per `WALLET_CHARGE_INTERVAL_SEC` (default 60 s); a window priced at zero writes no row (cursor stays put, next window re-covers it); the charge cursor starts at the tenant's first wallet event (no back-fill); `WALLET_MIN_LEASE_RESERVE_USD` defaults to `0` (block only at balance `<= 0`); overspend policy = allow a small negative balance, never kill running leases, negatives block new leases; top-up is one-off Checkout with `amount_cents` `100`..`100000` (inline `price_data`, no `STRIPE_TOPUP_PRICE_*`); lease gating is activity-based (`shared_pool` tenants always, others once they have any wallet row), so subscription-plan tenants without wallet activity are never gated.
+- **Wallet mechanics (locked during phases 5–6):** accounting unit is **integer micro-USD** (round half-up at conversion; cents for display); charges run from the reaper at most once per `WALLET_CHARGE_INTERVAL_SEC` (default 60 s); a window priced at zero writes no row (cursor stays put, next window re-covers it); the charge cursor starts at the tenant's first wallet event (no back-fill); `WALLET_MIN_LEASE_RESERVE_USD` defaults to `0` (block only at balance `<= 0`); overspend policy = allow a small negative balance, never kill running leases, negatives block new leases; top-up is one-off Checkout with `amount_cents` `100`..`100000` (inline `price_data`, no `STRIPE_TOPUP_PRICE_*`); lease gating is activity-based (`shared_pool` tenants always, others once they have any wallet row), so non-shared tenants without wallet activity are never gated.
 - **Launch commercial model (§5):** shared pay-as-you-go, layered `max_concurrent_leases`, global warm floor, self-host-neutral defaults; reserved/mixed tiers deferred.
 - **Observation/browser spike (2026-12-29):** stay on Firefox ESR screenshot-only; desktop observe text channel not adopted (A/B: no token win, success 2/3 vs 3/3); no Chromium switch for observation.
 
@@ -241,5 +241,5 @@ Steps 3–6 implementation detail (park policy + per-tenant `parked_ttl_sec`, bi
 - **Postpaid/invoice tier:** deferred; whether to revive Stripe meters + caps later for customers who want monthly invoices.
 - Default warm floor per seat kind (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and retirement rule/speed for spawned seats above the floor.
 - Default hosted pay-as-you-go concurrency (`TENANT_DEFAULT_MAX_CONCURRENT_LEASES`) and whether tenants may self-serve raise it within plan limits.
-- Whether existing `starter`/`pro` subscription plans stay as manual/legacy tiers or are retired from self-serve before hosted pricing launch.
+- **Resolved (2026-12-31):** legacy `starter`/`pro` subscription plans are retired as billing (no subscription or payment ever ran). Hosted launch is shared-pool PAYG funded by wallet top-ups; `gateway/plans.py` keeps `starter`/`pro` only as ops-tenant default presets (`max_concurrent_leases` / `parked_ttl_sec`). Reserved/allowlist tiers remain deferred.
 - Multi-replica gateway (`docs/goal.md` gap): both JSONL ledgers (usage + wallet) and their cursors assume one writer today. When the gateway becomes multi-replica, the ledger moves to a shared store (SQLite/Postgres or object storage) — out of scope here.

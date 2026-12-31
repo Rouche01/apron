@@ -250,7 +250,7 @@ async def lifespan(_app: FastAPI):
         if load_config_from_env() is None:
             logger.warning(
                 "STRIPE_SECRET_KEY set but billing config incomplete "
-                "(webhook secret + success/cancel/portal URLs)"
+                "(webhook secret + success/cancel URLs)"
             )
         elif runtime.tenants is None:
             logger.warning(
@@ -258,7 +258,7 @@ async def lifespan(_app: FastAPI):
                 "/v1/billing/* will return 503 until tenancy is enabled"
             )
         else:
-            logger.info("billing enabled (Stripe Checkout + webhook)")
+            logger.info("billing enabled (Stripe top-up Checkout + webhook)")
     if runtime.tenants is not None:
         rate_limiter = runtime.rate_limiter
         assert rate_limiter is not None

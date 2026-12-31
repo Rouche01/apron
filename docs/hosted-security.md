@@ -66,7 +66,7 @@ Hosted mode is **soft isolation** on one gateway process:
 | Seat snapshots | Tenant-scoped workspace blob (`preserve_state`); never served by artifact routes | Encryption at rest (plaintext Firefox profile for the workspace TTL) |
 | Billing | Key issued per tenant; prepaid wallet + `402 insufficient_balance` lease gate for PAYG | Automatic purge of all worker state on key rotate |
 
-Seat allowlists (`seat_ids`) are an optional control for reserved/subscription tenants and ops pinning — not part of the launch PAYG isolation boundary; quotas, rate limits and wallet gating apply to shared-pool tenants.
+Seat allowlists (`seat_ids`) are an optional control for reserved tenants and ops pinning — not part of the launch PAYG isolation boundary; quotas, rate limits and wallet gating apply to shared-pool tenants.
 
 **Escape hatch:** run a dedicated Compose stack (or cluster namespace) per large customer — still the same `/v1` contract; ops wires a different `GATEWAY_PUBLIC_BASE` / inventory.
 
@@ -119,9 +119,9 @@ Inventory `url` values stay as Docker DNS (`http://worker-1:8000`). Lease `vnc_u
 ### Customer API keys (`tenants.json`)
 
 1. Edit the tenant’s `api_keys` list: add a new `cwa_…` key (or replace).
-2. With **rw** mount, either upsert via billing path or edit file then `reload` / recreate gateway so the registry reloads.
+2. Edit the file then `reload` / recreate the gateway so the registry reloads (billing no longer upserts tenants).
 3. Give the customer the new key; remove the old key from `api_keys` once they cut over.
-4. Stripe-provisioned tenants: rotating without Portal is a file edit (same as above). Suspend (`disabled` / webhook) clears keys.
+4. Suspend/kill: set `"disabled": true` in `tenants.json` (or `ABUSE_DISABLED_TENANT_IDS`) and recreate the gateway; billing webhooks never modify tenants.
 
 ### Stripe / Phone Harness secrets
 
@@ -148,5 +148,5 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 - [ ] Watch URLs not posted in public channels (desktop lease `vnc_url` carries a per-lease `token`); treat `vnc_url`/`vnc_token`/control codes as secrets, never logged
 - [ ] `VNC_VIEWONLY` left at default (`1`) on the hosted fleet
 - [ ] Proxy / ingress access-log retention accepted (URI logs can contain `?token=`)  
-- [ ] `TENANTS_PATH` set; billing webhook secret set only if open signup is on  
+- [ ] `TENANTS_PATH` set; billing webhook secret set only if wallet top-ups are on  
 - [ ] Workspace volume treated as credential-bearing (plaintext `preserve_state` snapshots when tenants opt in)

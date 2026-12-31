@@ -115,10 +115,6 @@ EXPECTED_KEYS = {
     "STRIPE_WEBHOOK_SECRET",
     "BILLING_SUCCESS_URL",
     "BILLING_CANCEL_URL",
-    "BILLING_PORTAL_RETURN_URL",
-    "STRIPE_PRICE_STARTER",
-    "STRIPE_PRICE_PRO",
-    "BILLING_DEFAULT_RECORDING_BYTES",
     "billing_complete",
     # wallet
     "WALLET_ENABLED",
@@ -157,10 +153,6 @@ DYNAMIC_KEYS = {
     "STRIPE_WEBHOOK_SECRET",
     "BILLING_SUCCESS_URL",
     "BILLING_CANCEL_URL",
-    "BILLING_PORTAL_RETURN_URL",
-    "STRIPE_PRICE_STARTER",
-    "STRIPE_PRICE_PRO",
-    "BILLING_DEFAULT_RECORDING_BYTES",
     "billing_complete",
 }
 
@@ -542,10 +534,6 @@ def test_system_info_safe_values_and_billing_dynamic(
         "STRIPE_WEBHOOK_SECRET",
         "BILLING_SUCCESS_URL",
         "BILLING_CANCEL_URL",
-        "BILLING_PORTAL_RETURN_URL",
-        "STRIPE_PRICE_STARTER",
-        "STRIPE_PRICE_PRO",
-        "BILLING_DEFAULT_RECORDING_BYTES",
         "GATEWAY_PUBLIC_BASE",
         "PHONE_HARNESS_API_BASE",
     ):
@@ -555,8 +543,7 @@ def test_system_info_safe_values_and_billing_dynamic(
     assert settings["BILLING_SUCCESS_URL"]["value"] is None
     assert settings["BILLING_SUCCESS_URL"]["configured"] is False
     assert settings["BILLING_SUCCESS_URL"]["source"] == "default"
-    assert settings["STRIPE_PRICE_STARTER"]["value"] is None
-    assert settings["STRIPE_PRICE_STARTER"]["configured"] is False
+    assert settings["BILLING_CANCEL_URL"]["value"] is None
     assert settings["billing_complete"]["value"] is False
     assert settings["billing_complete"]["source"] == "default"
     assert settings["GATEWAY_PUBLIC_BASE"]["value"] == "http://localhost:9000"
@@ -565,17 +552,12 @@ def test_system_info_safe_values_and_billing_dynamic(
         settings["PHONE_HARNESS_API_BASE"]["value"]
         == "https://api.phone-harness.com"
     )
-    assert settings["BILLING_DEFAULT_RECORDING_BYTES"]["value"] == 524_288_000
     assert settings["RECORD_SESSIONS_DEFAULT"]["restart_required"] is False
 
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk-zqcanarybeta")
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec-zqcanarygamma")
     monkeypatch.setenv("BILLING_SUCCESS_URL", "https://pay.example/success")
     monkeypatch.setenv("BILLING_CANCEL_URL", "https://pay.example/cancel")
-    monkeypatch.setenv("BILLING_PORTAL_RETURN_URL", "https://pay.example/account")
-    monkeypatch.setenv("STRIPE_PRICE_STARTER", "price_starter_zqcanary")
-    monkeypatch.setenv("STRIPE_PRICE_PRO", "price_pro_zqcanary")
-    monkeypatch.setenv("BILLING_DEFAULT_RECORDING_BYTES", "0")
     monkeypatch.setenv("GATEWAY_PUBLIC_BASE", "https://desk.example/")
     monkeypatch.setenv("PHONE_HARNESS_API_BASE", "https://ph.example/")
 
@@ -586,15 +568,8 @@ def test_system_info_safe_values_and_billing_dynamic(
     assert settings["BILLING_SUCCESS_URL"]["source"] == "env"
     assert settings["BILLING_SUCCESS_URL"]["restart_required"] is False
     assert settings["BILLING_CANCEL_URL"]["value"] == "https://pay.example/cancel"
-    assert (
-        settings["BILLING_PORTAL_RETURN_URL"]["value"]
-        == "https://pay.example/account"
-    )
-    assert settings["STRIPE_PRICE_STARTER"]["value"] == "price_starter_zqcanary"
-    assert settings["STRIPE_PRICE_PRO"]["value"] == "price_pro_zqcanary"
     assert settings["billing_complete"]["value"] is True
     assert settings["billing_complete"]["source"] == "env"
-    assert settings["BILLING_DEFAULT_RECORDING_BYTES"]["value"] == 0
     assert settings["GATEWAY_PUBLIC_BASE"]["value"] == "https://desk.example"
     assert settings["PHONE_HARNESS_API_BASE"]["value"] == "https://ph.example"
     assert "sk-zqcanarybeta" not in r.text
@@ -645,11 +620,10 @@ def test_system_info_excludes_unlisted_and_worker_env(
     assert "k8s.zqcanary.internal" not in r.text
 
 
-def test_system_info_copyable_only_for_urls_and_price_ids(
+def test_system_info_copyable_only_for_urls(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("BILLING_SUCCESS_URL", "https://example.com/success")
-    monkeypatch.setenv("STRIPE_PRICE_STARTER", "price_starter_test")
     resp = client.get("/v1/system-info")
     assert resp.status_code == 200, resp.text
     data = resp.json()
@@ -659,9 +633,6 @@ def test_system_info_copyable_only_for_urls_and_price_ids(
         "PHONE_HARNESS_API_BASE",
         "BILLING_SUCCESS_URL",
         "BILLING_CANCEL_URL",
-        "BILLING_PORTAL_RETURN_URL",
-        "STRIPE_PRICE_STARTER",
-        "STRIPE_PRICE_PRO",
     }
     copyable = {k for k, e in entries.items() if e.get("copyable") is True}
     assert copyable == expected

@@ -26,7 +26,8 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/watch_auth.py` | **Watch auth helpers** — per-lease view token mint/append, control-code generation/hash, URL scrub |
 | `gateway/recording.py` · `recording_blob.py` · `seat_video.py` | **Recordings** — opt-in screenshot/action journals (local volume, TTL; not video), blob storage backend (local / S3), worker screen-capture bridge |
 | `gateway/workspace.py` | **WorkspaceStore** — durable workspace blobs (artifacts, seat-state snapshots, TTL/quota) |
-| `gateway/billing.py` | **Billing** — Stripe plans/config/Checkout/webhook helpers (subscriptions + one-off wallet top-ups) |
+| `gateway/billing.py` | **Billing** — Stripe config + one-off wallet top-up Checkout + webhook signature helpers (never provisions tenants or touches seat ACLs) |
+| `gateway/plans.py` | **Plan presets** — leaf catalog (`starter`/`pro`) supplying tenant concurrency / parked-TTL defaults only (not billing or seat entitlement) |
 | `gateway/usage.py` | **Usage ledger** — append-only metering ledger + `build_usage_report` (active/parked billable seconds, storage) |
 | `gateway/abuse.py` | **Abuse limits** — sliding-window rate limiter + tenant kill-switch checks |
 | `gateway/warm_floor.py` | **Warm floor** — keep N free warm seats by spawning/retiring `spawned_warm` seats |
@@ -232,7 +233,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `RECORDING_S3_*` | Bucket / prefix / endpoint / keys when backend is `s3` |
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |
 | `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` | Hosted default lease concurrency when neither tenant field nor plan sets it; unset/empty/`0` = unlimited — [docs/hosted.md](docs/hosted.md) |
-| `STRIPE_SECRET_KEY` (+ webhook/prices/URLs) | Optional hosted billing; Checkout → webhook provisions tenant key + desktop seats — [docs/hosted.md](docs/hosted.md) Billing |
+| `STRIPE_SECRET_KEY` (+ webhook/success/cancel/topup URLs) | Optional hosted billing; one-off Checkout wallet top-ups (`POST /v1/billing/topup`) credited by the signed webhook; tenants are ops/`apron-web` created — [docs/hosted.md](docs/hosted.md) Billing |
 | `ABUSE_RATE_LIMIT_*` / `ABUSE_DISABLED_TENANT_IDS` | Hosted rate limits + kill switch when tenancy on — [docs/hosted.md](docs/hosted.md) Abuse limits |
 | `COMPOSE_FILE` | Burst toggle: `docker-compose.yml:docker-compose.burst.yml` then `docker compose up` (overlay mounts kubeconfig + manifests) |
 | `SEAT_BURST_BACKEND` | `disabled` (default) or `k3s` — on-demand worker factory |
@@ -247,7 +248,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `PHONE_WARM_SPAWN_MAX` | Max register-spawned reserved physical seats (default `0` = bind existing only) |
 | `KUBECONFIG` | kubeconfig for k3s burst (when backend is `k3s`) |
 
-**Tenant fields (`tenants.json`):** hosted launch tenants are shared-pool PAYG: `shared_pool: true` with empty `seat_ids` → any free warm seat + burst within `*_BURST_MAX`; auth stays tenant-scoped (`shared_pool` defaults `false`). `seat_ids` is an optional per-tenant allowlist for reserved/subscription-plan tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing). `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. `parked_ttl_sec` is optional: omit/`null` = inherit (plan → `PARKED_TTL_SEC`); min 30 s; stored on the parked slot and persisted in lease state; set `300` for opt-in auto-recycle at the free grace. Concurrency counts leased + parked; reattach does not consume a slot.
+**Tenant fields (`tenants.json`):** hosted launch tenants are shared-pool PAYG: `shared_pool: true` with empty `seat_ids` → any free warm seat + burst within `*_BURST_MAX`; auth stays tenant-scoped (`shared_pool` defaults `false`). `seat_ids` is an optional per-tenant allowlist for reserved tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing). `plan` is an optional preset (`gateway/plans.py` `starter`/`pro`) supplying only `max_concurrent_leases` / `parked_ttl_sec` defaults — not a subscription or seat entitlement. `max_concurrent_leases` is optional: omit/`null` = inherit (plan → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited); a number ≥ 1 is an explicit override. `parked_ttl_sec` is optional: omit/`null` = inherit (plan → `PARKED_TTL_SEC`); min 30 s; stored on the parked slot and persisted in lease state; set `300` for opt-in auto-recycle at the free grace. Concurrency counts leased + parked; reattach does not consume a slot.
 
 **Per-environment inventory:** do not reuse one `vnc_url` across hosts. Point `.env` at the right file:
 

@@ -577,7 +577,7 @@ def create_session(
                 },
             ) from e
         if ctx.shared_pool or has_wallet_activity:
-            # Probe reattach only for enforced tenants (subscription tenants
+            # Probe reattach only for enforced tenants (allowlist tenants
             # with no wallet activity skip both the probe and the gate).
             if not pool.tenant_lease_is_reattach(
                 tenant_id, kind=kind, job_id=job_id, seat_id=body.seat_id

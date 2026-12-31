@@ -99,11 +99,8 @@ def test_path_helpers():
     assert not observe_path("/v1/sessions")
     assert not observe_path("/v1/sessions/abc/heartbeat")
 
-    assert billing_public_path("/v1/billing/checkout")
-    assert billing_public_path("/v1/billing/plans")
-    assert billing_public_path("/v1/billing/checkout/cs_123")
+    assert billing_public_path("/v1/billing/topup")
     assert not billing_public_path("/v1/billing/webhook")
-    assert not billing_public_path("/v1/billing/portal")
 
 
 def test_tenant_rate_limit_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -193,28 +190,34 @@ def test_billing_ip_rate_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from fastapi.testclient import TestClient
 
     from abuse import RateLimitConfig, SlidingWindowLimiter
-    from inventory import WorkerSpec
-    from pool import SessionPool
-    from recording import RecordingStore
 
     _gw = P(__file__).resolve().parent.parent
     os.environ.setdefault("WORKER_INVENTORY_PATH", str(_gw / "workers.json"))
     os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 
     tenants_path = tmp_path / "tenants.json"
-    tenants_path.write_text(json.dumps({"tenants": []}), encoding="utf-8")
+    tenants_path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    {
+                        "id": "payg",
+                        "api_keys": ["key-payg"],
+                        "shared_pool": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setenv("TENANTS_PATH", str(tenants_path))
-    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test")
-    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec")
-    monkeypatch.setenv("BILLING_SUCCESS_URL", "https://ex/ok")
-    monkeypatch.setenv("BILLING_CANCEL_URL", "https://ex/cancel")
-    monkeypatch.setenv("BILLING_PORTAL_RETURN_URL", "https://ex/account")
 
     import app as app_mod
     import tenancy as tenancy_mod
 
     reg = tenancy_mod.TenantRegistry.from_path(tenants_path)
     monkeypatch.setattr(runtime, "tenants", reg)
+    monkeypatch.setattr(runtime, "wallet", None)
     monkeypatch.setattr(
         runtime,
         "rate_limiter",
@@ -222,30 +225,14 @@ def test_billing_ip_rate_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             RateLimitConfig(general_rpm=100, observe_rpm=100, billing_rpm=2)
         ),
     )
-    monkeypatch.setattr(
-        runtime, "recordings", RecordingStore(tmp_path / "rec", ttl_sec=3600)
-    )
-    monkeypatch.setattr(
-        runtime,
-        "pool",
-        SessionPool(
-            [
-                WorkerSpec(
-                    id="desk1",
-                    kind="desktop",
-                    url="http://w1:8000",
-                    vnc_url="http://v1",
-                )
-            ],
-            default_ttl_sec=600,
-            parked_ttl_sec=1800,
-        ),
-    )
     tc = TestClient(app_mod.app)
-    assert tc.get("/v1/billing/plans").status_code == 200
-    assert tc.get("/v1/billing/plans").status_code == 200
-    denied = tc.get("/v1/billing/plans")
-    assert denied.status_code == 429
+    auth = {"Authorization": "Bearer key-payg"}
+    for _ in range(2):
+        # Status is wallet-disabled 404; the billing IP bucket still counts.
+        r = tc.post("/v1/billing/topup", json={"amount_cents": 2500}, headers=auth)
+        assert r.status_code == 404, r.text
+    denied = tc.post("/v1/billing/topup", json={"amount_cents": 2500}, headers=auth)
+    assert denied.status_code == 429, denied.text
     assert denied.json()["detail"]["code"] == "rate_limited"
     assert denied.json()["detail"]["bucket"] == "billing"
 

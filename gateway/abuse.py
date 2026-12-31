@@ -156,12 +156,6 @@ def observe_path(path: str) -> bool:
 
 
 def billing_public_path(path: str) -> bool:
-    """Public billing routes that should be IP-limited (not webhook)."""
+    """Billing routes that should be IP-limited (not webhook)."""
     p = (path or "").rstrip("/")
-    if p == "/v1/billing/checkout":
-        return True
-    if p == "/v1/billing/plans":
-        return True
-    if p.startswith("/v1/billing/checkout/"):
-        return True
-    return False
+    return p == "/v1/billing/topup"
