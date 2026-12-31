@@ -191,6 +191,39 @@ def test_upsert_reload_atomic(tmp_path: Path):
     assert reg.authenticate_key("key-acme") is None
 
 
+def test_upsert_write_failure_does_not_publish_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import tenancy as tenancy_mod
+
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps(
+            {"tenants": [{"id": "acme", "api_keys": ["key-acme"], "seat_ids": []}]}
+        ),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+
+    def _boom(src: object, dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tenancy_mod.os, "replace", _boom)
+    with pytest.raises(OSError, match="disk full"):
+        reg.upsert_tenant(
+            Tenant(
+                id="beta",
+                api_keys=frozenset({"key-beta"}),
+                seat_ids=frozenset(),
+                shared_pool=True,
+            )
+        )
+    # Neither the new tenant nor a stale temp file is published.
+    assert reg.get("beta") is None
+    assert reg.authenticate_key("key-beta") is None
+    assert not path.with_suffix(".json.tmp").exists()
+
+
 def test_disabled_field_round_trip(tmp_path: Path):
     path = tmp_path / "tenants.json"
     path.write_text(

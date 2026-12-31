@@ -119,7 +119,7 @@ Inventory `url` values stay as Docker DNS (`http://worker-1:8000`). Lease `vnc_u
 ### Customer API keys (`tenants.json`)
 
 1. Edit the tenant’s `api_keys` list: add a new `cwa_…` key (or replace).
-2. Edit the file then `reload` / recreate the gateway so the registry reloads (billing no longer upserts tenants).
+2. Validate the file, then recreate the gateway so the registry reloads on boot (there is no live reload trigger; billing never upserts tenants).
 3. Give the customer the new key; remove the old key from `api_keys` once they cut over.
 4. Suspend/kill: set `"disabled": true` in `tenants.json` (or `ABUSE_DISABLED_TENANT_IDS`) and recreate the gateway; billing webhooks never modify tenants.
 

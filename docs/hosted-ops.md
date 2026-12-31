@@ -77,8 +77,8 @@ curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
 2. Diff `.env.example` / inventory / tenants schema; merge new env keys.
 3. `docker compose pull` (if using registry images) or `docker compose up --build -d`.
 4. Probe `/health` then `/ready`; spot-check one lease + Watch.
-5. If tenants or inventory changed: recreate gateway so mounts reload  
-   (`docker compose up -d --force-recreate gateway`).
+5. If tenants or inventory changed: validate `tenants.json` (see [hosted.md](hosted.md) **Enable**), then recreate gateway so mounts reload  
+   (`docker compose up -d --force-recreate gateway`). The gateway has no live reload trigger.
 
 ### Rollback
 
@@ -141,7 +141,7 @@ When wallet top-ups are enabled ([hosted.md](hosted.md) Billing / Prepaid wallet
    `https://<GATEWAY_PUBLIC_BASE host>/v1/billing/webhook`  
    Events: `checkout.session.completed`, **`checkout.session.async_payment_succeeded`** (delayed-payment wallet top-ups — see **Prepaid wallet ops**). Do not subscribe to subscription events — any other event type is logged and acknowledged with `{"ok": true, "ignored": "<type>"}` and never creates or modifies a tenant.
 2. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Endpoint must be reachable on **public HTTPS** (same Caddy path as the API).
-3. Launch PAYG tenants are not created by Checkout: ops (or `apron-web`) upserts a tenant with `"shared_pool": true` (empty `seat_ids`), and the customer funds it through `POST /v1/billing/topup` (see **Prepaid wallet ops**). The gateway's billing routes only read `tenants.json`, so the invite-only `:ro` mount is fine.
+3. Launch PAYG tenants are not created by Checkout: ops (or `apron-web`) adds a tenant row with `"shared_pool": true` (empty `seat_ids`) to `tenants.json` and recreates the gateway (runbook in [hosted.md](hosted.md) **Onboard a PAYG tenant**), and the customer funds it through `POST /v1/billing/topup` (see **Prepaid wallet ops**). The gateway's billing routes only read `tenants.json`, so the invite-only `:ro` mount is fine. Self-serve `apron-web` onboarding is a later milestone — required contract (hashed keys, separate `PROVISIONING_TOKEN`, tenant-scoped top-up credential) is in `.pi/plans/payg-tenant-onboarding.md`.
 
 Smoke (after a test top-up in Stripe test mode):
 
@@ -229,7 +229,7 @@ Use a negative amount to debit (e.g. reversing a bad credit). The key must be un
 
 Instant deny without waiting on Stripe:
 
-1. Set `"disabled": true` on the tenant in `tenants.json` and recreate the gateway (hand edits are read on boot/`reload`), **or**
+1. Set `"disabled": true` on the tenant in `tenants.json` and recreate the gateway (hand edits are read on boot; there is no live reload trigger), **or**
 2. Set `ABUSE_DISABLED_TENANT_IDS=cus_…,other_id` and recreate gateway.
 
 Customer Bearer → **403** `tenant_disabled`. Ops token still works. Billing webhooks never suspend or modify tenants; the kill switch is the only disable path.

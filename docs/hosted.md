@@ -28,12 +28,41 @@ environment:
 volumes:
   # Invite-only (ops edits tenants.json by hand): :ro is fine
   - ./gateway/tenants.json:/etc/computer/tenants.json:ro
-  # Mount rw only if an external provisioner (ops script / apron-web) writes
-  # the file; the gateway's own billing routes never write tenants.
-  # - ./gateway/tenants.json:/etc/computer/tenants.json
 ```
 
-3. Recreate gateway: `docker compose up -d --force-recreate gateway`
+> **Before any in-gateway or provisioner writes** (ops script / future `apron-web`
+> provisioning endpoint): mount a writable **directory**, not a single file —
+> `os.replace` over a single-file bind mount fails with `EROFS`/`EBUSY`.
+> E.g. `./deploy/tenants:/etc/computer/tenants:rw` + `TENANTS_PATH=/etc/computer/tenants/tenants.json`.
+> The gateway's own billing routes never write tenants. See
+> `.pi/plans/payg-tenant-onboarding.md` (decision: invite-only hand-edit + recreate for launch).
+
+3. Validate the file, then recreate gateway:
+
+```bash
+# Fails fast on schema / duplicate-key errors (an invalid file stops gateway boot)
+cd gateway && python3 -c "from tenancy import TenantRegistry; TenantRegistry.from_path('tenants.json')"
+docker compose up -d --force-recreate gateway
+```
+
+### Onboard a PAYG tenant (invite-only launch)
+
+Self-serve signup is owned by the separate `apron-web` repo (a later integration
+milestone, not a launch gate). Until then, ops onboards a PAYG tenant by hand:
+
+1. Generate a high-entropy key: `python3 -c "import secrets; print('cwa_' + secrets.token_urlsafe(32))"`.
+2. Add/update the row in `tenants.json` — `shared_pool: true`, empty `seat_ids`,
+   explicit `max_concurrent_leases` (and optional `email`, `max_lease_ttl_sec`,
+   `max_recording_bytes`; example in [`gateway/tenants.example.json`](../gateway/tenants.example.json)).
+3. Validate the file (command above), recreate gateway, and verify the key
+   authenticates: `curl -s -H "Authorization: Bearer <key>" "$GW/v1/wallet"`.
+4. Deliver the key once over a secure channel. To rotate/revoke, edit `api_keys`
+   (or set `"disabled": true`) and recreate gateway again — see
+   [`hosted-security.md`](hosted-security.md) **Token rotation**.
+
+Automated onboarding requirements recorded for when `apron-web` signup ships
+(hashed keys, separate `PROVISIONING_TOKEN`, tenant-scoped top-up credential):
+`.pi/plans/payg-tenant-onboarding.md`.
 
 ## Auth
 

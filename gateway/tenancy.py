@@ -338,8 +338,15 @@ class TenantRegistry:
         doc = {"tenants": [_tenant_to_row(t) for t in tenants]}
         text = json.dumps(doc, indent=2, sort_keys=False) + "\n"
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, self._path)
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, self._path)
+        except Exception:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     def reload(self) -> None:
         """Re-read tenants from disk into this registry (live without process restart)."""
@@ -423,9 +430,15 @@ class TenantRegistry:
                 seen.add(t.id)
         if tid not in seen:
             ordered.append(tenant)
-        self._replace_tenants_unlocked(ordered)
+        # Persist before publishing in memory: a failed write must not
+        # leave the live registry divergent from disk.
+        _index_tenants(ordered)
+        if len({t.id for t in ordered}) != len(ordered):
+            raise ValueError("duplicate tenant id")
         if self._path is not None:
             self._atomic_write_unlocked(ordered)
+        self._replace_tenants_unlocked(ordered)
+        if self._path is not None:
             logger.info(
                 "tenancy upsert tenant=%s plan=%s seats=%s path=%s",
                 tid,
