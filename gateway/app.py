@@ -26,17 +26,13 @@ from routes.billing import router as billing_router
 from routes.recordings import _finish_pending_videos
 from routes.recordings import router as recordings_router
 from routes.seats import router as seats_router
-from routes.sessions import (
-    _finish_pending_watch_revocations,
-    _recycle_session,  # re-exported for tests / existing callers
-)
+from routes.sessions import _finish_pending_watch_revocations
 from routes.sessions import router as sessions_router
 from routes.usage import router as usage_router
 from routes.wallet import router as wallet_router
 from routes.workspaces import (
     _finish_seat_state_exports,
     _maybe_auto_export_workspace,
-    _perform_seat_state_export,  # re-exported for tests / existing callers
     _resume_pending_workspace_imports,
 )
 from routes.workspaces import router as workspaces_router
