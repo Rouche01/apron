@@ -27,11 +27,11 @@ from lease_state import (
     LeaseStateStore,  # noqa: E402
 )
 from pool import SeatStateExport, SessionPool  # noqa: E402
-from routes.sessions import _recycle_session  # noqa: E402
-from routes.workspaces import _perform_seat_state_export  # noqa: E402
+from session_lifecycle import _recycle_session  # noqa: E402
 from tenancy import TenantRegistry  # noqa: E402
 from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402
+from workspace_sync import _perform_seat_state_export  # noqa: E402
 
 TAR = b"fake-firefox-tar-bytes"
 

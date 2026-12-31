@@ -24,6 +24,7 @@ from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from workers.base import SpawnedWorker  # noqa: E402
 from workspace import WorkspaceStore  # noqa: E402
+from workspace_sync import _resume_pending_workspace_imports  # noqa: E402
 
 
 @pytest.fixture
@@ -786,7 +787,7 @@ def test_resume_pending_workspace_imports_runs_full_prepare(free_pool):
     pool.set_seat_state_status(sid, "restoring")
     assert pool.sessions_needing_workspace_import() == [(sid, wid)]
 
-    app_mod._resume_pending_workspace_imports()
+    _resume_pending_workspace_imports()
 
     ready2 = _wait_workspace_status(c, sid, "ready")
     assert ready2["seat_state_status"] == "ready"
@@ -828,7 +829,7 @@ def test_resume_pending_workspace_import_failure_is_fail_closed(
     pool.set_seat_state_status(sid, "restoring")
     recorded["begin_status"]["code"] = 500
 
-    app_mod._resume_pending_workspace_imports()
+    _resume_pending_workspace_imports()
 
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline and pool.free_count_for("desktop") != 1:
@@ -850,7 +851,7 @@ def test_ready_session_not_resumed(free_pool):
 
     recorded["events"].clear()
     assert pool.sessions_needing_workspace_import() == []
-    app_mod._resume_pending_workspace_imports()
+    _resume_pending_workspace_imports()
     time.sleep(0.05)
     assert recorded["events"] == []
     assert pool.get_workspace_status(sid) == "ready"
