@@ -24,7 +24,13 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/pool.py` | **SessionPool** — lock + lease/park/recycle/sweep/proxy; thin facade over seat helpers + mixins |
 | `gateway/pool_watch.py` · `pool_workspace.py` · `pool_video.py` · `pool_capacity.py` | **Pool mixins** — watch token/control, workspace + seat-state attach, video bookkeeping, seat-work capacity + warm-floor/burst counts |
 | `gateway/watch_auth.py` | **Watch auth helpers** — per-lease view token mint/append, control-code generation/hash, URL scrub |
-| `gateway/recording.py` | **RecordingStore** — opt-in screenshot/action journals (local volume, TTL; not video) |
+| `gateway/recording.py` · `recording_blob.py` · `seat_video.py` | **Recordings** — opt-in screenshot/action journals (local volume, TTL; not video), blob storage backend (local / S3), worker screen-capture bridge |
+| `gateway/workspace.py` | **WorkspaceStore** — durable workspace blobs (artifacts, seat-state snapshots, TTL/quota) |
+| `gateway/billing.py` | **Billing** — Stripe plans/config/Checkout/webhook helpers (subscriptions + one-off wallet top-ups) |
+| `gateway/usage.py` | **Usage ledger** — append-only metering ledger + `build_usage_report` (active/parked billable seconds, storage) |
+| `gateway/abuse.py` | **Abuse limits** — sliding-window rate limiter + tenant kill-switch checks |
+| `gateway/warm_floor.py` | **Warm floor** — keep N free warm seats by spawning/retiring `spawned_warm` seats |
+| `gateway/inventory.py` · `lease_state.py` · `parseutil.py` | **Shared plumbing** — inventory loader (`WorkerSpec`), lease snapshot persistence, env parsing helpers |
 | `gateway/wallet.py` · `wallet_rating.py` · `wallet_topup.py` | **Prepaid wallet** — append-only wallet ledger (`$USAGE_DIR/wallet.jsonl`, integer micro-USD), rate/charge from the usage ledger, Stripe top-up credit (opt-in `WALLET_ENABLED=1`) |
 | `gateway/routes/` | **HTTP route modules** — `admin`, `billing`, `recordings`, `seats`, `sessions`, `usage`, `wallet`, `workspaces` (`APIRouter` modules registered from `app.py`) |
 | `gateway/runtime.py` | **Mutable process globals** — `pool`, `tenants`, `recordings`, `workspaces`, `usage_ledger`, `wallet`, `wallet_rates`, `API_TOKEN`, `rate_limiter` shared by routes and tests |
@@ -174,6 +180,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 - **Import order is enforced** — `ruff check gateway` (config `ruff.toml`, isort rules only; `src = ["gateway"]` keeps gateway flat imports first-party). Style: stdlib → third-party → first-party (gateway modules), blank line between groups, alphabetical within group. CI runs it; when you touch a file, run `ruff check --fix <file>` so its imports are sorted in the same change.
 - **Types are checked** — `pyright` from the repo root (config `pyrightconfig.json`, venv `.venv-test`, basic mode, include `gateway`). CI enforces 0 errors; prefer Optional narrowing (`assert x is not None`) over blanket ignores. Fresh checkout: `python -m venv --system-site-packages .venv-test && .venv-test/bin/pip install -r gateway/requirements-dev.txt`.
 - **Keep gateway modules small and modular** — new HTTP route groups go in their own module under `gateway/routes/` (FastAPI `APIRouter`) registered from `app.py`; new business logic goes in a focused module (`gateway/wallet.py` is the reference) rather than growing `app.py`/`pool.py`. Refactors are separate, behavior-free PRs with the gateway suite green — see [`.pi/plans/gateway-modularization.md`](.pi/plans/gateway-modularization.md).
+- **Dependency direction** — intended: `app` → `routes` → `pool`/stores/domain modules. `routes/` must not add new imports of a sibling route's private helpers, and the reaper should not grow new imports from route modules; new non-HTTP orchestration goes in a flat focused module (e.g. `session_lifecycle.py`). Existing route↔route imports and app→route helper imports are known debt (see the modularization plan) — extract only when a feature must substantially grow those helpers.
 
 ### Env that matters
 
