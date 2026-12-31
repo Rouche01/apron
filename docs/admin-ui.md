@@ -112,7 +112,7 @@ When disabled, `/admin`, `/admin/`, and `/admin/<asset>` return **404** (the API
 | `gateway/admin/app.js` | Vanilla JS: token/sessionStorage, hash router, API reads, read-only System view (API-driven groups/filter/copy/403 panel), Blob downloads, modal dialogs + guarded actions (fork/delete workspace, recycle session, watch-control arm/disable, one-time code display) |
 | `gateway/admin/styles.css` | Light/dark responsive styles (`prefers-color-scheme`, no external assets), including System index/collapsible cards/rows/badges |
 | `gateway/app.py` | `/admin` + `/admin/` + whitelisted assets, CSP/no-store headers, `ADMIN_UI` toggle, `GET /v1/system-info` route |
-| `gateway/system_info.py` | Curated read-only allowlist + builder for `GET /v1/system-info` (secrets configured/unset only) |
+| `gateway/system_info.py` · `system_info_groups.py` | Curated read-only allowlist + builder for `GET /v1/system-info` (secrets configured/unset only) |
 | `gateway/tests/test_admin_ui.py` | Serving, headers, traversal, `ADMIN_UI=0`, no-secret shell, static JS safety checks (incl. System tab markers), non-shadowing tests |
 | `gateway/tests/test_system_info.py` | `/v1/system-info` ops auth/403, redaction, source/default, restart flags, dynamic vs startup, `ADMIN_UI=0` |
 

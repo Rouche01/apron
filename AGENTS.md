@@ -30,7 +30,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/runtime.py` | **Mutable process globals** — `pool`, `tenants`, `recordings`, `workspaces`, `usage_ledger`, `wallet`, `wallet_rates`, `API_TOKEN`, `rate_limiter` shared by routes and tests |
 | `gateway/auth.py` | **Auth + rate limits** — `require_tenant` / `TenantDep`, session/seat access checks, abuse rate-limit helpers |
 | `gateway/tenancy.py` | **TenantRegistry** — optional multi-customer API keys + seat allowlists (soft isolation) |
-| `gateway/system_info.py` | **System info** — curated read-only gateway settings allowlist + redaction for `GET /v1/system-info` (ops-only; secrets configured/unset only; backs the `/admin` System tab) |
+| `gateway/system_info.py` · `system_info_groups.py` | **System info** — `system_info.py` builds `GET /v1/system-info`; `system_info_groups.py` holds the per-group curated read-only settings allowlist + redaction (ops-only; secrets configured/unset only; backs the `/admin` System tab) |
 | `gateway/cloud_phone_seats.py` · `physical_phone_seats.py` · `burst_seats.py` | **Seat helpers** — cloud provision/teardown; physical register/bind/Watch; lease-burst spawn/destroy |
 | `gateway/providers/` | **Cloud phone providers** — `CloudPhoneProvider` registry; `phone-harness` first impl |
 | `gateway/tests/` | **Gateway tests** — `pytest tests` from `gateway/` (`conftest.py` puts `gateway/` on `sys.path`); CI runs the whole folder |
