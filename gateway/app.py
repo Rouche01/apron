@@ -206,7 +206,6 @@ async def lifespan(_app: FastAPI):
     stop = threading.Event()
     t = threading.Thread(target=_reaper_loop, args=(stop,), daemon=True, name="lease-reaper")
     t.start()
-    _resume_pending_workspace_imports()
     # Burst Jobs ∩ deferred LeaseState (reserved already applied at import).
     reconciled = False
     pool = runtime.pool
@@ -234,6 +233,8 @@ async def lifespan(_app: FastAPI):
         for _kind in ("desktop", "phone"):
             pool.retire_warm_extras(_kind)
             pool.ensure_warm_floor(_kind)
+    # Resume importing workspaces after reconcile adopted deferred burst/warm rows.
+    _resume_pending_workspace_imports()
     if runtime.tenants:
         logger.info(
             "tenancy enabled: %d tenants (ops key %s)",
