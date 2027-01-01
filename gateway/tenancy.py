@@ -18,8 +18,9 @@ import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from parseutil import env_int, opt_bool, opt_str
 from plans import PLANS
@@ -27,32 +28,46 @@ from plans import PLANS
 logger = logging.getLogger("computer.gateway.tenancy")
 
 _API_KEY_HASH_RE = re.compile(r"[0-9a-f]{64}")
+KEY_KIND_AGENT = "agent"
+KEY_KIND_SERVER = "server"
+KEY_KINDS = frozenset({KEY_KIND_AGENT, KEY_KIND_SERVER})
 
 
 def hash_api_key(key: str) -> str:
-    """SHA-256 hex digest stored in ``api_key_hashes`` instead of a plaintext key."""
+    """SHA-256 hex digest of an API key (stored in ``TenantKey.hash``)."""
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class TenantKey:
+    """One hashed tenant API key; revoked entries stay for audit and never auth."""
+
+    id: str
+    hash: str
+    kind: str  # "agent" | "server"
+    created_at: str
+    label: str | None = None
+    revoked_at: str | None = None
 
 
 @dataclass(frozen=True)
 class Tenant:
     id: str
-    api_keys: frozenset[str]
     seat_ids: frozenset[str]
-    # SHA-256 hex digests of API keys (provisioned keys are stored hashed only)
-    api_key_hashes: frozenset[str] = frozenset()
+    keys: tuple[TenantKey, ...] = ()
     # leased+parked held by this tenant; None = inherit (plan → env → unlimited)
     max_concurrent_leases: int | None = None
     max_lease_ttl_sec: int | None = None  # clamp request TTL; None = no extra clamp
     # parked-idle TTL; None = inherit (plan → global PARKED_TTL_SEC); min 30
     parked_ttl_sec: int | None = None
     max_recording_bytes: int | None = None  # recording storage quota; None = unlimited
-    # Optional billing / signup fields (auth remains api_keys only)
+    # Optional billing / signup fields
     email: str | None = None
     plan: str | None = None
     stripe_customer_id: str | None = None
     disabled: bool = False  # kill switch — auth resolves key then 403
     shared_pool: bool = False  # PAYG: unrestricted seat access (empty seat_ids)
+    managed_by: str | None = None  # "provisioner" for created tenants; None = manual
 
 
 @dataclass(frozen=True)
@@ -67,6 +82,8 @@ class TenantContext:
     parked_ttl_sec: int | None = None  # None = inherit global PARKED_TTL_SEC
     disabled: bool = False
     shared_pool: bool = False  # PAYG tenant: unrestricted seat access + wallet-gated
+    key_kind: str | None = None  # "agent" | "server" for tenant keys; None for ops/OSS
+    key_id: str | None = None
 
     def may_use_seat(self, seat_id: str) -> bool:
         if self.is_ops or self.seat_ids is None:
@@ -128,35 +145,89 @@ def effective_parked_ttl_sec(tenant: Tenant) -> int | None:
     return None
 
 
+def _validate_timestamp(raw: Any, prefix: str, field: str) -> str:
+    """Require a non-empty ISO-8601 timestamp string (e.g. ``...Z``)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{prefix}.{field} is required")
+    text = raw.strip()
+    candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        datetime.fromisoformat(candidate)
+    except ValueError as e:
+        raise ValueError(
+            f"{prefix}.{field} must be an ISO-8601 timestamp"
+        ) from e
+    return text
+
+
+def _parse_tenant_key(
+    raw: Any, index: int, position: int
+) -> TenantKey:
+    prefix = f"tenants[{index}].keys[{position}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{prefix} must be an object")
+    kid = str(raw.get("id") or "").strip()
+    if not kid:
+        raise ValueError(f"{prefix}.id is required")
+    digest_raw = raw.get("hash")
+    if not isinstance(digest_raw, str) or not _API_KEY_HASH_RE.fullmatch(
+        digest_raw.strip()
+    ):
+        raise ValueError(f"{prefix}.hash must be 64-char lowercase hex")
+    kind = str(raw.get("kind") or "").strip()
+    if kind not in KEY_KINDS:
+        raise ValueError(
+            f"{prefix}.kind must be one of {sorted(KEY_KINDS)}"
+        )
+    created_at = _validate_timestamp(
+        raw.get("created_at"), prefix, "created_at"
+    )
+    label_raw = raw.get("label")
+    label: str | None
+    if label_raw is None:
+        label = None
+    elif isinstance(label_raw, str):
+        label = label_raw.strip() or None
+    else:
+        raise ValueError(f"{prefix}.label must be a string")
+    revoked_raw = raw.get("revoked_at")
+    revoked: str | None
+    if revoked_raw is None:
+        revoked = None
+    else:
+        revoked = _validate_timestamp(revoked_raw, prefix, "revoked_at")
+    return TenantKey(
+        id=kid,
+        hash=digest_raw.strip(),
+        kind=kind,
+        created_at=created_at,
+        label=label,
+        revoked_at=revoked,
+    )
+
+
 def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
     if not isinstance(row, dict):
         raise ValueError(f"tenants[{index}] must be an object")
+    for legacy in ("api_keys", "api_key_hashes"):
+        if legacy in row:
+            raise ValueError(
+                f"tenants[{index}].{legacy} is no longer supported: legacy "
+                "plaintext/hashed key fields were removed; rows must use the "
+                'structured "keys" list (see docs/hosted.md)'
+            )
     tid = str(row.get("id") or "").strip()
     if not tid:
         raise ValueError(f"tenants[{index}].id is required")
-    keys_raw = row.get("api_keys")
+    keys_raw = row.get("keys")
     if keys_raw is None:
         keys_raw = []
     if not isinstance(keys_raw, list):
-        raise ValueError(f"tenants[{index}].api_keys must be a list")
-    keys = frozenset(str(k).strip() for k in keys_raw if str(k).strip())
-    hashes_raw = row.get("api_key_hashes")
-    if hashes_raw is None:
-        hashes_raw = []
-    if not isinstance(hashes_raw, list):
-        raise ValueError(f"tenants[{index}].api_key_hashes must be a list")
-    hashes: set[str] = set()
-    for j, raw_hash in enumerate(hashes_raw):
-        if not isinstance(raw_hash, str):
-            raise ValueError(
-                f"tenants[{index}].api_key_hashes[{j}] must be a string"
-            )
-        digest = raw_hash.strip()
-        if not _API_KEY_HASH_RE.fullmatch(digest):
-            raise ValueError(
-                f"tenants[{index}].api_key_hashes[{j}] must be 64-char lowercase hex"
-            )
-        hashes.add(digest)
+        raise ValueError(f"tenants[{index}].keys must be a list")
+    parsed_keys = [
+        _parse_tenant_key(raw_key, index, j)
+        for j, raw_key in enumerate(keys_raw)
+    ]
     seats_raw = row.get("seat_ids")
     if seats_raw is None:
         seats_raw = []
@@ -229,9 +300,8 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
             )
     return Tenant(
         id=tid,
-        api_keys=keys,
         seat_ids=seats,
-        api_key_hashes=frozenset(hashes),
+        keys=tuple(sorted(parsed_keys, key=lambda k: k.id)),
         max_concurrent_leases=concurrent,
         max_lease_ttl_sec=max_ttl,
         parked_ttl_sec=parked_ttl,
@@ -241,6 +311,7 @@ def _parse_tenant_row(row: dict[str, Any], index: int) -> Tenant:
         stripe_customer_id=opt_str(row, "stripe_customer_id"),
         disabled=opt_bool(row, "disabled", default=False),
         shared_pool=shared_pool,
+        managed_by=opt_str(row, "managed_by"),
     )
 
 
@@ -253,14 +324,24 @@ def _parse_tenants_document(raw: Any) -> list[Tenant]:
     return tenants
 
 
+def _tenant_key_to_row(key: TenantKey) -> dict[str, Any]:
+    row: dict[str, Any] = {"id": key.id, "hash": key.hash, "kind": key.kind}
+    if key.label:
+        row["label"] = key.label
+    row["created_at"] = key.created_at
+    if key.revoked_at:
+        row["revoked_at"] = key.revoked_at
+    return row
+
+
 def _tenant_to_row(t: Tenant) -> dict[str, Any]:
     row: dict[str, Any] = {
         "id": t.id,
-        "api_keys": sorted(t.api_keys),
+        "keys": [
+            _tenant_key_to_row(k) for k in sorted(t.keys, key=lambda k: k.id)
+        ],
         "seat_ids": sorted(t.seat_ids),
     }
-    if t.api_key_hashes:
-        row["api_key_hashes"] = sorted(t.api_key_hashes)
     if t.max_concurrent_leases is not None:
         row["max_concurrent_leases"] = t.max_concurrent_leases
     if t.max_lease_ttl_sec is not None:
@@ -279,48 +360,50 @@ def _tenant_to_row(t: Tenant) -> dict[str, Any]:
         row["disabled"] = True
     if t.shared_pool:
         row["shared_pool"] = True
+    if t.managed_by:
+        row["managed_by"] = t.managed_by
     return row
 
 
 def _index_tenants(
     tenants: list[Tenant],
-) -> tuple[dict[str, Tenant], dict[str, Tenant]]:
-    """Build plaintext-key and key-hash lookup indexes, rejecting any clash."""
-    by_key: dict[str, Tenant] = {}
-    by_hash: dict[str, Tenant] = {}
+) -> dict[str, tuple[Tenant, TenantKey]]:
+    """Build key-hash → (tenant, key) lookup, rejecting duplicate ids/hashes."""
+    by_hash: dict[str, tuple[Tenant, TenantKey]] = {}
+    by_key_id: dict[str, str] = {}
     for t in tenants:
-        for key in t.api_keys:
-            if key in by_key:
+        for key in t.keys:
+            if not key.id:
+                raise ValueError(f"tenant {t.id!r} has a key with an empty id")
+            if not _API_KEY_HASH_RE.fullmatch(key.hash):
                 raise ValueError(
-                    f"duplicate api_key for tenants {by_key[key].id!r} and {t.id!r}"
+                    f"tenant {t.id!r} key {key.id!r} hash must be 64-char "
+                    "lowercase hex"
                 )
-            if key in by_hash:
+            if key.kind not in KEY_KINDS:
                 raise ValueError(
-                    f"api_key for tenant {t.id!r} clashes with a key hash of "
-                    f"tenant {by_hash[key].id!r}"
+                    f"tenant {t.id!r} key {key.id!r} kind must be one of "
+                    f"{sorted(KEY_KINDS)}"
                 )
-            by_key[key] = t
-            digest = hash_api_key(key)
-            owner = by_hash.get(digest)
-            if owner is not None:
+            if not key.created_at:
                 raise ValueError(
-                    f"api_key for tenant {t.id!r} clashes with a key hash of "
-                    f"tenant {owner.id!r}"
+                    f"tenant {t.id!r} key {key.id!r} created_at is required"
                 )
-            by_hash[digest] = t
-        for digest in t.api_key_hashes:
-            if digest in by_key:
+            owner_hash = by_hash.get(key.hash)
+            if owner_hash is not None:
                 raise ValueError(
-                    f"api_key_hash for tenant {t.id!r} clashes with a plaintext "
-                    f"api_key of tenant {by_key[digest].id!r}"
+                    f"duplicate key hash for tenants {owner_hash[0].id!r} "
+                    f"and {t.id!r}"
                 )
-            owner = by_hash.get(digest)
-            if owner is not None:
+            owner_id = by_key_id.get(key.id)
+            if owner_id is not None:
                 raise ValueError(
-                    f"duplicate api_key_hash for tenants {owner.id!r} and {t.id!r}"
+                    f"duplicate key id {key.id!r} for tenants "
+                    f"{owner_id!r} and {t.id!r}"
                 )
-            by_hash[digest] = t
-    return by_key, by_hash
+            by_hash[key.hash] = (t, key)
+            by_key_id[key.id] = t.id
+    return by_hash
 
 
 @contextmanager
@@ -341,14 +424,12 @@ class TenantRegistry:
         self._path = Path(path) if path is not None else None
         self._lock = threading.RLock()
         self._tenants = list(tenants)
-        self._by_key, self._by_hash = _index_tenants(self._tenants)
-        self._by_id = {t.id: t for t in self._tenants}
-        if len(self._by_id) != len(self._tenants):
-            seen: set[str] = set()
-            for t in self._tenants:
-                if t.id in seen:
-                    raise ValueError(f"duplicate tenant id {t.id!r}")
-                seen.add(t.id)
+        self._by_hash = _index_tenants(self._tenants)
+        self._by_id: dict[str, Tenant] = {}
+        for t in self._tenants:
+            if t.id in self._by_id:
+                raise ValueError(f"duplicate tenant id {t.id!r}")
+            self._by_id[t.id] = t
 
     @classmethod
     def from_path(cls, path: str | Path) -> TenantRegistry:
@@ -359,9 +440,9 @@ class TenantRegistry:
         tenants = _parse_tenants_document(raw)
         reg = cls(tenants, path=p)
         logger.info(
-            "tenancy loaded: %d tenants, %d api keys path=%s",
+            "tenancy loaded: %d tenants, %d keys path=%s",
             len(tenants),
-            len(reg._by_key),
+            len(reg._by_hash),
             p,
         )
         return reg
@@ -375,16 +456,13 @@ class TenantRegistry:
         return True
 
     def _replace_tenants_unlocked(self, tenants: list[Tenant]) -> None:
-        by_key, by_hash = _index_tenants(tenants)
-        by_id = {t.id: t for t in tenants}
-        if len(by_id) != len(tenants):
-            seen: set[str] = set()
-            for t in tenants:
-                if t.id in seen:
-                    raise ValueError(f"duplicate tenant id {t.id!r}")
-                seen.add(t.id)
+        by_hash = _index_tenants(tenants)
+        by_id: dict[str, Tenant] = {}
+        for t in tenants:
+            if t.id in by_id:
+                raise ValueError(f"duplicate tenant id {t.id!r}")
+            by_id[t.id] = t
         self._tenants = list(tenants)
-        self._by_key = by_key
         self._by_hash = by_hash
         self._by_id = by_id
 
@@ -421,9 +499,9 @@ class TenantRegistry:
                 tenants = _parse_tenants_document(raw)
                 self._replace_tenants_unlocked(tenants)
                 logger.info(
-                    "tenancy reloaded: %d tenants, %d api keys path=%s",
+                    "tenancy reloaded: %d tenants, %d keys path=%s",
                     len(tenants),
-                    len(self._by_key),
+                    len(self._by_hash),
                     self._path,
                 )
 
@@ -474,22 +552,6 @@ class TenantRegistry:
                 raise ValueError(
                     f"seats already claimed by tenant {other.id!r}: {sorted(overlap)}"
                 )
-            other_digests = set(other.api_key_hashes) | {
-                hash_api_key(k) for k in other.api_keys
-            }
-            tenant_digests = set(tenant.api_key_hashes) | {
-                hash_api_key(k) for k in tenant.api_keys
-            }
-            if (
-                other.api_keys & tenant.api_keys
-                or other.api_key_hashes & tenant.api_key_hashes
-                or other_digests & tenant_digests
-                or other.api_keys & tenant.api_key_hashes
-                or tenant.api_keys & other.api_key_hashes
-            ):
-                raise ValueError(
-                    f"api_key already used by tenant {other.id!r}"
-                )
 
         by_id[tid] = tenant
         updated = list(by_id.values())
@@ -520,12 +582,85 @@ class TenantRegistry:
             )
         return tenant
 
-    def authenticate_key(self, token: str) -> TenantContext | None:
+    def mutate_tenant(
+        self, tenant_id: str, fn: Callable[[Tenant], Tenant]
+    ) -> Tenant:
+        """Apply ``fn`` to one tenant under lock + flock; persist before publishing.
+
+        Re-reads the file inside the flock so concurrent key/tenant mutations
+        cannot lose one another. In-memory-only registries (no path) mutate RAM.
+        """
+        tid = (tenant_id or "").strip()
+        if not tid:
+            raise ValueError("tenant.id is required")
         with self._lock:
-            t = self._by_key.get(token)
-            if t is None and token:
-                t = self._by_hash.get(hash_api_key(token))
-            if not t:
+            if self._path is not None:
+                with _flock(self._lock_path()):
+                    if self._path.is_file():
+                        raw = json.loads(self._path.read_text(encoding="utf-8"))
+                        current = _parse_tenants_document(raw)
+                    else:
+                        current = list(self._tenants)
+                    return self._mutate_into(current, tid, fn)
+            return self._mutate_into(list(self._tenants), tid, fn)
+
+    def _mutate_into(
+        self,
+        current: list[Tenant],
+        tid: str,
+        fn: Callable[[Tenant], Tenant],
+    ) -> Tenant:
+        by_id = {t.id: t for t in current}
+        existing = by_id.get(tid)
+        if existing is None:
+            raise KeyError(f"tenant {tid!r} not found")
+        updated = fn(existing)
+        if not isinstance(updated, Tenant):
+            raise ValueError("mutate_tenant callback must return a Tenant")
+        if (updated.id or "").strip() != tid:
+            raise ValueError(
+                f"mutate_tenant cannot change tenant id {tid!r}"
+            )
+        if updated.id != tid:
+            updated = replace(updated, id=tid)
+        if updated.shared_pool and updated.seat_ids:
+            raise ValueError("shared_pool requires empty seat_ids")
+        for other in current:
+            if other.id == tid:
+                continue
+            overlap = other.seat_ids & updated.seat_ids
+            if overlap:
+                raise ValueError(
+                    f"seats already claimed by tenant {other.id!r}: "
+                    f"{sorted(overlap)}"
+                )
+        ordered = [updated if t.id == tid else t for t in current]
+        # Full validation (duplicate tenant ids, key ids, key hashes) before write.
+        _index_tenants(ordered)
+        if len({t.id for t in ordered}) != len(ordered):
+            raise ValueError("duplicate tenant id")
+        if self._path is not None:
+            self._atomic_write_unlocked(ordered)
+        self._replace_tenants_unlocked(ordered)
+        logger.info(
+            "tenancy mutate tenant=%s plan=%s seats=%s path=%s",
+            tid,
+            updated.plan or "-",
+            sorted(updated.seat_ids),
+            self._path,
+        )
+        return updated
+
+    def authenticate_key(self, token: str) -> TenantContext | None:
+        if not token:
+            return None
+        digest = hash_api_key(token)
+        with self._lock:
+            found = self._by_hash.get(digest)
+            if found is None:
+                return None
+            t, key = found
+            if key.revoked_at is not None:
                 return None
             return TenantContext(
                 id=t.id,
@@ -538,6 +673,8 @@ class TenantRegistry:
                 parked_ttl_sec=effective_parked_ttl_sec(t),
                 disabled=bool(t.disabled),
                 shared_pool=bool(t.shared_pool),
+                key_kind=key.kind,
+                key_id=key.id,
             )
 
     def tenant_ids(self) -> list[str]:

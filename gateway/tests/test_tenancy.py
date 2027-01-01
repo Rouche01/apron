@@ -4,16 +4,26 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from key_helpers import key_entry, tenant_key, tenant_row, tenant_with_keys
 
 import runtime  # noqa: E402
 from inventory import WorkerSpec
 from pool import SessionPool
 from recording import RecordingStore
-from tenancy import Tenant, TenantRegistry, filter_seats, ops_context, oss_context
+from tenancy import (
+    Tenant,
+    TenantKey,
+    TenantRegistry,
+    filter_seats,
+    hash_api_key,
+    ops_context,
+    oss_context,
+)
 
 
 def test_registry_auth_and_duplicates(tmp_path: Path):
@@ -22,18 +32,14 @@ def test_registry_auth_and_duplicates(tmp_path: Path):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1", "desk1b"],
-                        "max_concurrent_leases": 1,
-                        "max_lease_ttl_sec": 120,
-                    },
-                    {
-                        "id": "beta",
-                        "api_keys": ["key-beta"],
-                        "seat_ids": ["desk2"],
-                    },
+                    tenant_row(
+                        "acme",
+                        "key-acme",
+                        seat_ids=["desk1", "desk1b"],
+                        max_concurrent_leases=1,
+                        max_lease_ttl_sec=120,
+                    ),
+                    tenant_row("beta", "key-beta", seat_ids=["desk2"]),
                 ]
             }
         ),
@@ -42,6 +48,8 @@ def test_registry_auth_and_duplicates(tmp_path: Path):
     reg = TenantRegistry.from_path(path)
     acme = reg.authenticate_key("key-acme")
     assert acme is not None and acme.id == "acme"
+    assert acme.key_kind == "agent"
+    assert acme.key_id == tenant_key("key-acme").id
     assert acme.may_use_seat("desk1")
     assert not acme.may_use_seat("desk2")
     assert acme.max_concurrent_leases == 1
@@ -57,8 +65,8 @@ def test_registry_auth_and_duplicates(tmp_path: Path):
         json.dumps(
             {
                 "tenants": [
-                    {"id": "a", "api_keys": ["same"], "seat_ids": ["desk1"]},
-                    {"id": "b", "api_keys": ["same"], "seat_ids": ["desk2"]},
+                    tenant_row("a", "same", seat_ids=["desk1"]),
+                    tenant_row("b", "same", seat_ids=["desk2"]),
                 ]
             }
         ),
@@ -74,14 +82,14 @@ def test_registry_empty_file_and_billing_fields(tmp_path: Path):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                        "email": "a@example.com",
-                        "plan": "starter",
-                        "stripe_customer_id": "cus_1",
-                    }
+                    tenant_row(
+                        "acme",
+                        "key-acme",
+                        seat_ids=["desk1"],
+                        email="a@example.com",
+                        plan="starter",
+                        stripe_customer_id="cus_1",
+                    )
                 ]
             }
         ),
@@ -110,9 +118,9 @@ def test_upsert_reload_atomic(tmp_path: Path):
     reg = TenantRegistry.from_path(path)
 
     created = reg.upsert_tenant(
-        Tenant(
-            id="acme",
-            api_keys=frozenset({"key-acme"}),
+        tenant_with_keys(
+            "acme",
+            "key-acme",
             seat_ids=frozenset({"desk1"}),
             max_concurrent_leases=1,
             max_lease_ttl_sec=None,
@@ -136,9 +144,9 @@ def test_upsert_reload_atomic(tmp_path: Path):
     # Seat clash with another tenant
     with pytest.raises(ValueError, match="already claimed"):
         reg.upsert_tenant(
-            Tenant(
-                id="beta",
-                api_keys=frozenset({"key-beta"}),
+            tenant_with_keys(
+                "beta",
+                "key-beta",
                 seat_ids=frozenset({"desk1"}),
                 max_concurrent_leases=1,
                 max_lease_ttl_sec=None,
@@ -151,14 +159,15 @@ def test_upsert_reload_atomic(tmp_path: Path):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme", "key-acme-2"],
-                        "seat_ids": ["desk1", "desk2"],
-                        "max_concurrent_leases": 2,
-                        "plan": "pro",
-                        "stripe_customer_id": "cus_1",
-                    }
+                    tenant_row(
+                        "acme",
+                        "key-acme",
+                        "key-acme-2",
+                        seat_ids=["desk1", "desk2"],
+                        max_concurrent_leases=2,
+                        plan="pro",
+                        stripe_customer_id="cus_1",
+                    )
                 ]
             }
         ),
@@ -172,9 +181,8 @@ def test_upsert_reload_atomic(tmp_path: Path):
 
     # Suspend-style upsert: empty seats/keys still round-trip
     reg.upsert_tenant(
-        Tenant(
-            id="acme",
-            api_keys=frozenset(),
+        tenant_with_keys(
+            "acme",
             seat_ids=frozenset(),
             max_concurrent_leases=1,
             max_lease_ttl_sec=None,
@@ -191,9 +199,7 @@ def test_upsert_reload_atomic(tmp_path: Path):
     assert reg.authenticate_key("key-acme") is None
 
 
-def test_hashed_api_key_auth_and_round_trip(tmp_path: Path):
-    from tenancy import hash_api_key
-
+def test_structured_key_auth_and_round_trip(tmp_path: Path):
     key = "cwa_hashed_key_123"
     digest = hash_api_key(key)
     path = tmp_path / "tenants.json"
@@ -203,11 +209,19 @@ def test_hashed_api_key_auth_and_round_trip(tmp_path: Path):
                 "tenants": [
                     {
                         "id": "payg",
-                        "api_keys": [],
-                        "api_key_hashes": [digest],
+                        "keys": [
+                            {
+                                "id": "k_agent1",
+                                "hash": digest,
+                                "kind": "agent",
+                                "label": "primary",
+                                "created_at": "2026-01-01T00:00:00Z",
+                            }
+                        ],
                         "seat_ids": [],
                         "shared_pool": True,
                         "plan": "starter",
+                        "managed_by": "provisioner",
                     }
                 ]
             }
@@ -217,33 +231,96 @@ def test_hashed_api_key_auth_and_round_trip(tmp_path: Path):
     reg = TenantRegistry.from_path(path)
     ctx = reg.authenticate_key(key)
     assert ctx is not None and ctx.id == "payg" and ctx.shared_pool is True
+    assert ctx.key_kind == "agent"
+    assert ctx.key_id == "k_agent1"
     assert reg.authenticate_key("cwa_wrong") is None
     # The stored digest itself is not a usable bearer token.
     assert reg.authenticate_key(digest) is None
 
     tenant = reg.get("payg")
     assert tenant is not None
-    assert tenant.api_key_hashes == frozenset({digest})
-    assert tenant.api_keys == frozenset()
+    assert tenant.keys == (
+        TenantKey(
+            id="k_agent1",
+            hash=digest,
+            kind="agent",
+            created_at="2026-01-01T00:00:00Z",
+            label="primary",
+        ),
+    )
+    assert tenant.managed_by == "provisioner"
 
     reg.upsert_tenant(tenant)
     disk = json.loads(path.read_text(encoding="utf-8"))
-    assert disk["tenants"][0]["api_key_hashes"] == [digest]
+    row = disk["tenants"][0]
+    assert row["keys"] == [
+        {
+            "id": "k_agent1",
+            "hash": digest,
+            "kind": "agent",
+            "label": "primary",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    ]
+    assert "api_keys" not in row and "api_key_hashes" not in row
+    assert row["managed_by"] == "provisioner"
     reg.reload()
     assert reg.authenticate_key(key) is not None
 
-    # Plaintext-only tenants omit api_key_hashes on rewrite.
-    reg.upsert_tenant(
-        Tenant(
-            id="plain",
-            api_keys=frozenset({"key-plain"}),
-            seat_ids=frozenset(),
-        )
-    )
+    # Tenants without label/revoked_at/managed_by omit those fields on rewrite.
+    reg.upsert_tenant(tenant_with_keys("plain", "key-plain"))
     disk = json.loads(path.read_text(encoding="utf-8"))
     rows = {r["id"]: r for r in disk["tenants"]}
-    assert "api_key_hashes" not in rows["plain"]
-    assert rows["payg"]["api_key_hashes"] == [digest]
+    assert rows["plain"]["keys"] == [
+        {
+            "id": tenant_key("key-plain").id,
+            "hash": hash_api_key("key-plain"),
+            "kind": "agent",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    ]
+    assert "managed_by" not in rows["plain"]
+    assert "label" not in rows["plain"]["keys"][0]
+    assert "revoked_at" not in rows["plain"]["keys"][0]
+    assert rows["payg"]["keys"] == row["keys"]
+
+
+def test_revoked_key_no_longer_authenticates(tmp_path: Path):
+    path = tmp_path / "revoked.json"
+    path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    tenant_row(
+                        "acme",
+                        key_entry(
+                            "key-revoked",
+                            revoked_at="2026-02-01T00:00:00Z",
+                        ),
+                        "key-live",
+                        seat_ids=["desk1"],
+                    )
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+    assert reg.authenticate_key("key-revoked") is None
+    ctx = reg.authenticate_key("key-live")
+    assert ctx is not None and ctx.id == "acme" and ctx.key_kind == "agent"
+    tenant = reg.get("acme")
+    assert tenant is not None and len(tenant.keys) == 2
+    revoked = [k for k in tenant.keys if k.revoked_at is not None]
+    assert len(revoked) == 1
+    assert revoked[0].id == tenant_key("key-revoked").id
+
+    # Serialization keeps the revoked entry (audit trail).
+    reg.upsert_tenant(tenant)
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    entries = {e["id"]: e for e in disk["tenants"][0]["keys"]}
+    revoked_id = tenant_key("key-revoked").id
+    assert entries[revoked_id]["revoked_at"] == "2026-02-01T00:00:00Z"
 
 
 @pytest.mark.parametrize(
@@ -257,7 +334,14 @@ def test_invalid_api_key_hash_rejected(tmp_path: Path, bad):
                 "tenants": [
                     {
                         "id": "payg",
-                        "api_key_hashes": [bad],
+                        "keys": [
+                            {
+                                "id": "k_bad",
+                                "hash": bad,
+                                "kind": "agent",
+                                "created_at": "2026-01-01T00:00:00Z",
+                            }
+                        ],
                         "seat_ids": [],
                         "shared_pool": True,
                     }
@@ -266,13 +350,11 @@ def test_invalid_api_key_hash_rejected(tmp_path: Path, bad):
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="api_key_hashes"):
+    with pytest.raises(ValueError, match="hash"):
         TenantRegistry.from_path(path)
 
 
-def test_hashed_key_duplicate_and_cross_form_rejected(tmp_path: Path):
-    from tenancy import hash_api_key
-
+def test_duplicate_key_id_and_hash_rejected(tmp_path: Path):
     shared = hash_api_key("key-same")
 
     def _write(name: str, rows: list[dict]) -> Path:
@@ -280,69 +362,205 @@ def test_hashed_key_duplicate_and_cross_form_rejected(tmp_path: Path):
         path.write_text(json.dumps({"tenants": rows}), encoding="utf-8")
         return path
 
+    def _entry(key_id: str, digest: str) -> dict:
+        return {
+            "id": key_id,
+            "hash": digest,
+            "kind": "agent",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+
     dup_hash = _write(
         "dup-hash.json",
         [
-            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
-            {"id": "b", "api_key_hashes": [shared], "seat_ids": []},
+            {"id": "a", "keys": [_entry("k_a", shared)], "seat_ids": []},
+            {"id": "b", "keys": [_entry("k_b", shared)], "seat_ids": []},
         ],
     )
-    with pytest.raises(ValueError, match="duplicate api_key_hash"):
+    with pytest.raises(ValueError, match="duplicate key hash"):
         TenantRegistry.from_path(dup_hash)
 
-    cross = _write(
-        "cross.json",
+    dup_hash_same_tenant = _write(
+        "dup-hash-same.json",
         [
-            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
-            {"id": "b", "api_keys": ["key-same"], "seat_ids": []},
+            {
+                "id": "a",
+                "keys": [_entry("k_a", shared), _entry("k_b", shared)],
+                "seat_ids": [],
+            }
         ],
     )
-    with pytest.raises(ValueError, match="clashes"):
-        TenantRegistry.from_path(cross)
+    with pytest.raises(ValueError, match="duplicate key hash"):
+        TenantRegistry.from_path(dup_hash_same_tenant)
 
-    cross_rev = _write(
-        "cross-rev.json",
+    dup_id = _write(
+        "dup-id.json",
         [
-            {"id": "b", "api_keys": ["key-same"], "seat_ids": []},
-            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
+            {"id": "a", "keys": [_entry("k_same", shared)], "seat_ids": []},
+            {
+                "id": "b",
+                "keys": [_entry("k_same", hash_api_key("other-key"))],
+                "seat_ids": [],
+            },
         ],
     )
-    with pytest.raises(ValueError, match="clashes|duplicate"):
-        TenantRegistry.from_path(cross_rev)
+    with pytest.raises(ValueError, match="duplicate key id"):
+        TenantRegistry.from_path(dup_id)
 
-    # A plaintext key equal to another tenant's stored digest is rejected too.
-    literal = _write(
-        "literal.json",
+    # Duplicate is rejected even when one copy is revoked.
+    revoked_dup = _write(
+        "dup-revoked.json",
         [
-            {"id": "a", "api_key_hashes": [shared], "seat_ids": []},
-            {"id": "b", "api_keys": [shared], "seat_ids": []},
+            {
+                "id": "a",
+                "keys": [
+                    _entry("k_a", shared),
+                    {
+                        **_entry("k_b", shared),
+                        "revoked_at": "2026-02-01T00:00:00Z",
+                    },
+                ],
+                "seat_ids": [],
+            }
         ],
     )
-    with pytest.raises(ValueError, match="clashes"):
-        TenantRegistry.from_path(literal)
+    with pytest.raises(ValueError, match="duplicate key hash"):
+        TenantRegistry.from_path(revoked_dup)
 
+    # Upsert rejects a key clash against another tenant.
     path = _write(
         "upsert-clash.json",
-        [{"id": "a", "api_key_hashes": [shared], "seat_ids": []}],
+        [{"id": "a", "keys": [_entry("k_a", shared)], "seat_ids": []}],
     )
     reg = TenantRegistry.from_path(path)
-    with pytest.raises(ValueError, match="already used"):
+    with pytest.raises(ValueError, match="duplicate key hash"):
         reg.upsert_tenant(
-            Tenant(
-                id="b",
-                api_keys=frozenset({"key-same"}),
-                seat_ids=frozenset(),
+            tenant_with_keys(
+                "b",
+                TenantKey(
+                    id="k_b",
+                    hash=shared,
+                    kind="agent",
+                    created_at="2026-01-01T00:00:00Z",
+                ),
             )
         )
-    with pytest.raises(ValueError, match="already used"):
+    with pytest.raises(ValueError, match="duplicate key id"):
         reg.upsert_tenant(
-            Tenant(
-                id="c",
-                api_keys=frozenset(),
-                seat_ids=frozenset(),
-                api_key_hashes=frozenset({shared}),
+            tenant_with_keys(
+                "c",
+                TenantKey(
+                    id="k_a",
+                    hash=hash_api_key("key-other"),
+                    kind="agent",
+                    created_at="2026-01-01T00:00:00Z",
+                ),
             )
         )
+
+
+def test_legacy_key_fields_rejected(tmp_path: Path):
+    for legacy_row in (
+        {"id": "acme", "api_keys": ["key-acme"], "seat_ids": []},
+        {
+            "id": "acme",
+            "api_key_hashes": [hash_api_key("key-acme")],
+            "seat_ids": [],
+        },
+        {"id": "acme", "api_keys": [], "seat_ids": []},
+    ):
+        path = tmp_path / "legacy.json"
+        path.write_text(json.dumps({"tenants": [legacy_row]}), encoding="utf-8")
+        with pytest.raises(ValueError, match="no longer supported"):
+            TenantRegistry.from_path(path)
+
+
+@pytest.mark.parametrize(
+    "bad_key, match",
+    [
+        (
+            {
+                "id": "",
+                "hash": "0" * 64,
+                "kind": "agent",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+            "id is required",
+        ),
+        (
+            {
+                "id": "k_a",
+                "hash": "0" * 64,
+                "kind": "bogus",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+            "kind",
+        ),
+        (
+            {
+                "id": "k_a",
+                "hash": "0" * 64,
+                "kind": "agent",
+                "created_at": "",
+            },
+            "created_at",
+        ),
+        (
+            {
+                "id": "k_a",
+                "hash": "0" * 64,
+                "kind": "agent",
+                "created_at": "2026-01-01T00:00:00Z",
+                "label": 5,
+            },
+            "label",
+        ),
+        (
+            {
+                "id": "k_a",
+                "hash": "0" * 64,
+                "kind": "agent",
+                "created_at": "2026-01-01T00:00:00Z",
+                "revoked_at": "",
+            },
+            "revoked_at",
+        ),
+        (
+            {
+                "id": "k_a",
+                "hash": "0" * 64,
+                "kind": "agent",
+                "created_at": "not-a-date",
+            },
+            "ISO-8601",
+        ),
+        (
+            {
+                "id": "k_a",
+                "hash": "0" * 64,
+                "kind": "agent",
+                "created_at": "2026-01-01T00:00:00Z",
+                "revoked_at": "2026-13-99",
+            },
+            "ISO-8601",
+        ),
+        ("not-an-object", "must be an object"),
+    ],
+)
+def test_invalid_key_entry_rejected(tmp_path: Path, bad_key, match: str):
+    path = tmp_path / "bad-key.json"
+    path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    {"id": "payg", "keys": [bad_key], "seat_ids": []}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=match):
+        TenantRegistry.from_path(path)
 
 
 def test_upsert_write_failure_does_not_publish_memory(
@@ -352,9 +570,7 @@ def test_upsert_write_failure_does_not_publish_memory(
 
     path = tmp_path / "tenants.json"
     path.write_text(
-        json.dumps(
-            {"tenants": [{"id": "acme", "api_keys": ["key-acme"], "seat_ids": []}]}
-        ),
+        json.dumps({"tenants": [tenant_row("acme", "key-acme")]}),
         encoding="utf-8",
     )
     reg = TenantRegistry.from_path(path)
@@ -365,12 +581,7 @@ def test_upsert_write_failure_does_not_publish_memory(
     monkeypatch.setattr(tenancy_mod.os, "replace", _boom)
     with pytest.raises(OSError, match="disk full"):
         reg.upsert_tenant(
-            Tenant(
-                id="beta",
-                api_keys=frozenset({"key-beta"}),
-                seat_ids=frozenset(),
-                shared_pool=True,
-            )
+            tenant_with_keys("beta", "key-beta", shared_pool=True)
         )
     # Neither the new tenant nor a stale temp file is published.
     assert reg.get("beta") is None
@@ -384,12 +595,9 @@ def test_disabled_field_round_trip(tmp_path: Path):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                        "disabled": True,
-                    }
+                    tenant_row(
+                        "acme", "key-acme", seat_ids=["desk1"], disabled=True
+                    )
                 ]
             }
         ),
@@ -402,9 +610,9 @@ def test_disabled_field_round_trip(tmp_path: Path):
     assert ctx is not None and ctx.disabled is True
 
     reg.upsert_tenant(
-        Tenant(
-            id="acme",
-            api_keys=frozenset({"key-acme"}),
+        tenant_with_keys(
+            "acme",
+            "key-acme",
             seat_ids=frozenset({"desk1"}),
             max_concurrent_leases=1,
             max_lease_ttl_sec=None,
@@ -459,16 +667,8 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                    },
-                    {
-                        "id": "beta",
-                        "api_keys": ["key-beta"],
-                        "seat_ids": ["desk2"],
-                    },
+                    tenant_row("acme", "key-acme", seat_ids=["desk1"]),
+                    tenant_row("beta", "key-beta", seat_ids=["desk2"]),
                 ]
             }
         ),
@@ -577,13 +777,13 @@ def capped_tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1", "desk2"],
-                        "max_concurrent_leases": 1,
-                        "max_lease_ttl_sec": 60,
-                    }
+                    tenant_row(
+                        "acme",
+                        "key-acme",
+                        seat_ids=["desk1", "desk2"],
+                        max_concurrent_leases=1,
+                        max_lease_ttl_sec=60,
+                    )
                 ]
             }
         ),
@@ -672,13 +872,13 @@ def test_stale_subscription_keys_ignored_and_dropped_on_rewrite(tmp_path: Path):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "legacy",
-                        "api_keys": ["key-legacy"],
-                        "seat_ids": ["desk1"],
-                        "stripe_subscription_id": "sub_legacy",
-                        "api_key_revealed_at": "2026-01-01T00:00:00Z",
-                    }
+                    tenant_row(
+                        "legacy",
+                        "key-legacy",
+                        seat_ids=["desk1"],
+                        stripe_subscription_id="sub_legacy",
+                        api_key_revealed_at="2026-01-01T00:00:00Z",
+                    )
                 ]
             }
         ),
@@ -694,3 +894,157 @@ def test_stale_subscription_keys_ignored_and_dropped_on_rewrite(tmp_path: Path):
     row = disk["tenants"][0]
     assert "stripe_subscription_id" not in row
     assert "api_key_revealed_at" not in row
+
+
+def test_context_key_fields_none_for_ops_and_oss():
+    assert ops_context().key_kind is None and ops_context().key_id is None
+    assert oss_context().key_kind is None and oss_context().key_id is None
+
+
+def test_mutate_tenant_persists_and_merges_sequential_updates(tmp_path: Path):
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps({"tenants": [tenant_row("acme", "key-acme", seat_ids=["desk1"])]}),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+
+    added = reg.mutate_tenant(
+        "acme",
+        lambda t: replace(t, keys=t.keys + (tenant_key("key-added"),)),
+    )
+    added_id = tenant_key("key-added").id
+    acme_id = tenant_key("key-acme").id
+    assert {k.id for k in added.keys} == {acme_id, added_id}
+    assert reg.authenticate_key("key-added") is not None
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    assert {e["id"] for e in disk["tenants"][0]["keys"]} == {acme_id, added_id}
+
+    # Second mutation (revoke) starts from the latest persisted row.
+    revoked_at = "2026-02-01T00:00:00Z"
+    revoked = reg.mutate_tenant(
+        "acme",
+        lambda t: replace(
+            t,
+            keys=tuple(
+                replace(k, revoked_at=revoked_at) if k.id == acme_id else k
+                for k in t.keys
+            ),
+        ),
+    )
+    assert {k.id for k in revoked.keys} == {acme_id, added_id}
+    assert reg.authenticate_key("key-acme") is None
+    assert reg.authenticate_key("key-added") is not None
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    entries = {e["id"]: e for e in disk["tenants"][0]["keys"]}
+    assert entries[acme_id]["revoked_at"] == revoked_at
+    assert "revoked_at" not in entries[added_id]
+
+    # Missing tenant, id change, and duplicate key are rejected without writing.
+    with pytest.raises(KeyError):
+        reg.mutate_tenant("ghost", lambda t: t)
+    with pytest.raises(ValueError, match="cannot change tenant id"):
+        reg.mutate_tenant("acme", lambda t: replace(t, id="other"))
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate key hash"):
+        reg.mutate_tenant(
+            "acme",
+            lambda t: replace(
+                t, keys=t.keys + (tenant_key("key-added", key_id="k_other"),)
+            ),
+        )
+    assert path.read_text(encoding="utf-8") == before
+    unchanged = reg.get("acme")
+    assert unchanged is not None and len(unchanged.keys) == 2
+
+
+def test_mutate_tenant_rejects_seat_overlap_with_other_tenant(tmp_path: Path):
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps(
+            {
+                "tenants": [
+                    tenant_row("acme", "key-acme", seat_ids=["desk1"]),
+                    tenant_row("beta", "key-beta", seat_ids=["desk2"]),
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="already claimed"):
+        reg.mutate_tenant(
+            "beta",
+            lambda t: replace(t, seat_ids=frozenset({"desk1", "desk2"})),
+        )
+    assert path.read_text(encoding="utf-8") == before
+    beta = reg.get("beta")
+    assert beta is not None and beta.seat_ids == frozenset({"desk2"})
+
+
+def test_mutate_tenant_rereads_disk_before_applying(tmp_path: Path):
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps({"tenants": [tenant_row("acme", "key-a")]}), encoding="utf-8"
+    )
+    reg = TenantRegistry.from_path(path)
+    # Simulate another process adding a key on disk after this registry loaded.
+    path.write_text(
+        json.dumps({"tenants": [tenant_row("acme", "key-a", "key-external")]}),
+        encoding="utf-8",
+    )
+    updated = reg.mutate_tenant(
+        "acme", lambda t: replace(t, keys=t.keys + (tenant_key("key-b"),))
+    )
+    expected = {
+        tenant_key("key-a").id,
+        tenant_key("key-external").id,
+        tenant_key("key-b").id,
+    }
+    assert {k.id for k in updated.keys} == expected
+    assert reg.authenticate_key("key-external") is not None
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    assert {e["id"] for e in disk["tenants"][0]["keys"]} == expected
+
+
+def test_mutate_tenant_in_memory_without_path():
+    reg = TenantRegistry([tenant_with_keys("acme", "key-acme")], path=None)
+    updated = reg.mutate_tenant(
+        "acme", lambda t: replace(t, max_concurrent_leases=2)
+    )
+    assert updated.max_concurrent_leases == 2
+    got = reg.get("acme")
+    assert got is not None and got.max_concurrent_leases == 2
+    with pytest.raises(KeyError):
+        reg.mutate_tenant("missing", lambda t: t)
+
+
+def test_mutate_write_failure_does_not_publish_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import tenancy as tenancy_mod
+
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps({"tenants": [tenant_row("acme", "key-acme")]}),
+        encoding="utf-8",
+    )
+    reg = TenantRegistry.from_path(path)
+
+    def _boom(src: object, dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tenancy_mod.os, "replace", _boom)
+    with pytest.raises(OSError, match="disk full"):
+        reg.mutate_tenant(
+            "acme",
+            lambda t: replace(t, keys=t.keys + (tenant_key("key-beta"),)),
+        )
+    assert reg.authenticate_key("key-beta") is None
+    assert reg.authenticate_key("key-acme") is not None
+    acme = reg.get("acme")
+    assert acme is not None and len(acme.keys) == 1
+    assert not path.with_suffix(".json.tmp").exists()
+    disk = json.loads(path.read_text(encoding="utf-8"))
+    assert len(disk["tenants"][0]["keys"]) == 1

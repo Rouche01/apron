@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from key_helpers import tenant_row
 
 import runtime
 from abuse import (
@@ -124,11 +125,7 @@ def test_tenant_rate_limit_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                    }
+                    tenant_row("acme", "key-acme", seat_ids=["desk1"])
                 ]
             }
         ),
@@ -200,11 +197,7 @@ def test_billing_ip_rate_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "payg",
-                        "api_keys": ["key-payg"],
-                        "shared_pool": True,
-                    }
+                    tenant_row("payg", "key-payg", shared_pool=True)
                 ]
             }
         ),
@@ -258,17 +251,10 @@ def test_tenant_disabled_403(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                        "disabled": True,
-                    },
-                    {
-                        "id": "beta",
-                        "api_keys": ["key-beta"],
-                        "seat_ids": ["desk2"],
-                    },
+                    tenant_row(
+                        "acme", "key-acme", seat_ids=["desk1"], disabled=True
+                    ),
+                    tenant_row("beta", "key-beta", seat_ids=["desk2"]),
                 ]
             }
         ),

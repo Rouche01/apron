@@ -1,10 +1,11 @@
 """Server-side PAYG tenant provisioning + provisioner-scoped tenant services.
 
 ``POST /v1/admin/tenants`` creates a shared-pool PAYG tenant and returns its
-freshly generated API key once. ``POST /v1/admin/tenants/{id}/topup``,
-``GET /v1/admin/tenants/{id}/wallet`` and ``GET /v1/admin/tenants/{id}/usage``
-let a server-side provisioner (``apron-web``) start top-ups and read wallet /
-usage for a provisioned tenant without storing the customer key.
+freshly generated agent (``cwa_``) and server (``svc_``) keys once.
+``POST /v1/admin/tenants/{id}/topup``, ``GET /v1/admin/tenants/{id}/wallet``
+and ``GET /v1/admin/tenants/{id}/usage`` let a server-side provisioner
+(``apron-web``) start top-ups and read wallet / usage for a provisioned tenant
+(``managed_by == "provisioner"``) without storing the customer key.
 
 Bearer ``PROVISIONING_TOKEN`` only — never the ops token or a tenant API key,
 and never mapped to an ops context. Returns 404 when ``PROVISIONING_TOKEN`` is
@@ -105,12 +106,16 @@ def _require_provisioning_token(
 
 
 def _require_shared_pool_tenant(tenant_id: str) -> Tenant:
-    """Provisioner routes only act on existing shared-pool (PAYG) tenants."""
+    """Provisioner routes only act on provisioner-managed shared-pool tenants."""
     reg = runtime.tenants
     if reg is None:
         raise HTTPException(status_code=404, detail="Not Found")
     tenant = reg.get(tenant_id)
-    if tenant is None or not tenant.shared_pool:
+    if (
+        tenant is None
+        or not tenant.shared_pool
+        or tenant.managed_by != "provisioner"
+    ):
         raise HTTPException(status_code=404, detail="Not Found")
     return tenant
 
@@ -142,7 +147,7 @@ def create_tenant_endpoint(
     response: Response,
     body: Annotated[CreateTenantBody | None, Body()] = None,
 ) -> dict[str, Any]:
-    """Create a shared-pool PAYG tenant; return its API key once."""
+    """Create a shared-pool PAYG tenant; return its agent + server keys once."""
     body = body or CreateTenantBody()
     reg = runtime.tenants
     if reg is None:
@@ -157,7 +162,7 @@ def create_tenant_endpoint(
             },
         )
     try:
-        tenant, api_key = create_payg_tenant(
+        tenant, api_key, server_key = create_payg_tenant(
             reg,
             email=body.email,
             plan=body.plan,
@@ -172,11 +177,13 @@ def create_tenant_endpoint(
     return {
         "tenant_id": tenant.id,
         "api_key": api_key,
+        "server_key": server_key,
         "tenant": {
             "id": tenant.id,
             "email": tenant.email,
             "plan": tenant.plan,
             "shared_pool": tenant.shared_pool,
+            "managed_by": tenant.managed_by,
             "seat_ids": sorted(tenant.seat_ids),
             "max_concurrent_leases": tenant.max_concurrent_leases,
             "max_lease_ttl_sec": tenant.max_lease_ttl_sec,

@@ -21,6 +21,7 @@ os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from key_helpers import tenant_row  # noqa: E402
 
 import runtime  # noqa: E402
 from billing import (  # noqa: E402
@@ -45,19 +46,16 @@ from wallet import (  # noqa: E402
 )
 from wallet_topup import credit_wallet_topup  # noqa: E402
 
-PAYG = {
-    "id": "payg",
-    "api_keys": ["key-payg"],
-    "shared_pool": True,
-    "email": "payg@example.com",
-}
-BILLED = {
-    "id": "billed",
-    "api_keys": ["key-billed"],
-    "shared_pool": True,
-    "stripe_customer_id": "cus_billed",
-    "email": "billed@example.com",
-}
+PAYG = tenant_row(
+    "payg", "key-payg", shared_pool=True, email="payg@example.com"
+)
+BILLED = tenant_row(
+    "billed",
+    "key-billed",
+    shared_pool=True,
+    stripe_customer_id="cus_billed",
+    email="billed@example.com",
+)
 PAYG_AUTH = {"Authorization": "Bearer key-payg"}
 OPS_AUTH = {"Authorization": "Bearer ops-token"}
 WEBHOOK_SECRET = "whsec_topup"

@@ -82,6 +82,38 @@ def _enforce_provisioning_ip_limit(request: Request) -> None:
     _rate_limit_or_429(BUCKET_PROVISIONING, _client_ip(request))
 
 
+# Server keys (``svc_…``, held by apron-web) are limited to wallet/usage/topup
+# and the Phase 3 key-management prefix; every other route is 403 ``key_scope``.
+_SERVER_KEY_ALLOWED_EXACT = frozenset(
+    {
+        ("GET", "/v1/wallet"),
+        ("GET", "/v1/usage"),
+        ("POST", "/v1/billing/topup"),
+    }
+)
+
+
+def _server_key_allowed(method: str, path: str) -> bool:
+    if (method.upper(), path) in _SERVER_KEY_ALLOWED_EXACT:
+        return True
+    return path == "/v1/keys" or path.startswith("/v1/keys/")
+
+
+def _enforce_server_key_scope(ctx: TenantContext, request: Request) -> None:
+    if ctx.key_kind != "server":
+        return
+    if _server_key_allowed(request.method, request.url.path):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "ok": False,
+            "error": "server key not allowed for this route",
+            "code": "key_scope",
+        },
+    )
+
+
 def require_tenant(
     request: Request,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_security)],
@@ -113,6 +145,7 @@ def require_tenant(
                     else BUCKET_GENERAL
                 )
                 _rate_limit_or_429(bucket, ctx.id or "_")
+                _enforce_server_key_scope(ctx, request)
                 return ctx
         raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
