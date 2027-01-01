@@ -1000,6 +1000,15 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     raise SeatPinError(f"seat {pin!r} is unavailable", code="seat_busy")
                 was_parked = slot.state == "parked"
                 if (
+                    was_parked
+                    and tenant_id is not None
+                    and slot.tenant_id != tenant_id
+                ):
+                    # Never let a tenant pin another tenant's parked seat/session.
+                    raise SeatPinError(
+                        f"seat {pin!r} not found", code="seat_not_found"
+                    )
+                if (
                     not was_parked
                     and work_req is not None
                     and not self._seat_fits_work_request(slot, work_req)

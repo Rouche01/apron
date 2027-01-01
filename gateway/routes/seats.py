@@ -10,8 +10,8 @@ from pydantic import BaseModel, Field
 
 import physical_phone_seats
 import runtime
-from auth import TenantDep, _require_seat_access
-from tenancy import filter_seats
+from auth import TenantDep
+from tenancy import TenantContext, filter_seats
 
 router = APIRouter()
 
@@ -59,6 +59,12 @@ def list_seats(
         "parked": pool.parked_count(),
         "seats": seats,
     }
+    if not ctx.is_ops:
+        # Tenants see inventory/capacity but never another tenant's session,
+        # worker URL, Watch token, or phone bind details; live device probing
+        # is ops-only.
+        _redact_seats_for_tenant(pool, ctx, seats)
+        return body
     if device_status:
         summary = physical_phone_seats.enrich_seats_device_status(seats)
         body["physical_phones"] = summary
@@ -71,6 +77,50 @@ def list_seats(
                 pool.set_seat_bound_serial(str(seat["id"]), str(serial))
                 seat["bound_serial"] = serial
     return body
+
+
+_FOREIGN_REDACTED_SEAT_FIELDS = (
+    "session_id",
+    "agent_id",
+    "job_id",
+    "vnc_url",
+    "expires_at",
+    "parked_at",
+    "vnc_token_expires_at",
+    "vnc_control_code_expires_at",
+    "vnc_control_until",
+    "bound_serial",
+    "provider_session_id",
+)
+
+
+def _redact_seats_for_tenant(
+    pool, ctx: TenantContext, seats: list[dict]
+) -> None:
+    """Strip internal/foreign-lease fields from a tenant's seat listing."""
+    for seat in seats:
+        seat.pop("worker_base_url", None)
+        sid = seat.get("session_id")
+        owner = pool.session_tenant(str(sid)) if sid else None
+        if ctx.id and owner == ctx.id:
+            continue
+        for field in _FOREIGN_REDACTED_SEAT_FIELDS:
+            if field in seat:
+                seat[field] = None
+
+
+def _require_ops(ctx: TenantContext) -> None:
+    """Phone device control is an operator-only surface."""
+    if ctx.is_ops:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "ok": False,
+            "error": "ops token required",
+            "code": "ops_required",
+        },
+    )
 
 
 class SeatBindBody(BaseModel):
@@ -104,7 +154,7 @@ class SeatPairBody(BaseModel):
 @router.get("/v1/seats/{seat_id}/devices", tags=["ops"])
 def seat_devices(seat_id: str, ctx: TenantDep):
     """List adb devices visible to a phone seat (Desk bind UI)."""
-    _require_seat_access(ctx, seat_id)
+    _require_ops(ctx)
     pool = runtime.pool
     assert pool is not None
     slot = pool.get_seat(seat_id)
@@ -137,7 +187,7 @@ def seat_device(seat_id: str, ctx: TenantDep):
     Prefer this before leasing a pinned physical seat: selected.state should be
     'device'. For a fleet glance, GET /v1/seats?device_status=1.
     """
-    _require_seat_access(ctx, seat_id)
+    _require_ops(ctx)
     pool = runtime.pool
     assert pool is not None
     slot = pool.get_seat(seat_id)
@@ -192,19 +242,8 @@ def devices_register(body: DeviceRegisterBody, ctx: TenantDep):
     WorkerFactory backend, spawns a warm reserved phone worker then binds.
     Human Allow once on first ADB trust. Pipeline leases with seat_id pin.
     """
+    _require_ops(ctx)
     pin = (body.seat_id or "").strip() or None
-    if pin:
-        _require_seat_access(ctx, pin)
-    elif not ctx.is_ops:
-        # Customers must pin a seat in their allowlist; ops may pick any free seat.
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "ok": False,
-                "error": "seat_id required for non-ops tenants",
-                "code": "seat_id_required",
-            },
-        )
     if not (body.serial or "").strip() and not (body.connect or "").strip():
         raise HTTPException(
             status_code=400,
@@ -237,8 +276,8 @@ def devices_unregister(body: DeviceUnregisterBody, ctx: TenantDep):
 
     Inventory Compose seats are not removed — use POST /v1/seats/{id}/unbind instead.
     """
+    _require_ops(ctx)
     sid = (body.seat_id or "").strip()
-    _require_seat_access(ctx, sid)
     pool = runtime.pool
     assert pool is not None
     status, data = pool.unregister_physical_device(sid)
@@ -255,7 +294,7 @@ def seat_pair(seat_id: str, body: SeatPairBody, ctx: TenantDep):
     host:port + 6-digit code here, then POST /v1/seats/{id}/bind with the main
     Wireless debugging IP & port. Refused on cloud seats and while leased.
     """
-    _require_seat_access(ctx, seat_id)
+    _require_ops(ctx)
     pool = runtime.pool
     assert pool is not None
     status, data = pool.pair_phone_seat(
@@ -278,7 +317,7 @@ def seat_bind(seat_id: str, body: SeatBindBody, ctx: TenantDep):
     Refuses while the seat is leased. Prefer POST /v1/devices/register when
     Desk should pick a free seat and return seat_id for the agent pin.
     """
-    _require_seat_access(ctx, seat_id)
+    _require_ops(ctx)
     if not (body.serial or "").strip() and not (body.connect or "").strip():
         raise HTTPException(status_code=400, detail="serial and/or connect required")
     pool = runtime.pool
@@ -297,7 +336,7 @@ def seat_bind(seat_id: str, body: SeatBindBody, ctx: TenantDep):
 @router.post("/v1/seats/{seat_id}/unbind", tags=["ops"])
 def seat_unbind(seat_id: str, ctx: TenantDep):
     """Clear runtime bind; fall back to ADB_SERIAL env on the phone worker."""
-    _require_seat_access(ctx, seat_id)
+    _require_ops(ctx)
     pool = runtime.pool
     assert pool is not None
     status, data = pool.unbind_phone_seat(seat_id)
