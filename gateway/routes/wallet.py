@@ -15,24 +15,18 @@ from fastapi import APIRouter, HTTPException, Query
 
 import runtime
 from auth import TenantDep
-from usage import _fmt_dt
-from wallet import WalletLedgerError, format_usd, micro_usd_to_cents
-from wallet_rating import WalletRates
+from wallet import WalletLedgerError
+from wallet_view import (
+    DEFAULT_RECENT_LIMIT,
+    MAX_RECENT_LIMIT,
+    build_tenant_wallet_view,
+    low_balance_threshold_micro,
+    money_fields,
+)
 
 router = APIRouter()
 
 logger = logging.getLogger("computer.gateway.wallet")
-
-DEFAULT_RECENT_LIMIT = 50
-MAX_RECENT_LIMIT = 200
-
-
-def _money_fields(balance_micro_usd: int) -> dict[str, int | str]:
-    return {
-        "balance_micro_usd": balance_micro_usd,
-        "balance_cents": micro_usd_to_cents(balance_micro_usd),
-        "balance_usd": format_usd(balance_micro_usd),
-    }
 
 
 @router.get("/v1/wallet", tags=["wallet"])
@@ -82,48 +76,20 @@ def get_wallet_endpoint(
             raise HTTPException(status_code=404, detail="wallet not found")
 
     rates = runtime.wallet_rates
-    low_threshold_micro = (
-        rates.low_balance_micro_usd()
-        if rates is not None
-        else WalletRates().low_balance_micro_usd()
-    )
 
     try:
         if target is None:
             # Ops without tenant_id: summary list from ledger balances.
+            low_threshold_micro = low_balance_threshold_micro(rates)
             tenants = []
             for tid, balance in sorted(ledger.balances().items()):
                 row: dict[str, object] = {"tenant_id": tid}
-                row.update(_money_fields(balance))
+                row.update(money_fields(balance))
                 row["low_balance"] = balance < low_threshold_micro
                 tenants.append(row)
             return {"tenants": tenants}
 
-        balance = ledger.balance_micro_usd(target)
-        low_balance = balance < low_threshold_micro
-        if low_balance:
-            logger.warning(
-                "wallet low balance tenant=%s balance_micro_usd=%s "
-                "threshold_micro_usd=%s",
-                target,
-                balance,
-                low_threshold_micro,
-            )
-        cursor = ledger.last_charge_period_end(target)
-        recent = [
-            event.to_json_dict()
-            for event in ledger.recent(target, limit=recent_limit)
-        ]
-        return {
-            "tenant_id": target,
-            "balance_micro_usd": balance,
-            "balance_cents": micro_usd_to_cents(balance),
-            "balance_usd": format_usd(balance),
-            "low_balance": low_balance,
-            "low_balance_threshold_usd": format_usd(low_threshold_micro),
-            "cursor": _fmt_dt(cursor) if cursor is not None else None,
-            "recent": recent,
-        }
+        return build_tenant_wallet_view(ledger, rates, target, recent_limit)
     except WalletLedgerError as e:
         logger.warning("wallet ledger unreadable: %s", e)
         raise HTTPException(

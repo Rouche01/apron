@@ -209,6 +209,31 @@ class StripeClient:
         return session
 
 
+def start_topup_checkout(
+    cfg: BillingConfig,
+    *,
+    tenant_id: str,
+    amount_cents: int,
+    customer_id: str | None = None,
+    customer_email: str | None = None,
+) -> dict[str, Any]:
+    """Create a one-off Stripe Checkout top-up session and close the client.
+
+    Error handling (``BillingError`` / ``StripeAPIError`` → HTTP status) stays
+    in the route; this helper owns only the Stripe client lifecycle.
+    """
+    stripe = StripeClient(cfg)
+    try:
+        return stripe.create_topup_checkout_session(
+            tenant_id=tenant_id,
+            amount_cents=amount_cents,
+            customer_id=customer_id,
+            customer_email=customer_email,
+        )
+    finally:
+        stripe.close()
+
+
 def verify_webhook_signature(
     payload: bytes,
     sig_header: str | None,
