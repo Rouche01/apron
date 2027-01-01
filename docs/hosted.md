@@ -116,7 +116,8 @@ curl -s -X POST "$GW/v1/admin/tenants" \
   Listings never include hashes or plaintext; `tenants.json` stores only SHA-256
   digests; key operations log `keys audit action=key_issue|key_revoke|key_rotate`
   with actor/tenant/key id/kind/fingerprint (never secrets). Details:
-  [v1.md](v1.md) **Keys (management)**.
+  [v1.md](v1.md) **Keys (management)**; end-to-end sample flow:
+  [apron-web-flow.md](apron-web-flow.md).
 
 **Manual (invite-only launch).** Ops can still onboard a tenant by hand (the `:ro`
 single-file mount is fine for this):
