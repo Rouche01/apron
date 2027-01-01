@@ -143,14 +143,14 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `DELETE` | `/v1/workspaces/{id}` | Delete workspace + blobs |
 | `POST` | `/v1/sessions/{id}/workspace/export` | Seat `SEAT_WORK_DIR` → workspace; with `workspace_id` **mirrors** (prunes durable paths absent from seat) |
 | `POST` | `/v1/sessions/{id}/workspace/import` | Workspace → seat work dir (`replace` default true; respects `SEAT_WORK_MAX_BYTES`) |
-| `GET` | `/v1/seats` | Per-worker inventory (`kind` + state + `session_id`/`vnc_url`/`job_id`); leased desktop `vnc_url` carries the per-lease view token (free/parked are tokenless) and desktop seats add `vnc_token_expires_at` / `vnc_control_code_expires_at` / `vnc_control_until`; phone seats add live `device_ready` / `device_state` / `device_serial` by default (`?device_status=0` to skip) + `physical_phones` summary |
-| `GET` | `/v1/seats/{id}/devices` | Phone: adb devices visible to the seat |
-| `GET` | `/v1/seats/{id}/device` | Phone: current bind + selected device — **preflight** before pinning a physical lease (`selected.state` should be `device`) |
-| `POST` | `/v1/devices/register` | Phone (physical): pick free unbound seat (or `seat_id`) + bind; if none and `PHONE_WARM_SPAWN_MAX>0`, spawn warm reserved worker; returns `seat_id` for lease pin |
+| `GET` | `/v1/seats` | Per-worker inventory (`kind` + state + `session_id`/`vnc_url`/`job_id`); leased desktop `vnc_url` carries the per-lease view token (ops: free/parked tokenless) and desktop seats add `vnc_token_expires_at` / `vnc_control_code_expires_at` / `vnc_control_until`; phone seats add live `device_ready` / `device_state` / `device_serial` by default (`?device_status=0` to skip) + `physical_phones` summary (ops-only). Tenant callers see inventory/capacity only: foreign/free lease fields (session/agent/job/vnc/timestamps/phone bind) are `null` and `worker_base_url` is omitted; no live device probe |
+| `GET` | `/v1/seats/{id}/devices` | Phone (ops-only): adb devices visible to the seat |
+| `GET` | `/v1/seats/{id}/device` | Phone (ops-only): current bind + selected device — **preflight** before pinning a physical lease (`selected.state` should be `device`) |
+| `POST` | `/v1/devices/register` | Phone (ops-only, physical): pick free unbound seat (or `seat_id`) + bind; if none and `PHONE_WARM_SPAWN_MAX>0`, spawn warm reserved worker; returns `seat_id` for lease pin |
 | `POST` | `/v1/devices/unregister` | Phone (physical): destroy a **warm-spawned** seat (unbind + factory destroy); inventory seats use `/unbind` only |
-| `POST` | `/v1/seats/{id}/pair` | Phone (physical): wireless debugging `adb pair` (`connect` pairing host:port + `code`) — then `/bind`; refused while leased or on cloud seats |
-| `POST` | `/v1/seats/{id}/bind` | Phone (physical): runtime bind (`serial` / `connect` / optional `unlock`) — refused while leased or on cloud seats |
-| `POST` | `/v1/seats/{id}/unbind` | Phone (physical): clear runtime bind — refused on cloud seats |
+| `POST` | `/v1/seats/{id}/pair` | Phone (ops-only, physical): wireless debugging `adb pair` (`connect` pairing host:port + `code`) — then `/bind`; refused while leased or on cloud seats |
+| `POST` | `/v1/seats/{id}/bind` | Phone (ops-only, physical): runtime bind (`serial` / `connect` / optional `unlock`) — refused while leased or on cloud seats |
+| `POST` | `/v1/seats/{id}/unbind` | Phone (ops-only, physical): clear runtime bind — refused on cloud seats |
 | `GET` | `/health` · `/ready` | Ops aggregates |
 
 MCP hosts (pi, Cursor, Claude Desktop) can skip the HTTP table: the stdio adapter `@useapron/mcp` wraps the same `/v1` routes as `apron_*` (lease/park/acquire/recycle, workspaces) + `computer_*` tools — [BINDING.md](BINDING.md) §8, [`packages/mcp/README.md`](packages/mcp/README.md).
