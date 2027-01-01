@@ -16,7 +16,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import runtime
-from auth import TenantDep, _enforce_billing_ip_limit
+from auth import TenantDep, _enforce_billing_ip_limit, enforce_tenant_not_disabled
 from billing import (
     TOPUP_MAX_CENTS,
     TOPUP_METADATA_KIND,
@@ -91,6 +91,7 @@ def billing_topup(
     tenant = reg.get(ctx.id)
     if tenant is None:
         raise HTTPException(status_code=404, detail="tenant not found")
+    enforce_tenant_not_disabled(tenant.id, disabled=tenant.disabled)
 
     try:
         session = start_topup_checkout(

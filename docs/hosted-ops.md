@@ -248,7 +248,7 @@ Instant deny without waiting on Stripe:
 1. Set `"disabled": true` on the tenant in `tenants.json` and recreate the gateway (hand edits are read on boot; there is no live reload trigger), **or**
 2. Set `ABUSE_DISABLED_TENANT_IDS=cus_…,other_id` and recreate gateway.
 
-Customer Bearer → **403** `tenant_disabled`. Ops token still works. Billing webhooks never suspend or modify tenants; the kill switch is the only disable path.
+Customer Bearer → **403** `tenant_disabled`. Ops token still works. Provisioner top-ups (`POST /v1/admin/tenants/{id}/topup`) are also refused **403** `tenant_disabled` for disabled/killed tenants, while provisioner wallet/usage reads stay available. Billing webhooks never suspend or modify tenants; the kill switch is the only disable path.
 
 Rate-limit spikes: lower `ABUSE_RATE_LIMIT_*` or investigate; Watch bandwidth is Caddy/LB, not the gateway.
 

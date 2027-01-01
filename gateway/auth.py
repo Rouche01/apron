@@ -55,6 +55,19 @@ def _rate_limit_or_429(bucket: str, key: str) -> None:
     )
 
 
+def enforce_tenant_not_disabled(tenant_id: str, *, disabled: bool) -> None:
+    """Raise 403 ``tenant_disabled`` when a tenant is suspended/killed."""
+    if disabled or abuse_mod.is_tenant_denied(tenant_id):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "tenant disabled",
+                "code": "tenant_disabled",
+                "tenant_id": tenant_id,
+            },
+        )
+
+
 def _enforce_billing_ip_limit(request: Request) -> None:
     """Billing top-up route: per-IP limit when tenancy (hosted) is on."""
     if runtime.tenants is None:

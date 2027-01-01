@@ -23,7 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 import runtime
-from auth import _enforce_provisioning_ip_limit
+from auth import _enforce_provisioning_ip_limit, enforce_tenant_not_disabled
 from billing import (
     TOPUP_MAX_CENTS,
     TOPUP_MIN_CENTS,
@@ -195,6 +195,7 @@ def tenant_topup_endpoint(
 ) -> dict[str, Any]:
     """Start a Stripe Checkout top-up for a provisioned shared-pool tenant."""
     tenant = _require_shared_pool_tenant(tenant_id)
+    enforce_tenant_not_disabled(tenant.id, disabled=tenant.disabled)
     _require_wallet_ledger()
     cfg = _require_billing_config()
     try:

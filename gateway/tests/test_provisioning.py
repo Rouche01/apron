@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -424,6 +425,52 @@ def test_admin_topup_success_args_response_and_audit(
         for rec in caplog.records
     )
     assert _PROV_TOKEN not in caplog.text
+
+
+def test_admin_topup_403_when_tenant_disabled_but_reads_still_work(
+    service_client, monkeypatch: pytest.MonkeyPatch
+):
+    tc, reg, _path, _wallet, _usage = service_client
+    _billing_env(monkeypatch)
+    tid = _provision(tc, email="buyer@example.com")["tenant_id"]
+    tenant = reg.get(tid)
+    assert tenant is not None
+    reg.upsert_tenant(replace(tenant, disabled=True))
+
+    blocked = tc.post(
+        f"/v1/admin/tenants/{tid}/topup",
+        headers=_auth(_PROV_TOKEN),
+        json={"amount_cents": 2500},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"]["code"] == "tenant_disabled"
+
+    # Reads still work for support/ops visibility of a suspended tenant.
+    assert (
+        tc.get(
+            f"/v1/admin/tenants/{tid}/wallet",
+            headers=_auth(_PROV_TOKEN),
+        ).status_code
+        == 200
+    )
+    assert (
+        tc.get(
+            f"/v1/admin/tenants/{tid}/usage",
+            headers=_auth(_PROV_TOKEN),
+        ).status_code
+        == 200
+    )
+
+    # Env deny-list kills top-up too.
+    reg.upsert_tenant(replace(tenant, disabled=False))
+    monkeypatch.setenv("ABUSE_DISABLED_TENANT_IDS", tid)
+    denied = tc.post(
+        f"/v1/admin/tenants/{tid}/topup",
+        headers=_auth(_PROV_TOKEN),
+        json={"amount_cents": 2500},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "tenant_disabled"
 
 
 def test_admin_topup_401_rejects_missing_wrong_ops_and_tenant_keys(
