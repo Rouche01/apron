@@ -19,12 +19,11 @@ import logging
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 import runtime
-from auth import _enforce_provisioning_ip_limit, enforce_tenant_not_disabled
+from auth import enforce_tenant_not_disabled, require_provisioning_token
 from billing import (
     TOPUP_MAX_CENTS,
     TOPUP_MIN_CENTS,
@@ -34,12 +33,7 @@ from billing import (
     load_config_from_env,
     start_topup_checkout,
 )
-from provisioning import (
-    create_payg_tenant,
-    provisioning_token_configured,
-    provisioning_token_conflict,
-    provisioning_token_valid,
-)
+from provisioning import create_payg_tenant, get_managed_tenant
 from tenancy import Tenant
 from usage import MeterRules, build_usage_report, parse_usage_bound
 from wallet import WalletLedger, WalletLedgerError
@@ -52,8 +46,6 @@ from wallet_view import (
 router = APIRouter()
 
 logger = logging.getLogger("computer.gateway.provisioning")
-
-_security = HTTPBearer(auto_error=False)
 
 
 class CreateTenantBody(BaseModel):
@@ -76,46 +68,13 @@ class TenantTopupBody(BaseModel):
     )
 
 
-def _require_provisioning_token(
-    request: Request,
-    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_security)],
-) -> None:
-    """404 when provisioning/tenancy is unavailable; else validate the token."""
-    if runtime.tenants is None or not provisioning_token_configured():
-        raise HTTPException(status_code=404, detail="Not Found")
-    _enforce_provisioning_ip_limit(request)
-    conflict = provisioning_token_conflict(
-        runtime.tenants, ops_token=runtime.API_TOKEN
-    )
-    if conflict is not None:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "ok": False,
-                "error": conflict,
-                "code": "provisioning_misconfigured",
-            },
-        )
-    token = ""
-    if creds is not None and creds.scheme.lower() == "bearer":
-        token = (creds.credentials or "").strip()
-    if not provisioning_token_valid(token):
-        raise HTTPException(
-            status_code=401, detail="invalid or missing bearer token"
-        )
-
-
 def _require_shared_pool_tenant(tenant_id: str) -> Tenant:
     """Provisioner routes only act on provisioner-managed shared-pool tenants."""
     reg = runtime.tenants
     if reg is None:
         raise HTTPException(status_code=404, detail="Not Found")
-    tenant = reg.get(tenant_id)
-    if (
-        tenant is None
-        or not tenant.shared_pool
-        or tenant.managed_by != "provisioner"
-    ):
+    tenant = get_managed_tenant(reg, tenant_id)
+    if tenant is None:
         raise HTTPException(status_code=404, detail="Not Found")
     return tenant
 
@@ -143,7 +102,7 @@ def _require_billing_config() -> BillingConfig:
 
 @router.post("/v1/admin/tenants", tags=["provisioning"], status_code=201)
 def create_tenant_endpoint(
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     body: Annotated[CreateTenantBody | None, Body()] = None,
 ) -> dict[str, Any]:
@@ -196,7 +155,7 @@ def create_tenant_endpoint(
 @router.post("/v1/admin/tenants/{tenant_id}/topup", tags=["provisioning"])
 def tenant_topup_endpoint(
     tenant_id: str,
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     body: TenantTopupBody,
 ) -> dict[str, Any]:
@@ -232,7 +191,7 @@ def tenant_topup_endpoint(
 @router.get("/v1/admin/tenants/{tenant_id}/wallet", tags=["provisioning"])
 def tenant_wallet_endpoint(
     tenant_id: str,
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     recent_limit: Annotated[
         int,
@@ -267,7 +226,7 @@ def tenant_wallet_endpoint(
 @router.get("/v1/admin/tenants/{tenant_id}/usage", tags=["provisioning"])
 def tenant_usage_endpoint(
     tenant_id: str,
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     from_: Annotated[
         str | None,

@@ -181,6 +181,26 @@ def _normalize_plan(plan: str | None) -> str | None:
     return candidate
 
 
+def get_managed_tenant(
+    registry: TenantRegistry, tenant_id: str
+) -> Tenant | None:
+    """Return a provisioner-managed shared-pool tenant, else ``None``.
+
+    Provisioner-scoped routes (``/v1/admin/tenants/{id}/…``) act only on
+    tenants created by ``create_payg_tenant``: ``shared_pool: true`` **and**
+    ``managed_by == "provisioner"``. Manually added shared-pool rows and
+    unknown ids alike return ``None``.
+    """
+    tenant = registry.get(tenant_id)
+    if (
+        tenant is None
+        or not tenant.shared_pool
+        or tenant.managed_by != "provisioner"
+    ):
+        return None
+    return tenant
+
+
 def create_payg_tenant(
     registry: TenantRegistry,
     *,

@@ -81,9 +81,10 @@ curl -s -X POST "$GW/v1/admin/tenants" \
   `provisioning audit action=create` with the tenant id plus each key's id, kind
   and fingerprint (never secrets).
 - **Server key scope:** `svc_…` is accepted only on `GET /v1/wallet`, `GET /v1/usage`,
-  `POST /v1/billing/topup` and the `/v1/keys*` prefix; every other route (sessions,
-  seats, workspaces, recordings, watch-control/action, system-info, …) returns
-  **403** `key_scope`. Agent keys (`cwa_…`) keep the full tenant `/v1` API.
+  `POST /v1/billing/topup` and tenant key management (`GET/POST /v1/keys`,
+  `DELETE /v1/keys/{key_id}`, `POST /v1/keys/{key_id}/rotate`); every other route
+  (sessions, seats, workspaces, recordings, watch-control/action, system-info, …)
+  returns **403** `key_scope`. Agent keys (`cwa_…`) keep the full tenant `/v1` API.
 - Auth: `PROVISIONING_TOKEN` only — `COMPUTER_API_TOKEN` and tenant keys get **401**;
   **404** when `PROVISIONING_TOKEN` is unset or tenancy is off; **400** unknown `plan`;
   **429** per-IP limit (`ABUSE_RATE_LIMIT_PROVISIONING_RPM`, default 20/min);
@@ -101,6 +102,21 @@ curl -s -X POST "$GW/v1/admin/tenants" \
   `managed_by: "provisioner"` — manually added shared-pool rows return **404**.
   `apron-web` can alternatively call the customer routes with the tenant's
   `server_key`. The customer-key route `POST /v1/billing/topup` is unchanged.
+- **Key management (`apron-web` flow):** the create response gives `apron-web` the
+  tenant's `agent` key (`cwa_…`, deliver once) and `server` key (`svc_…`, store
+  encrypted server-side). Logged-in requests use the tenant's `svc_…` key; the
+  API-keys page uses it on `GET /v1/keys` (list metadata), `POST /v1/keys` (issue
+  an `agent` key, plaintext once, `Cache-Control: no-store`),
+  `DELETE /v1/keys/{key_id}` (soft-revoke) and
+  `POST /v1/keys/{key_id}/rotate` (replace an agent key, same kind/label). A
+  `svc_…` key can never list, issue, revoke, or rotate `server` keys. If
+  `apron-web` loses its server key, the provisioner recovers with
+  `PROVISIONING_TOKEN` on `/v1/admin/tenants/{id}/keys*` (list either kind, issue
+  a new `server` key, revoke/rotate server keys including the last active one).
+  Listings never include hashes or plaintext; `tenants.json` stores only SHA-256
+  digests; key operations log `keys audit action=key_issue|key_revoke|key_rotate`
+  with actor/tenant/key id/kind/fingerprint (never secrets). Details:
+  [v1.md](v1.md) **Keys (management)**.
 
 **Manual (invite-only launch).** Ops can still onboard a tenant by hand (the `:ro`
 single-file mount is fine for this):
@@ -136,10 +152,12 @@ python3 -c "import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexd
    (keep it for audit; auth ignores revoked keys).
 4. Validate the file (command above), recreate gateway, and verify the key
    authenticates: `curl -s -H "Authorization: Bearer <key>" "$GW/v1/wallet"`.
-5. Deliver the key once over a secure channel. To rotate/revoke, add the new hashed
-   `keys` entry, set `revoked_at` on the old one (or set `"disabled": true` for the
-   whole tenant), and recreate gateway again — see
-   [`hosted-security.md`](hosted-security.md) **Token rotation**.
+5. Deliver the key once over a secure channel. For provisioned shared-pool tenants
+   use the key-management endpoints (`/v1/keys*` with a `svc_…` key, or
+   `/v1/admin/tenants/{id}/keys*` with `PROVISIONING_TOKEN`). For hand-added rows
+   (no managed_by), add the new hashed `keys` entry, set `revoked_at` on the old
+   one (or set `"disabled": true` for the whole tenant), and recreate gateway again
+   — see [`hosted-security.md`](hosted-security.md) **Token rotation**.
 
 **Schema note / one-time conversion:** `tenants.json` uses only the structured
 hashed `keys` list. Legacy plaintext `api_keys` and `api_key_hashes` rows were
@@ -158,9 +176,9 @@ notes and other follow-ups: `.pi/plans/payg-tenant-onboarding.md`.
 | Bearer | Access |
 |--------|--------|
 | Agent key `cwa_…` from `tenants.json` `keys` (`kind: "agent"`) | Full tenant `/v1` API: shared-pool PAYG (`shared_pool: true`): any seat; allowlist/reserved tenant: only its `seat_ids`; own sessions + recordings + wallet/usage/topup |
-| Server key `svc_…` from `tenants.json` `keys` (`kind: "server"`) | Tenant-scoped **server-only** routes: `GET /v1/wallet`, `GET /v1/usage`, `POST /v1/billing/topup`, `/v1/keys*`. Every other route (sessions, seats, workspaces, recordings, watch-control/action, system-info, …) → **403** `key_scope` |
+| Server key `svc_…` from `tenants.json` `keys` (`kind: "server"`) | Tenant-scoped **server-only** routes: `GET /v1/wallet`, `GET /v1/usage`, `POST /v1/billing/topup`, and tenant key management (`GET/POST /v1/keys`, `DELETE /v1/keys/{key_id}`, `POST /v1/keys/{key_id}/rotate`; agent keys only). Every other route (sessions, seats, workspaces, recordings, watch-control/action, system-info, …) → **403** `key_scope` |
 | `COMPUTER_API_TOKEN` | Ops — all seats / sessions / recordings |
-| `PROVISIONING_TOKEN` | Provisioner only: `POST /v1/admin/tenants` plus scoped `/v1/admin/tenants/{id}/topup` · `/wallet` · `/usage` for provisioner-managed (`managed_by: "provisioner"`) shared-pool tenants (never maps to ops; cannot lease). 404 when unset |
+| `PROVISIONING_TOKEN` | Provisioner only: `POST /v1/admin/tenants` plus scoped `/v1/admin/tenants/{id}/topup` · `/wallet` · `/usage` · `/keys*` for provisioner-managed (`managed_by: "provisioner"`) shared-pool tenants (never maps to ops; cannot lease). 404 when unset |
 | Missing / wrong | **401** |
 
 When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional in dev).
@@ -179,7 +197,7 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 | Field | Meaning |
 |-------|---------|
 | `keys` | Structured list of hashed tenant API keys: `[{id, hash, kind, label?, created_at, revoked_at?}]` (`id` unique across tenants; `hash` 64-char lowercase SHA-256 hex of the plaintext key; `kind` `agent` \| `server`; optional `label`; `created_at` ISO timestamp; optional `revoked_at` soft-revokes while keeping the entry for audit). Plaintext keys are never stored; revoked keys never authenticate; duplicate key ids or hashes across active/revoked entries or tenants fail validation. Legacy `api_keys` / `api_key_hashes` rows are rejected at boot |
-| `managed_by` | Optional owner marker. `create_payg_tenant` writes `"provisioner"`; the provisioner-scoped `/v1/admin/tenants/{id}/{topup,wallet,usage}` routes require `shared_pool: true` **and** `managed_by: "provisioner"` (else **404**). Manually added shared-pool rows omit it |
+| `managed_by` | Optional owner marker. `create_payg_tenant` writes `"provisioner"`; the provisioner-scoped `/v1/admin/tenants/{id}/{topup,wallet,usage,keys*}` routes require `shared_pool: true` **and** `managed_by: "provisioner"` (else **404**). Manually added shared-pool rows omit it |
 | `seat_ids` | Optional allowlist of inventory seats this tenant may claim — for reserved tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing) |
 | `shared_pool` | Optional bool (default `false`; launch PAYG tenants set `true`). Shared-pool entitlement: any free warm seat + lease-burst within `*_BURST_MAX`; auth stays tenant-scoped |
 | `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/plans.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. `plan` is a defaults preset only (`starter`/`pro`), not a billing entitlement. A number ≥ 1 is an explicit override |

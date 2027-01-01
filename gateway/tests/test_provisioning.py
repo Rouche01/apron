@@ -944,10 +944,11 @@ def test_server_key_auth_matrix(service_client, monkeypatch):
     assert topup.status_code == 200, topup.text
     assert topup.json()["tenant_id"] == tid
 
-    # /v1/keys prefix is reserved for Phase 3 (allowed past scope → route 404).
-    for path in ("/v1/keys", "/v1/keys/k_abc"):
-        r = tc.get(path, headers=server)
-        assert r.status_code == 404, (path, r.text)
+    # /v1/keys is reachable with the tenant's server key (metadata only).
+    listed = tc.get("/v1/keys", headers=server)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["tenant_id"] == tid
+    assert {k["kind"] for k in listed.json()["keys"]} == {"agent", "server"}
 
     # Server key denied on agent/ops routes with 403 key_scope.
     for method, path, body in (
