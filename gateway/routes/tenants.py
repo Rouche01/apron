@@ -1,10 +1,11 @@
 """Server-side PAYG tenant provisioning + provisioner-scoped tenant services.
 
 ``POST /v1/admin/tenants`` creates a shared-pool PAYG tenant and returns its
-freshly generated API key once. ``POST /v1/admin/tenants/{id}/topup``,
-``GET /v1/admin/tenants/{id}/wallet`` and ``GET /v1/admin/tenants/{id}/usage``
-let a server-side provisioner (``apron-web``) start top-ups and read wallet /
-usage for a provisioned tenant without storing the customer key.
+freshly generated agent (``cwa_``) and server (``svc_``) keys once.
+``POST /v1/admin/tenants/{id}/topup``, ``GET /v1/admin/tenants/{id}/wallet``
+and ``GET /v1/admin/tenants/{id}/usage`` let a server-side provisioner
+(``apron-web``) start top-ups and read wallet / usage for a provisioned tenant
+(``managed_by == "provisioner"``) without storing the customer key.
 
 Bearer ``PROVISIONING_TOKEN`` only — never the ops token or a tenant API key,
 and never mapped to an ops context. Returns 404 when ``PROVISIONING_TOKEN`` is
@@ -18,12 +19,11 @@ import logging
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 import runtime
-from auth import _enforce_provisioning_ip_limit, enforce_tenant_not_disabled
+from auth import enforce_tenant_not_disabled, require_provisioning_token
 from billing import (
     TOPUP_MAX_CENTS,
     TOPUP_MIN_CENTS,
@@ -33,12 +33,7 @@ from billing import (
     load_config_from_env,
     start_topup_checkout,
 )
-from provisioning import (
-    create_payg_tenant,
-    provisioning_token_configured,
-    provisioning_token_conflict,
-    provisioning_token_valid,
-)
+from provisioning import create_payg_tenant, get_managed_tenant
 from tenancy import Tenant
 from usage import MeterRules, build_usage_report, parse_usage_bound
 from wallet import WalletLedger, WalletLedgerError
@@ -51,8 +46,6 @@ from wallet_view import (
 router = APIRouter()
 
 logger = logging.getLogger("computer.gateway.provisioning")
-
-_security = HTTPBearer(auto_error=False)
 
 
 class CreateTenantBody(BaseModel):
@@ -75,42 +68,13 @@ class TenantTopupBody(BaseModel):
     )
 
 
-def _require_provisioning_token(
-    request: Request,
-    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_security)],
-) -> None:
-    """404 when provisioning/tenancy is unavailable; else validate the token."""
-    if runtime.tenants is None or not provisioning_token_configured():
-        raise HTTPException(status_code=404, detail="Not Found")
-    _enforce_provisioning_ip_limit(request)
-    conflict = provisioning_token_conflict(
-        runtime.tenants, ops_token=runtime.API_TOKEN
-    )
-    if conflict is not None:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "ok": False,
-                "error": conflict,
-                "code": "provisioning_misconfigured",
-            },
-        )
-    token = ""
-    if creds is not None and creds.scheme.lower() == "bearer":
-        token = (creds.credentials or "").strip()
-    if not provisioning_token_valid(token):
-        raise HTTPException(
-            status_code=401, detail="invalid or missing bearer token"
-        )
-
-
 def _require_shared_pool_tenant(tenant_id: str) -> Tenant:
-    """Provisioner routes only act on existing shared-pool (PAYG) tenants."""
+    """Provisioner routes only act on provisioner-managed shared-pool tenants."""
     reg = runtime.tenants
     if reg is None:
         raise HTTPException(status_code=404, detail="Not Found")
-    tenant = reg.get(tenant_id)
-    if tenant is None or not tenant.shared_pool:
+    tenant = get_managed_tenant(reg, tenant_id)
+    if tenant is None:
         raise HTTPException(status_code=404, detail="Not Found")
     return tenant
 
@@ -138,11 +102,11 @@ def _require_billing_config() -> BillingConfig:
 
 @router.post("/v1/admin/tenants", tags=["provisioning"], status_code=201)
 def create_tenant_endpoint(
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     body: Annotated[CreateTenantBody | None, Body()] = None,
 ) -> dict[str, Any]:
-    """Create a shared-pool PAYG tenant; return its API key once."""
+    """Create a shared-pool PAYG tenant; return its agent + server keys once."""
     body = body or CreateTenantBody()
     reg = runtime.tenants
     if reg is None:
@@ -157,7 +121,7 @@ def create_tenant_endpoint(
             },
         )
     try:
-        tenant, api_key = create_payg_tenant(
+        tenant, api_key, server_key = create_payg_tenant(
             reg,
             email=body.email,
             plan=body.plan,
@@ -172,11 +136,13 @@ def create_tenant_endpoint(
     return {
         "tenant_id": tenant.id,
         "api_key": api_key,
+        "server_key": server_key,
         "tenant": {
             "id": tenant.id,
             "email": tenant.email,
             "plan": tenant.plan,
             "shared_pool": tenant.shared_pool,
+            "managed_by": tenant.managed_by,
             "seat_ids": sorted(tenant.seat_ids),
             "max_concurrent_leases": tenant.max_concurrent_leases,
             "max_lease_ttl_sec": tenant.max_lease_ttl_sec,
@@ -189,7 +155,7 @@ def create_tenant_endpoint(
 @router.post("/v1/admin/tenants/{tenant_id}/topup", tags=["provisioning"])
 def tenant_topup_endpoint(
     tenant_id: str,
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     body: TenantTopupBody,
 ) -> dict[str, Any]:
@@ -225,7 +191,7 @@ def tenant_topup_endpoint(
 @router.get("/v1/admin/tenants/{tenant_id}/wallet", tags=["provisioning"])
 def tenant_wallet_endpoint(
     tenant_id: str,
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     recent_limit: Annotated[
         int,
@@ -260,7 +226,7 @@ def tenant_wallet_endpoint(
 @router.get("/v1/admin/tenants/{tenant_id}/usage", tags=["provisioning"])
 def tenant_usage_endpoint(
     tenant_id: str,
-    _auth: Annotated[None, Depends(_require_provisioning_token)],
+    _auth: Annotated[None, Depends(require_provisioning_token)],
     response: Response,
     from_: Annotated[
         str | None,

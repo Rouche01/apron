@@ -16,6 +16,7 @@ os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from key_helpers import key_entry, tenant_key  # noqa: E402
 
 import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
@@ -120,8 +121,8 @@ def test_shared_pool_parse_entitlement_and_round_trip(tmp_path: Path):
     path = _write_tenants(
         tmp_path,
         [
-            {"id": "payg", "api_keys": ["key-payg"], "shared_pool": True},
-            {"id": "acme", "api_keys": ["key-acme"], "seat_ids": ["desk1"]},
+            {"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True},
+            {"id": "acme", "keys": [key_entry("key-acme")], "seat_ids": ["desk1"]},
         ],
     )
     reg = TenantRegistry.from_path(path)
@@ -155,7 +156,7 @@ def test_shared_pool_parse_entitlement_and_round_trip(tmp_path: Path):
     reg2.upsert_tenant(
         Tenant(
             id="payg",
-            api_keys=frozenset({"key-payg"}),
+            keys=(tenant_key("key-payg"),),
             seat_ids=frozenset(),
             shared_pool=True,
         )
@@ -163,7 +164,7 @@ def test_shared_pool_parse_entitlement_and_round_trip(tmp_path: Path):
     reg2.upsert_tenant(
         Tenant(
             id="acme",
-            api_keys=frozenset({"key-acme"}),
+            keys=(tenant_key("key-acme"),),
             seat_ids=frozenset({"desk1"}),
         )
     )
@@ -183,7 +184,7 @@ def test_shared_pool_requires_empty_seat_ids(tmp_path: Path):
         [
             {
                 "id": "payg",
-                "api_keys": ["key-payg"],
+                "keys": [key_entry("key-payg")],
                 "shared_pool": True,
                 "seat_ids": ["desk1"],
             }
@@ -197,7 +198,7 @@ def test_shared_pool_requires_empty_seat_ids(tmp_path: Path):
         reg.upsert_tenant(
             Tenant(
                 id="payg",
-                api_keys=frozenset({"key-payg"}),
+                keys=(tenant_key("key-payg"),),
                 seat_ids=frozenset({"desk1"}),
                 shared_pool=True,
             )
@@ -208,8 +209,8 @@ def test_shared_pool_tenant_leases_any_free_seat(tmp_path: Path):
     path = _write_tenants(
         tmp_path,
         [
-            {"id": "payg", "api_keys": ["key-payg"], "shared_pool": True},
-            {"id": "acme", "api_keys": ["key-acme"], "seat_ids": ["desk1"]},
+            {"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True},
+            {"id": "acme", "keys": [key_entry("key-acme")], "seat_ids": ["desk1"]},
         ],
     )
     reg = TenantRegistry.from_path(path)
@@ -317,8 +318,8 @@ def test_shared_pool_burst_api_attribution_and_usage(
         tmp_path,
         monkeypatch,
         [
-            {"id": "payg", "api_keys": ["key-payg"], "shared_pool": True},
-            {"id": "acme", "api_keys": ["key-acme"], "seat_ids": ["desk1"]},
+            {"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True},
+            {"id": "acme", "keys": [key_entry("key-acme")], "seat_ids": ["desk1"]},
         ],
         pool,
     )
@@ -382,8 +383,8 @@ def test_shared_pool_api_lists_and_leases_any_seat(
         tmp_path,
         monkeypatch,
         [
-            {"id": "payg", "api_keys": ["key-payg"], "shared_pool": True},
-            {"id": "acme", "api_keys": ["key-acme"], "seat_ids": ["desk1"]},
+            {"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True},
+            {"id": "acme", "keys": [key_entry("key-acme")], "seat_ids": ["desk1"]},
         ],
         pool,
     )
@@ -427,7 +428,7 @@ def test_effective_max_concurrent_leases_precedence(
     def _tenant(**kw) -> Tenant:
         return Tenant(
             id="t",
-            api_keys=frozenset(),
+            keys=(),
             seat_ids=frozenset(),
             **kw,
         )
@@ -467,20 +468,20 @@ def test_authenticate_key_resolves_concurrency(
         [
             {
                 "id": "inherited_plan",
-                "api_keys": ["key-1"],
+                "keys": [key_entry("key-1")],
                 "seat_ids": ["desk1"],
                 "plan": "starter",
             },
             {
                 "id": "explicit",
-                "api_keys": ["key-2"],
+                "keys": [key_entry("key-2")],
                 "seat_ids": ["desk2"],
                 "plan": "pro",
                 "max_concurrent_leases": 5,
             },
             {
                 "id": "env_only",
-                "api_keys": ["key-3"],
+                "keys": [key_entry("key-3")],
                 "shared_pool": True,
             },
         ],
@@ -514,22 +515,22 @@ def test_max_concurrent_leases_parse_and_validation(tmp_path: Path):
     path = _write_tenants(
         tmp_path,
         [
-            {"id": "a", "api_keys": ["k-a"], "seat_ids": ["desk1"]},
+            {"id": "a", "keys": [key_entry("k-a")], "seat_ids": ["desk1"]},
             {
                 "id": "b",
-                "api_keys": ["k-b"],
+                "keys": [key_entry("k-b")],
                 "seat_ids": ["desk2"],
                 "max_concurrent_leases": None,
             },
             {
                 "id": "c",
-                "api_keys": ["k-c"],
+                "keys": [key_entry("k-c")],
                 "seat_ids": ["desk3"],
                 "max_concurrent_leases": "",
             },
             {
                 "id": "d",
-                "api_keys": ["k-d"],
+                "keys": [key_entry("k-d")],
                 "seat_ids": ["desk4"],
                 "max_concurrent_leases": 4,
             },
@@ -549,7 +550,7 @@ def test_max_concurrent_leases_parse_and_validation(tmp_path: Path):
                     "tenants": [
                         {
                             "id": "x",
-                            "api_keys": ["k-x"],
+                            "keys": [key_entry("k-x")],
                             "seat_ids": ["desk1"],
                             "max_concurrent_leases": bad,
                         }
@@ -573,7 +574,7 @@ def payg_plan_capped_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         [
             {
                 "id": "payg",
-                "api_keys": ["key-payg"],
+                "keys": [key_entry("key-payg")],
                 "shared_pool": True,
                 "plan": "starter",
             }
@@ -619,7 +620,7 @@ def payg_explicit_override_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         [
             {
                 "id": "payg",
-                "api_keys": ["key-payg"],
+                "keys": [key_entry("key-payg")],
                 "shared_pool": True,
                 "plan": "starter",
                 "max_concurrent_leases": 2,
@@ -666,22 +667,22 @@ def test_parked_ttl_parse_validation_and_round_trip(tmp_path: Path):
     path = _write_tenants(
         tmp_path,
         [
-            {"id": "absent", "api_keys": ["k-a"], "seat_ids": ["desk1"]},
+            {"id": "absent", "keys": [key_entry("k-a")], "seat_ids": ["desk1"]},
             {
                 "id": "null",
-                "api_keys": ["k-b"],
+                "keys": [key_entry("k-b")],
                 "seat_ids": ["desk2"],
                 "parked_ttl_sec": None,
             },
             {
                 "id": "empty",
-                "api_keys": ["k-c"],
+                "keys": [key_entry("k-c")],
                 "seat_ids": ["desk3"],
                 "parked_ttl_sec": "",
             },
             {
                 "id": "explicit",
-                "api_keys": ["k-d"],
+                "keys": [key_entry("k-d")],
                 "seat_ids": ["desk4"],
                 "parked_ttl_sec": 300,
             },
@@ -701,7 +702,7 @@ def test_parked_ttl_parse_validation_and_round_trip(tmp_path: Path):
                     "tenants": [
                         {
                             "id": "x",
-                            "api_keys": ["k-x"],
+                            "keys": [key_entry("k-x")],
                             "seat_ids": ["desk1"],
                             "parked_ttl_sec": bad,
                         }
@@ -720,7 +721,7 @@ def test_parked_ttl_parse_validation_and_round_trip(tmp_path: Path):
     reg2.upsert_tenant(
         Tenant(
             id="with_ttl",
-            api_keys=frozenset({"k-1"}),
+            keys=(tenant_key("k-1"),),
             seat_ids=frozenset({"desk1"}),
             parked_ttl_sec=300,
         )
@@ -728,7 +729,7 @@ def test_parked_ttl_parse_validation_and_round_trip(tmp_path: Path):
     reg2.upsert_tenant(
         Tenant(
             id="no_ttl",
-            api_keys=frozenset({"k-2"}),
+            keys=(tenant_key("k-2"),),
             seat_ids=frozenset({"desk2"}),
         )
     )
@@ -759,7 +760,7 @@ def test_effective_parked_ttl_precedence(
     def _tenant(**kw) -> Tenant:
         return Tenant(
             id="t",
-            api_keys=frozenset(),
+            keys=(),
             seat_ids=frozenset(),
             **kw,
         )
@@ -781,20 +782,20 @@ def test_effective_parked_ttl_precedence(
         [
             {
                 "id": "plan_only",
-                "api_keys": ["k-1"],
+                "keys": [key_entry("k-1")],
                 "seat_ids": ["desk1"],
                 "plan": "parked_plan",
             },
             {
                 "id": "override",
-                "api_keys": ["k-2"],
+                "keys": [key_entry("k-2")],
                 "seat_ids": ["desk2"],
                 "plan": "parked_plan",
                 "parked_ttl_sec": 300,
             },
             {
                 "id": "inherit",
-                "api_keys": ["k-3"],
+                "keys": [key_entry("k-3")],
                 "shared_pool": True,
             },
         ],
@@ -815,13 +816,13 @@ def test_parked_ttl_api_lease_slot_and_reattach(
         [
             {
                 "id": "payg",
-                "api_keys": ["key-payg"],
+                "keys": [key_entry("key-payg")],
                 "shared_pool": True,
                 "parked_ttl_sec": 300,
             },
             {
                 "id": "plain",
-                "api_keys": ["key-plain"],
+                "keys": [key_entry("key-plain")],
                 "seat_ids": ["desk2"],
             },
         ],

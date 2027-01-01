@@ -20,6 +20,11 @@ from abuse import (
     BUCKET_OBSERVE,
     BUCKET_PROVISIONING,
 )
+from provisioning import (
+    provisioning_token_configured,
+    provisioning_token_conflict,
+    provisioning_token_valid,
+)
 from tenancy import TenantContext, ops_context, oss_context
 
 _security = HTTPBearer(auto_error=False)
@@ -82,6 +87,67 @@ def _enforce_provisioning_ip_limit(request: Request) -> None:
     _rate_limit_or_429(BUCKET_PROVISIONING, _client_ip(request))
 
 
+def require_provisioning_token(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_security)],
+) -> None:
+    """404 when provisioning/tenancy is unavailable; else validate the token."""
+    if runtime.tenants is None or not provisioning_token_configured():
+        raise HTTPException(status_code=404, detail="Not Found")
+    _enforce_provisioning_ip_limit(request)
+    conflict = provisioning_token_conflict(
+        runtime.tenants, ops_token=runtime.API_TOKEN
+    )
+    if conflict is not None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "ok": False,
+                "error": conflict,
+                "code": "provisioning_misconfigured",
+            },
+        )
+    token = ""
+    if creds is not None and creds.scheme.lower() == "bearer":
+        token = (creds.credentials or "").strip()
+    if not provisioning_token_valid(token):
+        raise HTTPException(
+            status_code=401, detail="invalid or missing bearer token"
+        )
+
+
+# Server keys (``svc_…``, held by apron-web) are limited to wallet/usage/topup
+# and the key-management prefix; every other route is 403 ``key_scope``.
+_SERVER_KEY_ALLOWED_EXACT = frozenset(
+    {
+        ("GET", "/v1/wallet"),
+        ("GET", "/v1/usage"),
+        ("POST", "/v1/billing/topup"),
+    }
+)
+
+
+def _server_key_allowed(method: str, path: str) -> bool:
+    if (method.upper(), path) in _SERVER_KEY_ALLOWED_EXACT:
+        return True
+    return path == "/v1/keys" or path.startswith("/v1/keys/")
+
+
+def _enforce_server_key_scope(ctx: TenantContext, request: Request) -> None:
+    if ctx.key_kind != "server":
+        return
+    if _server_key_allowed(request.method, request.url.path):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "ok": False,
+            "error": "server key not allowed for this route",
+            "code": "key_scope",
+        },
+    )
+
+
 def require_tenant(
     request: Request,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_security)],
@@ -113,6 +179,7 @@ def require_tenant(
                     else BUCKET_GENERAL
                 )
                 _rate_limit_or_429(bucket, ctx.id or "_")
+                _enforce_server_key_scope(ctx, request)
                 return ctx
         raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 

@@ -1,9 +1,18 @@
 {
   "_comment": "Hosted launch model is shared-pool pay-as-you-go: shared_pool: true + empty seat_ids = any free warm seat + burst within *_BURST_MAX (wallet-gated). seat_ids = optional allowlist for reserved tenants or ops pinning (must be empty when shared_pool: true). Omit max_concurrent_leases to inherit (plan -> TENANT_DEFAULT_MAX_CONCURRENT_LEASES -> unlimited). See docs/hosted.md.",
+  "_keys_comment": "Tenant rows store hashed keys only in `keys`: [{id, hash, kind, label?, created_at, revoked_at?}]. `hash` is the lowercase SHA-256 hex digest of the plaintext key (never put plaintext keys in tenants.json). Hash a key with: python3 -c \"import hashlib; print(hashlib.sha256(b'cwa_replace_me').hexdigest())\". `kind` is \"agent\" (cwa_..., full tenant /v1 API) or \"server\" (svc_..., apron-web server-to-server: GET /v1/wallet, GET /v1/usage, POST /v1/billing/topup, /v1/keys* only; 403 key_scope elsewhere). `id` is a random key id (e.g. k_ + 12 lowercase alnum); `created_at` is an ISO-8601 UTC timestamp; set `revoked_at` to soft-revoke while keeping the entry for audit. Legacy `api_keys` / `api_key_hashes` rows are rejected at boot. The example hashes below match the old cwa_test_*_replace_me placeholders — replace them.",
   "tenants": [
     {
       "id": "payg",
-      "api_keys": ["cwa_test_payg_replace_me"],
+      "keys": [
+        {
+          "id": "k_44b684372841",
+          "hash": "44b68437284184f39b7b8b9520b2a865a2c7ce8d6e5a12da8bc42c04bedaba8a",
+          "kind": "agent",
+          "label": "example agent key",
+          "created_at": "2026-01-01T00:00:00Z"
+        }
+      ],
       "seat_ids": [],
       "shared_pool": true,
       "max_concurrent_leases": 1,
@@ -12,7 +21,15 @@
     },
     {
       "id": "acme",
-      "api_keys": ["cwa_test_acme_replace_me"],
+      "keys": [
+        {
+          "id": "k_b85479c990a8",
+          "hash": "b85479c990a85c60434b262c75483ad485b5d6c8fb779a8fb47c8220e1894446",
+          "kind": "agent",
+          "label": "example agent key",
+          "created_at": "2026-01-01T00:00:00Z"
+        }
+      ],
       "seat_ids": ["desk1"],
       "max_concurrent_leases": 1,
       "max_lease_ttl_sec": 3600,
@@ -20,7 +37,15 @@
     },
     {
       "id": "beta",
-      "api_keys": ["cwa_test_beta_replace_me"],
+      "keys": [
+        {
+          "id": "k_9fa05eec7a68",
+          "hash": "9fa05eec7a685922befd9a1291b5a833f2843b0560c474c218d17cf181915898",
+          "kind": "agent",
+          "label": "example agent key",
+          "created_at": "2026-01-01T00:00:00Z"
+        }
+      ],
       "seat_ids": ["desk2"],
       "max_concurrent_leases": 1
     }

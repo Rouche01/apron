@@ -18,6 +18,7 @@ os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from key_helpers import tenant_row  # noqa: E402
 
 import app as app_mod  # noqa: E402
 import runtime  # noqa: E402
@@ -472,16 +473,12 @@ def test_tenant_cannot_restore_or_export_foreign_workspace(
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1", "desk2"],
-                    },
-                    {
-                        "id": "beta",
-                        "api_keys": ["key-beta"],
-                        "seat_ids": ["desk1", "desk2"],
-                    },
+                    tenant_row(
+                        "acme", "key-acme", seat_ids=["desk1", "desk2"]
+                    ),
+                    tenant_row(
+                        "beta", "key-beta", seat_ids=["desk1", "desk2"]
+                    ),
                 ]
             }
         ),

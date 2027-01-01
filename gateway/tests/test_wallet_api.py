@@ -17,6 +17,7 @@ os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from key_helpers import tenant_row  # noqa: E402
 
 import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
@@ -36,8 +37,8 @@ from wallet_rating import WalletRates  # noqa: E402
 
 T0 = datetime(2024, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 
-PAYG = {"id": "payg", "api_keys": ["key-payg"], "shared_pool": True}
-ACME = {"id": "acme", "api_keys": ["key-acme"], "seat_ids": ["desk1"]}
+PAYG = tenant_row("payg", "key-payg", shared_pool=True)
+ACME = tenant_row("acme", "key-acme", seat_ids=["desk1"])
 
 PAYG_AUTH = {"Authorization": "Bearer key-payg"}
 ACME_AUTH = {"Authorization": "Bearer key-acme"}

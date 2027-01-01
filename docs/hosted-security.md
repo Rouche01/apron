@@ -21,7 +21,7 @@ Companion to [hosted.md](hosted.md) (tenancy/billing) and [hosted-ops.md](hosted
 
 | Surface | Public? | Auth |
 |---------|---------|------|
-| Gateway `/v1` | Yes (via proxy) | Bearer (ops or tenant key) |
+| Gateway `/v1` | Yes (via proxy) | Bearer (ops, agent `cwa_…` key, or scoped server `svc_…` key) |
 | Gateway `/admin` (admin UI shell + guarded actions) | Yes (via proxy) | **Public static shell — no data or token**; Bearer entered in the browser, kept in `sessionStorage`, sent only to same-origin `/v1`; actions use existing `/v1` auth/tenant checks; CSP applied; disable with `ADMIN_UI=0` |
 | Gateway `/health` `/ready` | Yes (probes) | None (no secrets) |
 | Billing webhook | Yes | Stripe signature |
@@ -118,10 +118,55 @@ Inventory `url` values stay as Docker DNS (`http://worker-1:8000`). Lease `vnc_u
 
 ### Customer API keys (`tenants.json`)
 
-1. Edit the tenant’s `api_keys` list: add a new `cwa_…` key (or replace).
-2. Validate the file, then recreate the gateway so the registry reloads on boot (there is no live reload trigger; billing never upserts tenants).
-3. Give the customer the new key; remove the old key from `api_keys` once they cut over.
-4. Suspend/kill: set `"disabled": true` in `tenants.json` (or `ABUSE_DISABLED_TENANT_IDS`) and recreate the gateway; billing webhooks never modify tenants.
+Tenant rows store only hashed keys in a structured `keys` list:
+`[{"id", "hash", "kind", "label"?, "created_at", "revoked_at"?}]` — `hash` is the
+lowercase SHA-256 hex digest of the plaintext key, `kind` is `agent` (`cwa_…`,
+full tenant `/v1` API) or `server` (`svc_…`, `apron-web` server-to-server:
+`GET /v1/wallet`, `GET /v1/usage`, `POST /v1/billing/topup`, tenant key management
+`/v1/keys*` — **403** `key_scope` on other routes). Plaintext keys never go in
+`tenants.json`.
+
+**Rotation/revocation via the key-management endpoints** (provisioned shared-pool
+tenants; immediate, no gateway restart):
+
+- **Agent keys:** the tenant's `svc_…` key can `GET /v1/keys`, `POST /v1/keys`
+  (issue), `DELETE /v1/keys/{key_id}` (soft-revoke) and
+  `POST /v1/keys/{key_id}/rotate` on its own tenant. `POST /v1/keys` and rotate
+  return the new plaintext **once** with `Cache-Control: no-store`; only the hash
+  is stored. The old key fails auth immediately (`revoked_at` soft-revoke keeps
+  the entry for audit). Revoking the last active agent key is allowed.
+- **Server keys (`svc_…`):** only the provisioner (`PROVISIONING_TOKEN`) can issue,
+  revoke, or rotate them via `/v1/admin/tenants/{id}/keys*` — a tenant `svc_…` key
+  can never mint, revoke, or rotate a server key (403 `key_scope`). This is the
+  recovery path if `apron-web` loses its stored server key: `POST
+  /v1/admin/tenants/{id}/keys {"kind":"server"}` issues a replacement; the
+  provisioner may revoke/rotate even the last active server key. Mutations on
+  disabled/killed tenants → 403 `tenant_disabled`; the admin key list stays
+  readable.
+- **Audit/leaks:** listings and responses carry metadata only (`id`, `kind`,
+  `label`, `created_at`, `revoked_at`); logs record `keys audit
+  action=key_issue|key_revoke|key_rotate` with actor (`svc` | `provisioning`),
+  tenant id, key id(s), kind, and fingerprint (first 8 hex chars of the hash) —
+  never plaintext or the full hash. Unknown, revoked, and cross-tenant key ids
+  all return **404**.
+
+**Manual file rotation** (hand-added tenants without `managed_by`, or break-glass):
+
+1. Generate a new key (`cwa_…` agent, or `svc_…` server) and hash it:
+   `python3 -c "import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())" '<key>'`.
+2. Edit the tenant’s `keys` list: append a new entry with a fresh random `id`
+   (`k_` + 12 lowercase alnum, unique across tenants), the `hash`, `kind`,
+   optional `label`, and `created_at` (ISO-8601 UTC). To **soft-revoke** the old
+   key, set `"revoked_at": "<ISO timestamp>"` on its entry — keep the entry for
+   audit; auth ignores revoked keys (duplicate hashes/ids are still rejected).
+3. Validate the file, then recreate the gateway so the registry reloads on boot
+   (there is no live reload trigger; billing never upserts tenants).
+4. Give the customer the new key once; old keys stop working as soon as the
+   gateway reloads.
+5. Suspend/kill: set `"disabled": true` in `tenants.json` (or `ABUSE_DISABLED_TENANT_IDS`) and recreate the gateway; billing webhooks never modify tenants. Key mutations for a disabled tenant are refused (403 `tenant_disabled`).
+
+Legacy `api_keys` (plaintext) / `api_key_hashes` rows were removed and are rejected
+at boot; convert them once to `keys` entries before upgrading.
 
 ### Stripe / Phone Harness secrets
 

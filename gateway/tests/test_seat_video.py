@@ -24,6 +24,7 @@ os.environ.setdefault("REQUIRE_WORKER_INVENTORY", "1")
 os.environ.setdefault("COMPUTER_API_TOKEN", "")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from key_helpers import tenant_row  # noqa: E402
 
 import app as app_mod  # noqa: E402
 import runtime  # noqa: E402
@@ -442,16 +443,8 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                    },
-                    {
-                        "id": "beta",
-                        "api_keys": ["key-beta"],
-                        "seat_ids": ["desk2"],
-                    },
+                    tenant_row("acme", "key-acme", seat_ids=["desk1"]),
+                    tenant_row("beta", "key-beta", seat_ids=["desk2"]),
                 ]
             }
         ),
@@ -526,11 +519,7 @@ def test_quota_blocks_video_and_notes_error(tmp_path: Path, monkeypatch: pytest.
         json.dumps(
             {
                 "tenants": [
-                    {
-                        "id": "acme",
-                        "api_keys": ["key-acme"],
-                        "seat_ids": ["desk1"],
-                    }
+                    tenant_row("acme", "key-acme", seat_ids=["desk1"])
                 ]
             }
         ),
