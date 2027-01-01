@@ -318,7 +318,7 @@ def test_topup_route_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         "id": "cs_route_topup",
         "url": "https://checkout.stripe.com/c/pay/cs_route_topup",
     }
-    with patch("routes.billing.StripeClient", return_value=mock_stripe):
+    with patch("billing.StripeClient", return_value=mock_stripe):
         r = tc.post("/v1/billing/topup", json={"amount_cents": 2500}, headers=PAYG_AUTH)
         billed = tc.post(
             "/v1/billing/topup", json={"amount_cents": 500}, headers={
@@ -391,7 +391,7 @@ def test_topup_route_stripe_error_502(tmp_path: Path, monkeypatch: pytest.Monkey
 
     mock_stripe = MagicMock()
     mock_stripe.create_topup_checkout_session.side_effect = StripeAPIError("stripe down")
-    with patch("routes.billing.StripeClient", return_value=mock_stripe):
+    with patch("billing.StripeClient", return_value=mock_stripe):
         r = tc.post("/v1/billing/topup", json={"amount_cents": 2500}, headers=PAYG_AUTH)
     assert r.status_code == 502, r.text
     assert "stripe down" in r.json()["detail"]
@@ -399,7 +399,7 @@ def test_topup_route_stripe_error_502(tmp_path: Path, monkeypatch: pytest.Monkey
 
     mock_stripe2 = MagicMock()
     mock_stripe2.create_topup_checkout_session.side_effect = BillingError("bad amount")
-    with patch("routes.billing.StripeClient", return_value=mock_stripe2):
+    with patch("billing.StripeClient", return_value=mock_stripe2):
         r = tc.post("/v1/billing/topup", json={"amount_cents": 2500}, headers=PAYG_AUTH)
     assert r.status_code == 502, r.text
 
@@ -597,7 +597,7 @@ def test_topup_route_strict_amount_body_tenant_and_auth(
         "id": "cs_strict",
         "url": "https://checkout.example/cs_strict",
     }
-    with patch("routes.billing.StripeClient", return_value=mock_stripe):
+    with patch("billing.StripeClient", return_value=mock_stripe):
         assert (
             tc.post(
                 "/v1/billing/topup", json={"amount_cents": "2500"}, headers=PAYG_AUTH

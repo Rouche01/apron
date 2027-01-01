@@ -32,7 +32,7 @@ Sibling consumer: `~/Projects/relay-os` (`@relay/engines-computer`, CommunityEng
 | `gateway/abuse.py` | **Abuse limits** — sliding-window rate limiter + tenant kill-switch checks |
 | `gateway/warm_floor.py` | **Warm floor** — keep N free warm seats by spawning/retiring `spawned_warm` seats |
 | `gateway/inventory.py` · `lease_state.py` · `parseutil.py` | **Shared plumbing** — inventory loader (`WorkerSpec`), lease snapshot persistence, env parsing helpers |
-| `gateway/wallet.py` · `wallet_rating.py` · `wallet_topup.py` | **Prepaid wallet** — append-only wallet ledger (`$USAGE_DIR/wallet.jsonl`, integer micro-USD), rate/charge from the usage ledger, Stripe top-up credit (opt-in `WALLET_ENABLED=1`) |
+| `gateway/wallet.py` · `wallet_rating.py` · `wallet_topup.py` · `wallet_view.py` | **Prepaid wallet** — append-only wallet ledger (`$USAGE_DIR/wallet.jsonl`, integer micro-USD), rate/charge from the usage ledger, Stripe top-up credit, shared per-tenant wallet view payload (opt-in `WALLET_ENABLED=1`) |
 | `gateway/routes/` | **HTTP route modules** — `admin`, `billing`, `recordings`, `seats`, `sessions`, `tenants`, `usage`, `wallet`, `workspaces` (`APIRouter` modules registered from `app.py`) |
 | `gateway/runtime.py` | **Mutable process globals** — `pool`, `tenants`, `recordings`, `workspaces`, `usage_ledger`, `wallet`, `wallet_rates`, `API_TOKEN`, `rate_limiter` shared by routes and tests |
 | `gateway/auth.py` | **Auth + rate limits** — `require_tenant` / `TenantDep`, session/seat access checks, abuse rate-limit helpers |
@@ -122,6 +122,9 @@ Base: `/v1` · Auth: `Authorization: Bearer $COMPUTER_API_TOKEN` (optional if to
 | `GET` | `/v1/wallet` | Prepaid wallet balance (micro-USD/cents/USD), `low_balance`, charge `cursor` + `recent` ledger rows; tenant-scoped, ops sees a summary + `?tenant_id=`; 404 `wallet_disabled` unless `WALLET_ENABLED=1` — [docs/v1.md](docs/v1.md) |
 | `POST` | `/v1/billing/topup` | Start a one-off Stripe Checkout wallet top-up (`{"amount_cents": 100..100000}`, customer key only) → Checkout `url` + `session_id`; credited only by the signed webhook |
 | `POST` | `/v1/admin/tenants` | Server-side PAYG tenant provisioning (`PROVISIONING_TOKEN` only — never ops/tenant keys); creates a `shared_pool` tenant and returns its `cwa_…` API key once (only the SHA-256 digest is stored in `api_key_hashes`); 404 when token unset or tenancy off — [docs/v1.md](docs/v1.md) |
+| `POST` | `/v1/admin/tenants/{tenant_id}/topup` | Provisioner-only (`PROVISIONING_TOKEN`) Stripe Checkout top-up for a provisioned shared-pool tenant; same body/response as `/v1/billing/topup`; 404 unknown/non-shared tenant, `wallet_disabled`, or billing unconfigured — [docs/v1.md](docs/v1.md) |
+| `GET` | `/v1/admin/tenants/{tenant_id}/wallet` | Provisioner-only (`PROVISIONING_TOKEN`) wallet read for a provisioned shared-pool tenant (`recent_limit` 1–200); same payload as `GET /v1/wallet` for a tenant — [docs/v1.md](docs/v1.md) |
+| `GET` | `/v1/admin/tenants/{tenant_id}/usage` | Provisioner-only (`PROVISIONING_TOKEN`) usage report for a provisioned shared-pool tenant (`from`/`to` ISO-8601); same report shape as `GET /v1/usage` — [docs/v1.md](docs/v1.md) |
 | `POST` | `/v1/workspaces` | Create durable workspace (`label` optional) |
 | `GET` | `/v1/workspaces` | List workspaces (tenant-scoped) |
 | `GET` | `/v1/workspaces/{id}` | Manifest + artifact list (top-level `seat_state` is metadata only; the snapshot blob is never served) |
@@ -235,7 +238,7 @@ Plans: [`.cursor/plans/elastic_seats.plan.md`](.cursor/plans/elastic_seats.plan.
 | `RECORDING_BACKEND` | `local` (default) or `s3` (R2/S3) — [docs/hosted.md](docs/hosted.md) |
 | `RECORDING_S3_*` | Bucket / prefix / endpoint / keys when backend is `s3` |
 | `TENANTS_PATH` | Optional tenants JSON (hosted soft isolation); unset = OSS single-token — [docs/hosted.md](docs/hosted.md) |
-| `PROVISIONING_TOKEN` | Separate high-entropy Bearer for `POST /v1/admin/tenants` (never `COMPUTER_API_TOKEN` or a tenant key); unset → 404; needs a writable tenants directory — [docs/hosted.md](docs/hosted.md) |
+| `PROVISIONING_TOKEN` | Separate high-entropy Bearer for `POST /v1/admin/tenants` and the scoped `/v1/admin/tenants/{id}/topup` · `/wallet` · `/usage` routes (never `COMPUTER_API_TOKEN` or a tenant key); unset → 404; needs a writable tenants directory — [docs/hosted.md](docs/hosted.md) |
 | `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` | Hosted default lease concurrency when neither tenant field nor plan sets it; unset/empty/`0` = unlimited — [docs/hosted.md](docs/hosted.md) |
 | `STRIPE_SECRET_KEY` (+ webhook/success/cancel/topup URLs) | Optional hosted billing; one-off Checkout wallet top-ups (`POST /v1/billing/topup`) credited by the signed webhook; tenants are ops/`apron-web` created — [docs/hosted.md](docs/hosted.md) Billing |
 | `ABUSE_RATE_LIMIT_*` / `ABUSE_DISABLED_TENANT_IDS` | Hosted rate limits + kill switch when tenancy on — [docs/hosted.md](docs/hosted.md) Abuse limits |

@@ -10,27 +10,9 @@ from fastapi import APIRouter, HTTPException, Query
 import runtime
 from auth import TenantDep
 from system_info import get_system_info
-from usage import MeterRules, build_usage_report
+from usage import MeterRules, build_usage_report, parse_usage_bound
 
 router = APIRouter()
-
-
-def _parse_usage_bound(value: str | None, name: str) -> datetime | None:
-    """Parse an optional ISO-8601 query bound; 400 on malformed input."""
-    if value is None or not value.strip():
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400, detail=f"invalid '{name}' timestamp: {value!r}"
-        ) from e
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
 
 
 @router.get("/v1/system-info", tags=["ops"])
@@ -86,8 +68,11 @@ def get_usage(
             raise HTTPException(status_code=404, detail="usage not found")
         target = ctx.id
 
-    from_dt = _parse_usage_bound(from_, "from")
-    to_dt = _parse_usage_bound(to, "to")
+    try:
+        from_dt = parse_usage_bound(from_, "from")
+        to_dt = parse_usage_bound(to, "to")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     if to_dt is None:
         to_dt = datetime.now(timezone.utc)
     events = runtime.usage_ledger.load() if runtime.usage_ledger is not None else []

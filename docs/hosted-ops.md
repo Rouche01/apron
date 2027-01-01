@@ -12,7 +12,7 @@ Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings)
 |------|--------|
 | Host | Linux with Docker Compose; loopback-bound published ports |
 | DNS / TLS | `GATEWAY_PUBLIC_BASE` + inventory `vnc_url` hostnames → Caddy/LB |
-| Secrets | `.env` with real `COMPUTER_API_TOKEN`, tenant keys, optional `PROVISIONING_TOKEN` (only if using `POST /v1/admin/tenants`), optional `RECORDING_S3_*`, Stripe top-up billing vars if the prepaid wallet is on |
+| Secrets | `.env` with real `COMPUTER_API_TOKEN`, tenant keys, optional `PROVISIONING_TOKEN` (only if using `/v1/admin/tenants*` provisioning/scoped services), optional `RECORDING_S3_*`, Stripe top-up billing vars if the prepaid wallet is on |
 | Inventory | Hosted desktop JSON (not localhost Watch URLs) |
 | Tenants | `gateway/tenants.json` mounted; ops token ≠ customer keys; provisioner token ≠ both |
 | Billing (optional) | Public HTTPS to `/v1/billing/webhook`; Stripe secret + webhook secret; tenants mount can stay `:ro` (billing only reads it) unless the provisioning endpoint is used |
@@ -106,9 +106,10 @@ curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
 
 `POST /v1/admin/tenants` (Bearer `PROVISIONING_TOKEN`) creates a shared-pool PAYG tenant and returns its `cwa_…` key once; only the SHA-256 digest is written to `tenants.json` (`api_key_hashes`). Use it for `apron-web` signup instead of hand-editing tenants:
 
-- **Env:** set a separate high-entropy `PROVISIONING_TOKEN` (never reuse `COMPUTER_API_TOKEN`; ops and tenant keys are rejected 401). Unset → **404**. Restrict the `/v1/admin/tenants` path at the proxy to the provisioner origin.
+- **Scoped services:** the same token can start a top-up and read wallet/usage for a provisioned shared-pool tenant via `POST /v1/admin/tenants/{id}/topup`, `GET /v1/admin/tenants/{id}/wallet` and `GET /v1/admin/tenants/{id}/usage` — so `apron-web` does not need to store the customer key. Unknown or non-shared-pool tenants return **404**; top-up logs `provisioning audit action=topup tenant=<id> amount_cents=<n>` (no secrets).
+- **Env:** set a separate high-entropy `PROVISIONING_TOKEN` (never reuse `COMPUTER_API_TOKEN`; ops and tenant keys are rejected 401). Unset → **404**. Restrict the `/v1/admin/tenants` path subtree at the proxy to the provisioner origin.
 - **Mount:** writable **directory** (`./deploy/tenants:/etc/computer/tenants:rw` + `TENANTS_PATH=/etc/computer/tenants/tenants.json`); a single-file `:ro` mount fails atomically writes with `EROFS`/`EBUSY`. Registry has no path → **503** `provisioning_unavailable`.
-- **Audit:** gateway logs `provisioning audit action=create tenant=… plan=… key_fingerprint=<8 hex chars> path=…` — never the plaintext key or tenant rows with secrets. Rotate `PROVISIONING_TOKEN` by generating a new secret, updating `.env`, and recreating the gateway (`docker compose up -d --force-recreate gateway`); existing tenant keys keep working.
+- **Audit:** gateway logs `provisioning audit action=create tenant=… plan=… key_fingerprint=<8 hex chars> path=…` and `provisioning audit action=topup tenant=… amount_cents=…` — never the plaintext key or tenant rows with secrets. Rotate `PROVISIONING_TOKEN` by generating a new secret, updating `.env`, and recreating the gateway (`docker compose up -d --force-recreate gateway`); existing tenant keys keep working.
 - **Revoke a key:** there is no delete endpoint yet — set `"disabled": true` for the tenant (see **Kill a tenant**) or remove its digest from `api_key_hashes` and recreate gateway.
 
 ## Health / ready alerts
@@ -156,7 +157,7 @@ When wallet top-ups are enabled ([hosted.md](hosted.md) Billing / Prepaid wallet
    `https://<GATEWAY_PUBLIC_BASE host>/v1/billing/webhook`  
    Events: `checkout.session.completed`, **`checkout.session.async_payment_succeeded`** (delayed-payment wallet top-ups — see **Prepaid wallet ops**). Do not subscribe to subscription events — any other event type is logged and acknowledged with `{"ok": true, "ignored": "<type>"}` and never creates or modifies a tenant.
 2. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. Endpoint must be reachable on **public HTTPS** (same Caddy path as the API).
-3. Launch PAYG tenants are not created by Checkout: a server-side provisioner (`apron-web` signup) calls `POST /v1/admin/tenants` with `PROVISIONING_TOKEN` (writable tenants directory + hashed keys at rest), or ops adds a `shared_pool: true` (empty `seat_ids`) row to `tenants.json` by hand and recreates the gateway (runbook in [hosted.md](hosted.md) **Onboard a PAYG tenant**). The customer funds the tenant through `POST /v1/billing/topup` (see **Prepaid wallet ops**). The gateway's billing routes only read `tenants.json`, so the invite-only `:ro` mount is fine when provisioning is unused. Remaining follow-up (tenant-scoped top-up credential for a provisioner that does not store the key): `.pi/plans/payg-tenant-onboarding.md`.
+3. Launch PAYG tenants are not created by Checkout: a server-side provisioner (`apron-web` signup) calls `POST /v1/admin/tenants` with `PROVISIONING_TOKEN` (writable tenants directory + hashed keys at rest), or ops adds a `shared_pool: true` (empty `seat_ids`) row to `tenants.json` by hand and recreates the gateway (runbook in [hosted.md](hosted.md) **Onboard a PAYG tenant**). The customer funds the tenant through `POST /v1/billing/topup`, or the provisioner starts the top-up with `POST /v1/admin/tenants/{id}/topup` (and reads wallet/usage at `GET /v1/admin/tenants/{id}/wallet` · `/usage`) without storing the customer key (see **Prepaid wallet ops**). The gateway's billing routes only read `tenants.json`, so the invite-only `:ro` mount is fine when provisioning is unused.
 
 Smoke (after a test top-up in Stripe test mode):
 
@@ -175,9 +176,9 @@ When `WALLET_ENABLED=1` ([hosted.md](hosted.md) **Prepaid wallet (PAYG)**) the g
 |------|-------|
 | Wallet ledger | `$USAGE_DIR/wallet.jsonl` (same dir as `usage.jsonl`: `USAGE_DIR`, else `$POOL_STATE_DIR/usage`; Compose volume `/data/usage`) |
 | Usage ledger | `$USAGE_DIR/usage.jsonl` — charging prices this report; `USAGE_ENABLED=1` is required or nothing is charged |
-| Reads | `GET /v1/wallet` — ops summary of every tenant with ledger activity; `?tenant_id=` for one tenant, `recent_limit` 1–200 |
+| Reads | `GET /v1/wallet` — ops summary of every tenant with ledger activity; `?tenant_id=` for one tenant, `recent_limit` 1–200; provisioner-scoped `GET /v1/admin/tenants/{id}/wallet` for a provisioned shared-pool tenant |
 | Charge cycle | reaper thread, at most once per `WALLET_CHARGE_INTERVAL_SEC` (default 60 s; reaper ticks every 15 s) |
-| Top-up checkout | `POST /v1/billing/topup` (customer key only, `amount_cents` 100..100000) → Stripe Checkout `mode=payment` |
+| Top-up checkout | `POST /v1/billing/topup` (customer key only, `amount_cents` 100..100000) → Stripe Checkout `mode=payment`; provisioner-scoped `POST /v1/admin/tenants/{id}/topup` (`PROVISIONING_TOKEN`) for a provisioned shared-pool tenant |
 
 ### Ledger rows
 

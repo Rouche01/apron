@@ -24,10 +24,10 @@ from billing import (
     BillingConfig,
     BillingError,
     StripeAPIError,
-    StripeClient,
     WebhookSignatureError,
     load_config_from_env,
     parse_webhook_event,
+    start_topup_checkout,
 )
 from tenancy import TenantRegistry
 from wallet_topup import credit_wallet_topup
@@ -93,16 +93,13 @@ def billing_topup(
         raise HTTPException(status_code=404, detail="tenant not found")
 
     try:
-        stripe = StripeClient(cfg)
-        try:
-            session = stripe.create_topup_checkout_session(
-                tenant_id=tenant.id,
-                amount_cents=body.amount_cents,
-                customer_id=tenant.stripe_customer_id,
-                customer_email=tenant.email,
-            )
-        finally:
-            stripe.close()
+        session = start_topup_checkout(
+            cfg,
+            tenant_id=tenant.id,
+            amount_cents=body.amount_cents,
+            customer_id=tenant.stripe_customer_id,
+            customer_email=tenant.email,
+        )
     except (BillingError, StripeAPIError) as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
 

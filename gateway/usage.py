@@ -80,6 +80,25 @@ def _norm_dt(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def parse_usage_bound(value: str | None, name: str) -> datetime | None:
+    """Parse an optional ISO-8601 query bound; ``None`` when blank.
+
+    Raises ``ValueError`` with a user-facing message on malformed input.
+    """
+    if value is None or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError as e:
+        raise ValueError(f"invalid '{name}' timestamp: {value!r}") from e
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _env_nonneg_float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
     if not raw:

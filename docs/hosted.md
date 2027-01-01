@@ -18,7 +18,7 @@ Also covered here: **public `GATEWAY_PUBLIC_BASE` + desktop Watch URLs** behind 
 # .env / Compose
 TENANTS_PATH=/etc/computer/tenants.json
 COMPUTER_API_TOKEN=ops-secret   # ops principal: all seats (Desk / bind / register)
-# Only for POST /v1/admin/tenants (server-side provisioning; never COMPUTER_API_TOKEN)
+# Only for /v1/admin/tenants* (server-side provisioning + scoped tenant services; never COMPUTER_API_TOKEN)
 PROVISIONING_TOKEN=high-entropy-provisioner-secret
 ```
 
@@ -84,8 +84,12 @@ curl -s -X POST "$GW/v1/admin/tenants" \
   a tenant API key (fail closed). See
   [v1.md](v1.md) **Tenant provisioning (server-side)**.
 - No caller-chosen tenant id, and no caller-supplied key: the endpoint always mints
-  the id and key. Top-up still needs a creditor path (open follow-up, see
-  `.pi/plans/payg-tenant-onboarding.md`).
+  the id and key. The provisioner can then start a top-up and read wallet/usage for
+  the provisioned shared-pool tenant with `POST /v1/admin/tenants/{tenant_id}/topup`,
+  `GET /v1/admin/tenants/{tenant_id}/wallet` and
+  `GET /v1/admin/tenants/{tenant_id}/usage` (same `PROVISIONING_TOKEN` and gate) —
+  `apron-web` does not need to store the customer key. The customer-key route
+  `POST /v1/billing/topup` is unchanged.
 
 **Manual (invite-only launch).** Ops can still onboard a tenant by hand (the `:ro`
 single-file mount is fine for this):
@@ -102,8 +106,10 @@ single-file mount is fine for this):
    [`hosted-security.md`](hosted-security.md) **Token rotation**.
 
 Keys created through provisioning are stored hashed only; legacy/manual plaintext
-`api_keys` rows remain accepted for manual/self-host tenants. Tenant-scoped top-up
-credential gap and other follow-ups: `.pi/plans/payg-tenant-onboarding.md`.
+`api_keys` rows remain accepted for manual/self-host tenants. The tenant-scoped
+top-up credential gap is resolved for provisioned shared-pool tenants via the
+provisioner-scoped endpoints above; residual notes and other follow-ups:
+`.pi/plans/payg-tenant-onboarding.md`.
 
 ## Auth
 
@@ -111,7 +117,7 @@ credential gap and other follow-ups: `.pi/plans/payg-tenant-onboarding.md`.
 |--------|--------|
 | Customer key from `tenants.json` (plaintext `api_keys` or hashed `api_key_hashes`) | Shared-pool PAYG (`shared_pool: true`): any seat; allowlist/reserved tenant: only its `seat_ids`. Both: own sessions + recordings |
 | `COMPUTER_API_TOKEN` | Ops — all seats / sessions / recordings |
-| `PROVISIONING_TOKEN` | Provisioner only: `POST /v1/admin/tenants` (never maps to ops; cannot lease or read tenant data). 404 when unset |
+| `PROVISIONING_TOKEN` | Provisioner only: `POST /v1/admin/tenants` plus scoped `/v1/admin/tenants/{id}/topup` · `/wallet` · `/usage` for shared-pool tenants (never maps to ops; cannot lease). 404 when unset |
 | Missing / wrong | **401** |
 
 When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional in dev).
@@ -257,7 +263,7 @@ TTL remains `RECORDING_TTL_SEC` (default 7d) via the existing sweeper.
 
 ## Billing (Stripe wallet top-ups)
 
-Hosted billing is **prepaid wallet top-ups only** (launch model: shared-pool PAYG). Tenants are created by ops (or `apron-web`) in `tenants.json` — a PAYG tenant sets `shared_pool: true` with empty `seat_ids` — then funded through `POST /v1/billing/topup`. There is no subscription signup, seat claiming, Stripe Customer Portal, or tenant provisioning via Stripe: the pre-launch subscription endpoints (`GET /v1/billing/plans`, `POST /v1/billing/checkout`, `GET /v1/billing/checkout/{session_id}`, `POST /v1/billing/portal`) were removed. Off when `STRIPE_SECRET_KEY` is unset.
+Hosted billing is **prepaid wallet top-ups only** (launch model: shared-pool PAYG). Tenants are created by ops (or `apron-web`) in `tenants.json` — a PAYG tenant sets `shared_pool: true` with empty `seat_ids` — then funded through `POST /v1/billing/topup` (customer key) or, for provisioned shared-pool tenants, `POST /v1/admin/tenants/{tenant_id}/topup` with `PROVISIONING_TOKEN` (no customer key needed server-side; the provisioner can also read `GET /v1/admin/tenants/{tenant_id}/wallet` and `…/usage`). There is no subscription signup, seat claiming, Stripe Customer Portal, or tenant provisioning via Stripe: the pre-launch subscription endpoints (`GET /v1/billing/plans`, `POST /v1/billing/checkout`, `GET /v1/billing/checkout/{session_id}`, `POST /v1/billing/portal`) were removed. Off when `STRIPE_SECRET_KEY` is unset.
 
 **Repo boundary:** gateway keeps the billing **API** endpoints below; the customer-facing hosted web app (pricing/wallet pages, top-up buttons, account, API-key UI, usage views) lives in the separate `apron-web` repo. `/admin` is the internal operator console, not a customer portal — see [`docs/boundaries.md`](boundaries.md).
 
@@ -296,7 +302,7 @@ Size inventory and `DESKTOP_WARM_MIN` / `*_BURST_MAX` for expected shared concur
 
 Hosted pay-as-you-go is **prepaid**: a tenant tops up a USD balance and usage deducts from it. **The balance is the spending limit** — no monthly active-seconds cap and no postpaid metered invoices at launch. Stripe is used for **one-off top-up payments** (Checkout `mode=payment`) and signed webhooks; receipts stay in Stripe. Off unless `WALLET_ENABLED=1` (self-host / OSS unchanged). Mechanics: `gateway/wallet.py` (ledger), `gateway/wallet_rating.py` (pricing + charge cycle), `gateway/wallet_topup.py` (webhook credit), `gateway/routes/wallet.py`, `gateway/routes/billing.py`. API contract: [v1.md](v1.md) **Wallet (prepaid)**; ops: [hosted-ops.md](hosted-ops.md) **Prepaid wallet ops**.
 
-**Repo boundary:** gateway owns the wallet ledger, charging, enforcement (`402 insufficient_balance`) and the minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`). `apron-web` owns the customer wallet/pricing pages, top-up buttons, balance/low-balance display and receipts — see [boundaries.md](boundaries.md).
+**Repo boundary:** gateway owns the wallet ledger, charging, enforcement (`402 insufficient_balance`) and the minimal APIs (`GET /v1/wallet`, `POST /v1/billing/topup`, plus the provisioner-scoped `/v1/admin/tenants/{id}/wallet` · `/topup` · `/usage` for provisioned shared-pool tenants). `apron-web` owns the customer wallet/pricing pages, top-up buttons, balance/low-balance display and receipts — see [boundaries.md](boundaries.md).
 
 ### Env
 
@@ -333,9 +339,9 @@ Charging also needs the usage ledger (`USAGE_ENABLED=1`) — the wallet prices t
 
 ### Top-up flow
 
-1. Customer key → `POST /v1/billing/topup` `{"amount_cents": 2500}` (US cents, integer `100`..`100000` = $1..$1000; ops keys refused). Returns the Stripe Checkout `url` + `session_id`. Checkout is `mode=payment` with inline `price_data` (product "Apron credit", no Stripe price ids needed) and metadata `tenant_id` / `kind=wallet_topup`; the tenant's `stripe_customer_id` is attached when set, else `email`. Return pages default to the billing URLs unless `BILLING_TOPUP_SUCCESS_URL` / `BILLING_TOPUP_CANCEL_URL` are set.
+1. Customer key → `POST /v1/billing/topup` `{"amount_cents": 2500}` (US cents, integer `100`..`100000` = $1..$1000; ops keys refused). Returns the Stripe Checkout `url` + `session_id`. Checkout is `mode=payment` with inline `price_data` (product "Apron credit", no Stripe price ids needed) and metadata `tenant_id` / `kind=wallet_topup`; the tenant's `stripe_customer_id` is attached when set, else `email`. Return pages default to the billing URLs unless `BILLING_TOPUP_SUCCESS_URL` / `BILLING_TOPUP_CANCEL_URL` are set. For a provisioned shared-pool tenant, the server-side provisioner can start the same Checkout at `POST /v1/admin/tenants/{tenant_id}/topup` with `PROVISIONING_TOKEN` without storing the customer key (see [v1.md](v1.md) **Tenant provisioning (server-side)**).
 2. Stripe → `POST /v1/billing/webhook`. Subscribe the endpoint to **both** `checkout.session.completed` **and** `checkout.session.async_payment_succeeded` (delayed payment methods settle later — without the async event those top-ups never credit). A `wallet_topup` session with `payment_status == "paid"` appends one `topup` row (`amount_total` cents → micro-USD) keyed on the Checkout session id; replays are no-ops and unpaid sessions credit nothing. Unknown tenant / bad metadata → **400**, wallet disabled → **503** — fix config and replay from the Stripe dashboard.
-3. Balance is visible at `GET /v1/wallet` (a tenant sees itself; ops sees a summary and may filter `?tenant_id=`).
+3. Balance is visible at `GET /v1/wallet` (a tenant sees itself; ops sees a summary and may filter `?tenant_id=`); the provisioner can read it at `GET /v1/admin/tenants/{tenant_id}/wallet` (and usage at `…/usage`).
 
 ### Park policy
 
