@@ -10,6 +10,10 @@ Self-host production checklist (caps, auth, Watch, multi-tenant caveats): [`docs
 
 Desktop burst Jobs set `SEAT_WORK_MAX_BYTES` from the template placeholder `{{SEAT_WORK_MAX_BYTES}}` (default **268435456** = 256 MiB). When a lease requests `seat_work_max_bytes` larger than every free warm desk, the gateway bursts with that value injected so the ephemeral seat can hold the backpack. Warm reserved seats keep their Compose env ceiling — request only **filters**, it does not raise a running container’s limit.
 
+### Seat control token (`APRON_SEAT_TOKEN`)
+
+Spawned seat Jobs set `APRON_SEAT_TOKEN` from the template placeholder `{{SEAT_TOKEN}}` — a distinct random token minted by the gateway per spawn (desktop and phone burst templates). The worker rejects every internal route except `GET/HEAD /health` and `/ready` unless the request carries a matching `X-Apron-Seat-Token` header, and the gateway sends it on all worker calls. The token is destroyed with the single-use pod (no rotation) and is never logged or returned by the API. Static inventory seats have no token env and keep working tokenless.
+
 ## Hosted shared-pool shape (gateway + k3s only)
 
 Shared-pool PAYG tenants (`shared_pool: true`) claim **only factory-spawned desktop seats** — lease-burst (`desk-burst-*`) or warm-floor (`desk-warm-*`). Static Compose inventory and phone seats are never claimable by them. Every factory seat is **single-use**: park → acquire keeps the same pod for the same tenant/session; recycle and parked-idle TTL destroy the pod; the warm floor spawns a fresh replacement. Phones are excluded from the shared-pool beta.

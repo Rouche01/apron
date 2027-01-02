@@ -241,6 +241,8 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         self._failed_destroy_handles: list[tuple[str, SeatKind]] = []
         # Kind for handles deferred behind video/seat-state pulls.
         self._handle_kinds: dict[str, SeatKind] = {}
+        # Factory seats warned about a missing control token (log once each).
+        self._seat_token_warned: set[str] = set()
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
@@ -1587,10 +1589,24 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
     def _seat_token_for_worker_url(self, worker_url: str) -> str | None:
         """Resolve the control token for a live seat by worker base URL."""
         base = worker_url.rstrip("/")
+        warn_seat: str | None = None
         with self._lock:
             for slot in self._slots:
-                if slot.base_url == base and slot.seat_token:
+                if slot.base_url != base:
+                    continue
+                if slot.seat_token:
                     return slot.seat_token
+                if (
+                    is_factory_seat(slot)
+                    and slot.seat_id not in self._seat_token_warned
+                ):
+                    self._seat_token_warned.add(slot.seat_id)
+                    warn_seat = slot.seat_id
+        if warn_seat is not None:
+            logger.warning(
+                "factory seat=%s has no control token; worker call will be rejected",
+                warn_seat,
+            )
         return None
 
     def seat_tokens_by_id(self) -> dict[str, str]:

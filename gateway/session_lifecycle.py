@@ -262,7 +262,9 @@ def _finish_pending_watch_revocations() -> None:
     pool = runtime.pool
     assert pool is not None
     for item in pool.drain_watch_revocations():
-        ok = pool.revoke_watch_token(item.worker_url, token=item.token)
+        ok = pool.revoke_watch_token(
+            item.worker_url, token=item.token, seat_token=item.seat_token
+        )
         logger.info(
             "watch revocation session=%s worker=%s ok=%s",
             item.session_id,

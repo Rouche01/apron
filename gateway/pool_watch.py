@@ -36,6 +36,7 @@ class WatchRevocation:
     session_id: str
     worker_url: str
     token: str | None = None
+    seat_token: str | None = None
 
 
 @dataclass
@@ -144,6 +145,7 @@ class WatchMixin:
                     session_id=slot.session_id,
                     worker_url=slot.base_url,
                     token=slot.vnc_token,
+                    seat_token=slot.seat_token,
                 )
             )
             self._lease_state_dirty = True
@@ -309,12 +311,14 @@ class WatchMixin:
         body: dict[str, Any],
         *,
         label: str,
+        seat_token: str | None = None,
     ) -> bool:
         """Best-effort watch auth push/revoke; failures are logged and never fatal."""
         try:
-            status, _data = self.worker_post(
-                worker_url, path, body, timeout=self._watch_timeout()
-            )
+            kwargs: dict[str, Any] = {"timeout": self._watch_timeout()}
+            if seat_token:
+                kwargs["seat_token"] = seat_token
+            status, _data = self.worker_post(worker_url, path, body, **kwargs)
         except Exception as e:
             logger.warning("%s failed worker=%s: %s", label, worker_url, e)
             return False
@@ -339,7 +343,11 @@ class WatchMixin:
         )
 
     def revoke_watch_token(
-        self, worker_url: str, *, token: str | None = None
+        self,
+        worker_url: str,
+        *,
+        token: str | None = None,
+        seat_token: str | None = None,
     ) -> bool:
         """POST /session/vnc-token with null token → clear watch state + close WS.
 
@@ -350,7 +358,11 @@ class WatchMixin:
         if token:
             body["revoke_token"] = token
         return self._post_watch(
-            worker_url, "/session/vnc-token", body, label="watch token revoke"
+            worker_url,
+            "/session/vnc-token",
+            body,
+            label="watch token revoke",
+            seat_token=seat_token,
         )
 
     def push_watch_control(self, worker_url: str, body: dict[str, Any]) -> bool:
