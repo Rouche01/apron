@@ -117,6 +117,16 @@ Run on the **beta host** before onboarding any shared-pool tenant. Applying `dep
 
 ### 1. CNI NetworkPolicy enforcement proven live
 
+[`scripts/isolation-live-test.sh`](../scripts/isolation-live-test.sh) automates the seat-side checks below — it leases a seat, runs the negative/positive probes **inside the pod** via `kubectl exec`, checks the marker survives park→acquire and vanishes after recycle, and (given `TENANT_A_KEY`/`TENANT_B_KEY`) checks cross-tenant 404/redaction:
+
+```bash
+GATEWAY_URL=https://gateway.example OPS_TOKEN=... \
+TENANT_A_KEY=cwa_... TENANT_B_KEY=cwa_... \
+  ./scripts/isolation-live-test.sh
+```
+
+Exit 0 = all checks passed; paste the output into the launch-gate record. A run on OrbStack/macOS is expected to **fail** the negative probes (no enforcing CNI) — that host cannot be the gate host.
+
 - [ ] `kubectl -n computer-burst get networkpolicy` shows all five policies (`apron-seat-default-deny`, `…-gateway-control`, `…-ingress-watch`, `…-dns`, `…-public-egress`)
 - [ ] From inside a leased seat (tenant code / `kubectl exec` into a `desk-warm-*`/`desk-burst-*` pod) the **negative** probes fail: another seat's pod IP and Service `:8000` / `:6080`, kube API (`kubernetes.default.svc` / `:443` / `:6443`), kubelet `:10250`, node IP on ports other than the admitted `:8000`/`:53` (i.e. `10250`, `6443`, `2379/2380`), metadata `169.254.169.254`, RFC1918/`100.64.0.0/10`/`fc00::/7`/`fe80::/10` targets, and **public resolver DNS** (`dig @8.8.8.8` / `@1.1.1.1`, UDP+TCP 53 and 5353) fail. If any succeeds, the CNI is not enforcing policy (or it ignores `endPort`) — **stop here**
 - [ ] **Positive control**: public HTTPS works (`curl https://example.com`) and DNS resolves through kube-dns (or node IP:53)
