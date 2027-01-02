@@ -101,6 +101,7 @@ class WatchMixin:
             body: dict | None = None,
             *,
             timeout: float | None = None,
+            seat_token: str | None = None,
         ) -> tuple[int, Any]: ...
 
         def worker_health(

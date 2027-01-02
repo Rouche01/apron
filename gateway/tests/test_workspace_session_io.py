@@ -88,7 +88,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         pool,
         "worker_post",
-        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+        lambda url, path, body=None, *, timeout=None, seat_token=None: (
+            200,
+            {"ok": True},
+        ),
     )
 
     with TestClient(app_mod.app) as c:
@@ -203,7 +206,10 @@ def free_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         pool,
         "worker_post",
-        lambda url, path, body=None, *, timeout=None: (200, {"ok": True}),
+        lambda url, path, body=None, *, timeout=None, seat_token=None: (
+            200,
+            {"ok": True},
+        ),
     )
 
     # Cloud provision would hit network — stub claim path for phone tests.

@@ -194,6 +194,7 @@ def lease_burst(
             expires_at=now + timedelta(seconds=ttl),
             ephemeral=True,
             factory_handle=spawned.handle,
+            seat_token=spawned.seat_token,
             provider=provider,
             tenant_id=tenant_id,
             parked_ttl_sec=parked_ttl_sec,

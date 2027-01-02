@@ -51,6 +51,7 @@ def _perform_seat_state_export(
             "/session/state/export",
             {},
             timeout=_WORK_IO_TIMEOUT,
+            seat_token=item.seat_token,
         )
     except Exception as e:
         return False, f"worker export request failed: {e}"

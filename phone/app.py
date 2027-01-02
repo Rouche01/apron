@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import secrets
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, model_validator
 
 import adbutil
@@ -24,6 +26,44 @@ app = FastAPI(
         "soft reset / hard recycle."
     ),
 )
+
+SEAT_TOKEN_ENV = "APRON_SEAT_TOKEN"
+SEAT_TOKEN_HEADER = "X-Apron-Seat-Token"
+_SEAT_TOKEN_EXEMPT_PATHS = frozenset({"/health", "/ready"})
+
+
+@app.middleware("http")
+async def require_seat_token(request: Request, call_next):
+    expected = os.environ.get(SEAT_TOKEN_ENV, "").strip()
+    if not expected:
+        return await call_next(request)
+    if (
+        request.method in ("GET", "HEAD")
+        and request.url.path in _SEAT_TOKEN_EXEMPT_PATHS
+    ):
+        return await call_next(request)
+    presented = request.headers.get(SEAT_TOKEN_HEADER)
+    if not presented:
+        return JSONResponse(
+            status_code=401,
+            content={
+                "detail": {
+                    "error": "seat_token_missing",
+                    "message": f"{SEAT_TOKEN_HEADER} header required",
+                }
+            },
+        )
+    if not secrets.compare_digest(presented, expected):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": {
+                    "error": "seat_token_invalid",
+                    "message": "invalid worker control token",
+                }
+            },
+        )
+    return await call_next(request)
 
 
 def _pkg_list(env_name: str) -> list[str]:

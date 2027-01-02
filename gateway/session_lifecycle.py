@@ -233,11 +233,14 @@ def _abort_fresh_lease(session_id: str) -> None:
     pool = runtime.pool
     assert pool is not None
     held = pool.held_worker(session_id)
+    seat_token = held.seat_token if held else None
     video = pool.take_video_recording(session_id) if held else None
     worker_url = pool.recycle(session_id)
     if worker_url:
         try:
-            _finish_video(session_id, worker_url=worker_url, handle=video)
+            _finish_video(
+                session_id, worker_url=worker_url, handle=video, seat_token=seat_token
+            )
             _finish_pending_videos()
         finally:
             pool.flush_pending_destroys()
@@ -247,7 +250,7 @@ def _abort_fresh_lease(session_id: str) -> None:
         pass
     if worker_url:
         try:
-            pool.reset_worker(worker_url, hard=True)
+            pool.reset_worker(worker_url, hard=True, seat_token=seat_token)
         except Exception as e:
             logger.warning(
                 "reset after failed workspace attach session=%s: %s", session_id, e
@@ -297,19 +300,22 @@ def _recycle_session(
                 export_err,
             )
     held = pool.held_worker(session_id)
+    seat_token = held.seat_token if held else None
     video = pool.take_video_recording(session_id) if held else None
     worker_url = pool.recycle(session_id)
     if not worker_url:
         raise HTTPException(status_code=404, detail="session not found or expired")
     try:
         # Pull the MP4 before the hard reset wipes worker temp files.
-        _finish_video(session_id, worker_url=worker_url, handle=video)
+        _finish_video(
+            session_id, worker_url=worker_url, handle=video, seat_token=seat_token
+        )
         _finish_pending_videos()
     finally:
         # Ephemeral pods deferred by pool.recycle wait for the pull above.
         pool.flush_pending_destroys()
     _finalize_recording(session_id)
-    pool.reset_worker(worker_url, hard=True)
+    pool.reset_worker(worker_url, hard=True, seat_token=seat_token)
     logger.info("recycled session=%s worker=%s", session_id, worker_url)
     body: dict = {"ok": True, "session_id": session_id, "recycled": True}
     if export is not None:

@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from seat_auth import seat_token_headers
+
 logger = logging.getLogger("computer.gateway.seat_video")
 
 DEFAULT_FPS = 10
@@ -95,9 +97,11 @@ def start_on_worker(
     fps: int | None = None,
     max_sec: int | None = None,
     max_bytes: int | None = None,
+    seat_token: str | None = None,
 ) -> dict[str, Any]:
     """POST /session/record/start on the worker; returns {recording_id, fps}."""
     base = worker_base_url.rstrip("/")
+    headers = seat_token_headers(seat_token)
     body = {
         "fps": int(fps if fps is not None else record_video_fps()),
         "max_sec": int(max_sec if max_sec is not None else record_video_max_sec()),
@@ -107,7 +111,9 @@ def start_on_worker(
     }
     try:
         with httpx.Client(timeout=_START_TIMEOUT) as client:
-            r = client.post(f"{base}/session/record/start", json=body)
+            r = client.post(
+                f"{base}/session/record/start", json=body, headers=headers
+            )
     except httpx.HTTPError as e:
         raise SeatVideoError(
             f"worker record start unreachable: {e}", code="worker_unreachable"
@@ -134,12 +140,16 @@ def stop_and_pull(
     worker_base_url: str,
     *,
     recording_id: str | None = None,
+    seat_token: str | None = None,
 ) -> dict[str, Any]:
     """POST /session/record/stop then GET /session/record/{id} (raw MP4 bytes)."""
     base = worker_base_url.rstrip("/")
+    headers = seat_token_headers(seat_token)
     try:
         with httpx.Client(timeout=_STOP_TIMEOUT) as client:
-            r = client.post(f"{base}/session/record/stop", json={})
+            r = client.post(
+                f"{base}/session/record/stop", json={}, headers=headers
+            )
     except httpx.HTTPError as e:
         raise SeatVideoError(
             f"worker record stop unreachable: {e}", code="worker_unreachable"
@@ -167,7 +177,7 @@ def stop_and_pull(
         )
     try:
         with httpx.Client(timeout=_PULL_TIMEOUT) as client:
-            got = client.get(f"{base}/session/record/{rid}")
+            got = client.get(f"{base}/session/record/{rid}", headers=headers)
     except httpx.HTTPError as e:
         raise SeatVideoError(
             f"worker video pull unreachable: {e}", code="worker_unreachable"
@@ -192,12 +202,17 @@ def stop_and_pull(
     }
 
 
-def discard_on_worker(worker_base_url: str) -> bool:
+def discard_on_worker(
+    worker_base_url: str, *, seat_token: str | None = None
+) -> bool:
     """Best-effort POST /session/record/discard (frees worker temp disk)."""
     base = worker_base_url.rstrip("/")
+    headers = seat_token_headers(seat_token)
     try:
         with httpx.Client(timeout=_DISCARD_TIMEOUT) as client:
-            r = client.post(f"{base}/session/record/discard", json={})
+            r = client.post(
+                f"{base}/session/record/discard", json={}, headers=headers
+            )
         return r.status_code < 400
     except httpx.HTTPError as e:
         logger.debug("worker record discard failed url=%s: %s", base, e)

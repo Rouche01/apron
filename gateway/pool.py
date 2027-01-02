@@ -57,6 +57,7 @@ from pool_watch import WatchMixin
 from pool_watch import WatchRevocation as WatchRevocation
 from pool_watch import WatchTokenState as WatchTokenState
 from pool_workspace import SeatStateExport, WorkspaceMixin
+from seat_auth import seat_token_headers
 from watch_auth import format_utc
 from workers.base import WorkerFactory
 from workers.disabled import DisabledWorkerFactory
@@ -106,6 +107,7 @@ class WorkerSlot:
     warm_spawned: bool = False  # register-spawned reserved physical (kept until unregister)
     spawned_warm: bool = False  # warm-floor replacement (free-to-free; retired above floor)
     factory_handle: str | None = None  # WorkerFactory.destroy id
+    seat_token: str | None = None  # per-spawn worker control token (factory seats only)
     recording: bool = False  # opt-in journal capture (gateway RecordingStore)
     tenant_id: str | None = None  # soft tenancy owner while leased/parked
     parked_ttl_sec: int | None = None  # per-tenant parked-idle TTL (None = pool default)
@@ -158,6 +160,7 @@ class LeaseInfo:
     seat_state_status: SeatStateStatus = "none"
     seat_work_max_bytes: int | None = None
     record_video: bool = False
+    seat_token: str | None = None
     vnc_token: str | None = None
     vnc_token_expires_at: datetime | None = None
 
@@ -478,6 +481,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             seat_state_status=slot.seat_state_status or "none",
             seat_work_max_bytes=slot.seat_work_max_bytes,
             record_video=bool(slot.video_recording_id),
+            seat_token=slot.seat_token,
             vnc_token=(
                 slot.vnc_token
                 if slot.kind == "desktop" and slot.state == "leased"
@@ -933,9 +937,14 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         *,
         connect: str,
         unlock: str | None,
+        seat_token: str | None = None,
     ) -> tuple[int, Any]:
         return physical_phone_seats.worker_device_bind(
-            self._timeout, worker_url, connect=connect, unlock=unlock
+            self._timeout,
+            worker_url,
+            connect=connect,
+            unlock=unlock,
+            seat_token=seat_token,
         )
 
     def _provision_and_bind_cloud(self, seat_id: str, *, lease_ttl_sec: int) -> None:
@@ -1382,6 +1391,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     seat_state_status=slot.seat_state_status or "none",
                     seat_work_max_bytes=slot.seat_work_max_bytes,
                     record_video=bool(slot.video_recording_id),
+                    seat_token=slot.seat_token,
                 )
         if info is not None:
             self.persist_lease_state()
@@ -1482,8 +1492,9 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         slot = self.get_seat(seat_id)
         if not slot:
             return 404, {"detail": "seat not found"}
+        headers = seat_token_headers(slot.seat_token)
         with httpx.Client(timeout=self._timeout) as client:
-            r = client.get(f"{slot.base_url}{path}")
+            r = client.get(f"{slot.base_url}{path}", headers=headers)
             try:
                 data = r.json()
             except Exception:
@@ -1496,8 +1507,9 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         slot = self.get_seat(seat_id)
         if not slot:
             return 404, {"detail": "seat not found"}
+        headers = seat_token_headers(slot.seat_token)
         with httpx.Client(timeout=self._timeout) as client:
-            r = client.post(f"{slot.base_url}{path}", json=body or {})
+            r = client.post(f"{slot.base_url}{path}", json=body or {}, headers=headers)
             try:
                 data = r.json()
             except Exception:
@@ -1572,6 +1584,24 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
     def unbind_phone_seat(self, seat_id: str) -> tuple[int, dict[str, Any]]:
         return physical_phone_seats.unbind_phone_seat(self, seat_id)
 
+    def _seat_token_for_worker_url(self, worker_url: str) -> str | None:
+        """Resolve the control token for a live seat by worker base URL."""
+        base = worker_url.rstrip("/")
+        with self._lock:
+            for slot in self._slots:
+                if slot.base_url == base and slot.seat_token:
+                    return slot.seat_token
+        return None
+
+    def seat_tokens_by_id(self) -> dict[str, str]:
+        """Seat id -> control token for seats that carry one (ops probe helper)."""
+        with self._lock:
+            return {
+                slot.seat_id: slot.seat_token
+                for slot in self._slots
+                if slot.seat_token
+            }
+
     def proxy_get(
         self,
         session_id: str,
@@ -1585,8 +1615,9 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         )
         if not slot:
             return 404, {"detail": "session not found or expired"}
+        headers = seat_token_headers(slot.seat_token)
         with httpx.Client(timeout=timeout if timeout is not None else self._timeout) as client:
-            r = client.get(f"{slot.base_url}{path}")
+            r = client.get(f"{slot.base_url}{path}", headers=headers)
             try:
                 data = r.json()
             except Exception:
@@ -1607,21 +1638,33 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         )
         if not slot:
             return 404, {"detail": "session not found or expired"}
+        headers = seat_token_headers(slot.seat_token)
         with httpx.Client(timeout=timeout if timeout is not None else self._timeout) as client:
-            r = client.post(f"{slot.base_url}{path}", json=body or {})
+            r = client.post(
+                f"{slot.base_url}{path}", json=body or {}, headers=headers
+            )
             try:
                 data = r.json()
             except Exception:
                 data = {"detail": r.text}
             return r.status_code, data
 
-    def reset_worker(self, worker_base_url: str, *, hard: bool = True) -> None:
+    def reset_worker(
+        self,
+        worker_base_url: str,
+        *,
+        hard: bool = True,
+        seat_token: str | None = None,
+    ) -> None:
         """Ask worker to reset. hard=True → wipe (desktop Firefox / phone pm clear)."""
+        token = seat_token or self._seat_token_for_worker_url(worker_base_url)
+        headers = seat_token_headers(token)
         with httpx.Client(timeout=self._timeout) as client:
             try:
                 client.post(
                     f"{worker_base_url}/session/reset",
                     json={"hard": hard},
+                    headers=headers,
                 )
             except httpx.HTTPError:
                 pass
@@ -1633,12 +1676,19 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         body: dict | None = None,
         *,
         timeout: float | None = None,
+        seat_token: str | None = None,
     ) -> tuple[int, Any]:
         """POST directly to a worker URL (used after the slot left the pool)."""
+        token = seat_token or self._seat_token_for_worker_url(worker_url)
+        headers = seat_token_headers(token)
         with httpx.Client(
             timeout=timeout if timeout is not None else self._timeout
         ) as client:
-            r = client.post(f"{worker_url.rstrip('/')}{path}", json=body or {})
+            r = client.post(
+                f"{worker_url.rstrip('/')}{path}",
+                json=body or {},
+                headers=headers,
+            )
             try:
                 data = r.json()
             except Exception:

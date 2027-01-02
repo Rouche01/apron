@@ -183,7 +183,9 @@ def watch_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(pool, "_teardown_cloud", lambda payload: None)
     resets: list[tuple[str, bool]] = []
     monkeypatch.setattr(
-        pool, "reset_worker", lambda url, hard=True: resets.append((url, hard))
+        pool,
+        "reset_worker",
+        lambda url, hard=True, seat_token=None: resets.append((url, hard)),
     )
 
     def _provision(seat_id: str, *, lease_ttl_sec: int) -> None:

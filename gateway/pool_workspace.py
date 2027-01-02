@@ -33,6 +33,7 @@ class SeatStateExport:
     workspace_id: str
     tenant_id: str | None = None
     destroy_handle: str | None = None
+    seat_token: str | None = None
 
 
 class WorkspaceMixin:
@@ -185,6 +186,7 @@ class WorkspaceMixin:
             worker_url=slot.base_url,
             workspace_id=slot.attached_workspace_id,
             tenant_id=slot.tenant_id,
+            seat_token=slot.seat_token,
         )
 
     def claim_seat_state_export(
@@ -211,6 +213,7 @@ class WorkspaceMixin:
                 worker_url=slot.base_url,
                 workspace_id=slot.attached_workspace_id,
                 tenant_id=slot.tenant_id,
+                seat_token=slot.seat_token,
             )
 
     def drain_seat_state_exports(self) -> list[SeatStateExport]:

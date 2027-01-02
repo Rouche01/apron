@@ -27,6 +27,7 @@ class VideoFinalize:
     recording_id: str | None = None
     fps: int | None = None
     destroy_handle: str | None = None
+    seat_token: str | None = None
 
 
 class VideoMixin:
@@ -115,6 +116,7 @@ class VideoMixin:
                     recording_id=slot.video_recording_id,
                     fps=slot.video_fps,
                     destroy_handle=destroy_handle,
+                    seat_token=slot.seat_token,
                 )
             )
             slot.video_recording_id = None
