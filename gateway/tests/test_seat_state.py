@@ -105,7 +105,13 @@ class FakeWorker:
 
     # pool.worker_post signature (export after slot leaves the pool)
     def worker_post(
-        self, worker_url: str, path: str, body=None, *, timeout=None
+        self,
+        worker_url: str,
+        path: str,
+        body=None,
+        *,
+        timeout=None,
+        seat_token=None,
     ):
         self.events.append((worker_url, path))
         if path == "/session/vnc-token":
@@ -214,7 +220,7 @@ def seat_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         pool,
         "reset_worker",
-        lambda url, hard=True: resets.append((url, hard)),
+        lambda url, hard=True, seat_token=None: resets.append((url, hard)),
     )
     monkeypatch.setattr(
         pool,

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 import httpx
 
 from inventory import SeatKind
+from seat_auth import seat_token_headers
 from workers.base import WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.physical_phone_seats")
@@ -60,12 +61,14 @@ def worker_device_bind(
     *,
     connect: str,
     unlock: str | None,
+    seat_token: str | None = None,
 ) -> tuple[int, Any]:
     body: dict[str, Any] = {"connect": connect, "serial": connect}
     if unlock:
         body["unlock"] = unlock
+    headers = seat_token_headers(seat_token)
     with httpx.Client(timeout=max(timeout, 60.0)) as client:
-        r = client.post(f"{worker_url}/device/bind", json=body)
+        r = client.post(f"{worker_url}/device/bind", json=body, headers=headers)
         try:
             data = r.json()
         except Exception:
@@ -132,7 +135,10 @@ class PhysicalSeatHost(Protocol):
 
 
 def probe_worker_device_status(
-    worker_url: str, *, timeout: float = 2.0
+    worker_url: str,
+    *,
+    timeout: float = 2.0,
+    seat_token: str | None = None,
 ) -> dict[str, Any]:
     """Live adb readiness for a phone worker (Desk preflight / seats enrichment)."""
     base = (worker_url or "").rstrip("/")
@@ -147,7 +153,7 @@ def probe_worker_device_status(
         return out
     try:
         with httpx.Client(timeout=timeout) as client:
-            r = client.get(f"{base}/device")
+            r = client.get(f"{base}/device", headers=seat_token_headers(seat_token))
             try:
                 data = r.json()
             except Exception:
@@ -183,15 +189,23 @@ def enrich_seats_device_status(
     seats: list[dict[str, Any]],
     *,
     timeout: float = 2.0,
+    seat_tokens: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Attach live device_* fields to phone seats; return a small summary."""
+    tokens = seat_tokens or {}
     physical_total = 0
     physical_ready = 0
     for seat in seats:
         if seat.get("kind") != "phone":
             continue
         worker = seat.get("worker_base_url") or ""
-        status = probe_worker_device_status(str(worker), timeout=timeout)
+        token = tokens.get(str(seat.get("id") or ""))
+        if token:
+            status = probe_worker_device_status(
+                str(worker), timeout=timeout, seat_token=token
+            )
+        else:
+            status = probe_worker_device_status(str(worker), timeout=timeout)
         seat.update(status)
         if seat.get("provider"):
             # Cloud: readiness is still meaningful after lease/bind.
@@ -292,6 +306,7 @@ def spawn_warm_physical_seat(host: PhysicalSeatHost) -> tuple[int, dict[str, Any
             ephemeral=False,
             warm_spawned=True,
             factory_handle=spawned.handle,
+            seat_token=spawned.seat_token,
         )
         host._slots.append(slot)
         logger.info(
@@ -509,11 +524,13 @@ def pair_phone_seat(
             return err
         assert slot is not None
         worker_url = slot.base_url
+        seat_token = getattr(slot, "seat_token", None)
 
     body = {"connect": connect, "code": code}
+    headers = seat_token_headers(seat_token)
     with httpx.Client(timeout=host._timeout) as client:
         try:
-            r = client.post(f"{worker_url}/device/pair", json=body)
+            r = client.post(f"{worker_url}/device/pair", json=body, headers=headers)
             try:
                 data = r.json()
             except Exception:
@@ -559,6 +576,7 @@ def bind_phone_seat(
             return err
         assert slot is not None
         worker_url = slot.base_url
+        seat_token = getattr(slot, "seat_token", None)
 
     body: dict[str, Any] = {}
     if serial:
@@ -568,9 +586,10 @@ def bind_phone_seat(
     if unlock:
         body["unlock"] = unlock
 
+    headers = seat_token_headers(seat_token)
     with httpx.Client(timeout=host._timeout) as client:
         try:
-            r = client.post(f"{worker_url}/device/bind", json=body)
+            r = client.post(f"{worker_url}/device/bind", json=body, headers=headers)
             try:
                 data = r.json()
             except Exception:
@@ -652,10 +671,12 @@ def unbind_phone_seat(
                 "session_id": slot.session_id,
             }
         worker_url = slot.base_url
+        seat_token = getattr(slot, "seat_token", None)
 
+    headers = seat_token_headers(seat_token)
     with httpx.Client(timeout=host._timeout) as client:
         try:
-            r = client.post(f"{worker_url}/device/unbind", json={})
+            r = client.post(f"{worker_url}/device/unbind", json={}, headers=headers)
             try:
                 data = r.json()
             except Exception:

@@ -92,6 +92,7 @@ class LeaseStateRow:
     ephemeral: bool = False
     spawned_warm: bool = False
     factory_handle: str | None = None
+    seat_token: str | None = None
     base_url: str = ""
     vnc_url: str = ""
     inventory_vnc_url: str = ""
@@ -130,6 +131,7 @@ class LeaseStateRow:
             "ephemeral": bool(self.ephemeral),
             "spawned_warm": bool(self.spawned_warm),
             "factory_handle": self.factory_handle,
+            "seat_token": self.seat_token,
             "base_url": self.base_url,
             "vnc_url": self.vnc_url,
             "inventory_vnc_url": self.inventory_vnc_url or self.vnc_url,
@@ -190,6 +192,9 @@ class LeaseStateRow:
             spawned_warm=spawned_warm,
             factory_handle=(
                 str(raw["factory_handle"]) if raw.get("factory_handle") is not None else None
+            ),
+            seat_token=(
+                str(raw["seat_token"]) if raw.get("seat_token") is not None else None
             ),
             base_url=str(raw.get("base_url") or "").rstrip("/"),
             vnc_url=str(raw.get("vnc_url") or ""),
@@ -349,6 +354,7 @@ def row_from_slot(slot: Any) -> LeaseStateRow | None:
         ephemeral=bool(getattr(slot, "ephemeral", False)),
         spawned_warm=spawned_warm,
         factory_handle=getattr(slot, "factory_handle", None),
+        seat_token=getattr(slot, "seat_token", None),
         base_url=str(getattr(slot, "base_url", "") or "").rstrip("/"),
         vnc_url=str(getattr(slot, "vnc_url", "") or ""),
         inventory_vnc_url=str(
@@ -431,6 +437,8 @@ def apply_row_to_slot(slot: Any, row: LeaseStateRow) -> None:
     slot.video_requested = bool(row.video_requested)
     slot.video_recording_id = row.video_recording_id
     slot.video_fps = row.video_fps
+    if row.seat_token is not None:
+        slot.seat_token = row.seat_token
     # Watch auth lives only while leased (parked rows must not retain tokens).
     leased = row.state == "leased"
     slot.vnc_token = row.vnc_token if leased else None

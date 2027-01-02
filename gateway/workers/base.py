@@ -18,6 +18,8 @@ class SpawnedWorker:
     control_url: str  # worker HTTP base (screenshot/action), e.g. http://desk-burst-x:8000
     vnc_url: str  # human Watch URL (noVNC or phone watch_url placeholder)
     handle: str  # opaque id for destroy (e.g. k8s job name)
+    # Per-spawn worker control token (None for fake/legacy factories).
+    seat_token: str | None = None
 
 
 @dataclass(frozen=True)

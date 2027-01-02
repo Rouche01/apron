@@ -1,5 +1,5 @@
 # Rendered by gateway WorkerFactory (k3s).
-# Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}} {{VNC_HOST}} {{INGRESS_CLASS}} {{SEAT_WORK_MAX_BYTES}}
+# Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}} {{VNC_HOST}} {{INGRESS_CLASS}} {{SEAT_WORK_MAX_BYTES}} {{SEAT_TOKEN}}
 # Service stays ClusterIP. Ingress publishes noVNC :6080 only (B1 host-per-seat).
 # Control :8000 is never Ingress-backed. INGRESS_CLASS default nginx (Traefik: traefik).
 apiVersion: batch/v1
@@ -40,6 +40,8 @@ spec:
               value: "1280"
             - name: SEAT_WORK_MAX_BYTES
               value: "{{SEAT_WORK_MAX_BYTES}}"
+            - name: APRON_SEAT_TOKEN
+              value: "{{SEAT_TOKEN}}"
           resources:
             requests:
               cpu: "250m"

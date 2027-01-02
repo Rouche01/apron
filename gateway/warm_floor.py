@@ -192,6 +192,7 @@ def _spawn_reserved(host: WarmFloorHost, kind: SeatKind, seat_id: str) -> bool:
             ephemeral=False,
             spawned_warm=True,
             factory_handle=spawned.handle,
+            seat_token=spawned.seat_token,
             provider=provider,
             seat_work_capacity_bytes=inject_max,
         )

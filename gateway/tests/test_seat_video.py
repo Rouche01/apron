@@ -58,6 +58,7 @@ class FakeSeatVideo:
         fps: int | None = None,
         max_sec: int | None = None,
         max_bytes: int | None = None,
+        seat_token: str | None = None,
     ) -> dict[str, Any]:
         if self.start_error:
             raise seat_video.SeatVideoError(
@@ -78,7 +79,11 @@ class FakeSeatVideo:
         return {"recording_id": rid, "fps": fps or 10}
 
     def stop_and_pull(
-        self, worker_base_url: str, *, recording_id: str | None = None
+        self,
+        worker_base_url: str,
+        *,
+        recording_id: str | None = None,
+        seat_token: str | None = None,
     ) -> dict[str, Any]:
         self.stop_calls.append(
             {"url": worker_base_url, "recording_id": recording_id}
@@ -94,7 +99,9 @@ class FakeSeatVideo:
             "duration_ms": self.duration_ms,
         }
 
-    def discard_on_worker(self, worker_base_url: str) -> bool:
+    def discard_on_worker(
+        self, worker_base_url: str, *, seat_token: str | None = None
+    ) -> bool:
         self.discard_calls.append(worker_base_url)
         self.events.append("discard")
         return True
@@ -143,7 +150,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         pool,
         "reset_worker",
-        lambda url, hard=True: (
+        lambda url, hard=True, seat_token=None: (
             fake.events.append("reset"),
             reset_calls.append((url, hard)),
         ),
@@ -475,7 +482,9 @@ def tenant_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         parked_ttl_sec=1800,
     )
     monkeypatch.setattr(runtime, "pool", pool)
-    monkeypatch.setattr(pool, "reset_worker", lambda url, hard=True: None)
+    monkeypatch.setattr(
+        pool, "reset_worker", lambda url, hard=True, seat_token=None: None
+    )
     monkeypatch.setattr(
         pool,
         "worker_post",
@@ -544,7 +553,9 @@ def test_quota_blocks_video_and_notes_error(tmp_path: Path, monkeypatch: pytest.
         parked_ttl_sec=1800,
     )
     monkeypatch.setattr(runtime, "pool", pool)
-    monkeypatch.setattr(pool, "reset_worker", lambda url, hard=True: None)
+    monkeypatch.setattr(
+        pool, "reset_worker", lambda url, hard=True, seat_token=None: None
+    )
     monkeypatch.setattr(
         pool,
         "worker_post",

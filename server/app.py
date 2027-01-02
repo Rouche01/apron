@@ -1,5 +1,6 @@
 import base64
 import os
+import secrets
 import shutil
 import socket
 import struct
@@ -11,8 +12,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 import record as record_mod
@@ -36,6 +37,51 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=_lifespan)
+
+# Per-seat worker control token (set by gateway on spawned k3s Jobs). When
+# unset, worker routes behave exactly as before (self-host / Compose static
+# inventory). GET /health stays tokenless for readiness probes.
+SEAT_TOKEN_ENV = "APRON_SEAT_TOKEN"
+SEAT_TOKEN_HEADER = "X-Apron-Seat-Token"
+_SEAT_TOKEN_EXEMPT_PATHS = frozenset({"/health", "/ready"})
+
+
+@app.middleware("http")
+async def require_seat_token(request: Request, call_next):
+    expected = os.environ.get(SEAT_TOKEN_ENV, "").strip()
+    if not expected:
+        return await call_next(request)
+    if (
+        request.method in ("GET", "HEAD")
+        and request.url.path in _SEAT_TOKEN_EXEMPT_PATHS
+    ):
+        return await call_next(request)
+    presented = request.headers.get(SEAT_TOKEN_HEADER)
+    if not presented:
+        return JSONResponse(
+            status_code=401,
+            content={
+                "detail": {
+                    "error": "seat_token_missing",
+                    "message": f"{SEAT_TOKEN_HEADER} header required",
+                }
+            },
+        )
+    if not secrets.compare_digest(
+        presented.encode("utf-8", "surrogateescape"),
+        expected.encode("utf-8", "surrogateescape"),
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": {
+                    "error": "seat_token_invalid",
+                    "message": "invalid worker control token",
+                }
+            },
+        )
+    return await call_next(request)
+
 
 DISPLAY = os.environ.get("DISPLAY", ":1")
 SCREENSHOT_PATH = "/tmp/screen.png"

@@ -69,7 +69,9 @@ def list_seats(
         _redact_seats_for_tenant(pool, ctx, seats)
         return body
     if device_status:
-        summary = physical_phone_seats.enrich_seats_device_status(seats)
+        summary = physical_phone_seats.enrich_seats_device_status(
+            seats, seat_tokens=pool.seat_tokens_by_id()
+        )
         body["physical_phones"] = summary
         # Hydrate gateway bound_serial from live probe when present.
         for seat in seats:

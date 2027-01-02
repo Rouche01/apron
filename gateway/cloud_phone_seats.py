@@ -27,6 +27,7 @@ class CloudSlot(Protocol):
     base_url: str
     state: Any
     seat_id: str
+    seat_token: str | None
 
 
 class CloudSeatHost(Protocol):
@@ -44,6 +45,7 @@ class CloudSeatHost(Protocol):
         *,
         connect: str,
         unlock: str | None,
+        seat_token: str | None = None,
     ) -> tuple[int, Any]: ...
 
 
@@ -97,6 +99,7 @@ def provision_and_bind(
             )
         provider_name = slot.provider
         worker_url = slot.base_url
+        seat_token = slot.seat_token
 
     provider = get_cloud_provider(provider_name)
     session = provider.provision(
@@ -106,6 +109,7 @@ def provision_and_bind(
         worker_url,
         connect=session.adb_connect,
         unlock=session.unlock,
+        seat_token=seat_token,
     )
     ok = status < 400 and isinstance(data, dict) and bool(data.get("ok", True))
     if not ok:
@@ -150,6 +154,7 @@ def reconnect_adb(host: CloudSeatHost, seat_id: str) -> None:
         unlock = slot.cloud_unlock
         watch = slot.cloud_watch_url
         sid = slot.provider_session_id
+        seat_token = slot.seat_token
 
     session = CloudSession(
         provider_session_id=sid,
@@ -163,6 +168,7 @@ def reconnect_adb(host: CloudSeatHost, seat_id: str) -> None:
         worker_url,
         connect=hint.adb_connect,
         unlock=hint.unlock,
+        seat_token=seat_token,
     )
     if status >= 400 or (isinstance(data, dict) and data.get("ok") is False):
         logger.warning(

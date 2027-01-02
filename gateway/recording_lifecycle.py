@@ -22,6 +22,7 @@ def _finish_video(
     *,
     worker_url: str,
     handle: tuple[str, int | None] | None,
+    seat_token: str | None = None,
 ) -> None:
     """Stop the worker capture, pull the MP4, store it in RecordingStore.
 
@@ -34,7 +35,9 @@ def _finish_video(
     assert recordings is not None
     recording_id, fps = handle
     try:
-        pulled = seat_video.stop_and_pull(worker_url, recording_id=recording_id)
+        pulled = seat_video.stop_and_pull(
+            worker_url, recording_id=recording_id, seat_token=seat_token
+        )
     except seat_video.SeatVideoError as e:
         _rec_logger.warning(
             "video stop/pull failed session=%s worker=%s: %s",
@@ -43,7 +46,7 @@ def _finish_video(
             e,
         )
         _note_video_error(session_id, str(e))
-        seat_video.discard_on_worker(worker_url)
+        seat_video.discard_on_worker(worker_url, seat_token=seat_token)
         return
     except Exception as e:
         _rec_logger.warning(
@@ -53,7 +56,7 @@ def _finish_video(
             e,
         )
         _note_video_error(session_id, str(e))
-        seat_video.discard_on_worker(worker_url)
+        seat_video.discard_on_worker(worker_url, seat_token=seat_token)
         return
     try:
         recordings.put_video(
@@ -76,7 +79,7 @@ def _finish_video(
         _rec_logger.warning("video store failed session=%s: %s", session_id, e)
         _note_video_error(session_id, str(e))
     finally:
-        seat_video.discard_on_worker(worker_url)
+        seat_video.discard_on_worker(worker_url, seat_token=seat_token)
 
 
 def _finish_pending_videos() -> None:
@@ -93,6 +96,7 @@ def _finish_pending_videos() -> None:
                 item.session_id,
                 worker_url=item.worker_url,
                 handle=(item.recording_id, item.fps) if item.recording_id else None,
+                seat_token=item.seat_token,
             )
         finally:
             pool.destroy_ephemeral(item.destroy_handle)
@@ -174,6 +178,7 @@ def _start_video_for_lease(
             fps=fps,
             max_sec=seat_video.record_video_max_sec(),
             max_bytes=seat_video.record_video_max_bytes(),
+            seat_token=getattr(info, "seat_token", None),
         )
     except seat_video.SeatVideoError as e:
         _rec_logger.warning(

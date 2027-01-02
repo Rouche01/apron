@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from inventory import SeatKind
+from seat_auth import mint_seat_token, scrub_seat_token
 from workers.base import LiveBurstWorker, SpawnedWorker, WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.workers.k3s")
@@ -347,6 +348,7 @@ class K3sWorkerFactory:
             if seat_work_max_bytes is not None and seat_work_max_bytes > 0
             else "268435456"
         )
+        seat_token = mint_seat_token()
         raw = template.read_text(encoding="utf-8")
         rendered = (
             raw.replace("{{JOB_NAME}}", job_name)
@@ -356,6 +358,7 @@ class K3sWorkerFactory:
             .replace("{{VNC_HOST}}", vnc_host)
             .replace("{{INGRESS_CLASS}}", self._ingress_class)
             .replace("{{SEAT_WORK_MAX_BYTES}}", work_max)
+            .replace("{{SEAT_TOKEN}}", seat_token)
         )
 
         env = os.environ.copy()
@@ -375,8 +378,11 @@ class K3sWorkerFactory:
             raise WorkerFactoryError("kubectl not found", code="kubectl_missing") from e
 
         if apply.returncode != 0:
+            detail = scrub_seat_token(
+                (apply.stderr or apply.stdout).strip(), seat_token
+            )
             raise WorkerFactoryError(
-                f"kubectl apply failed: {(apply.stderr or apply.stdout).strip()}",
+                f"kubectl apply failed: {detail}",
                 code="apply_failed",
             )
 
@@ -443,6 +449,7 @@ class K3sWorkerFactory:
             control_url=control_url,
             vnc_url=vnc_url,
             handle=job_name,
+            seat_token=seat_token,
         )
 
     def destroy(self, handle: str) -> None:

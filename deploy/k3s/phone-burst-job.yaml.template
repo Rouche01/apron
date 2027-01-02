@@ -1,4 +1,4 @@
-# Rendered by gateway WorkerFactory (k3s). Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}}
+# Rendered by gateway WorkerFactory (k3s). Placeholders: {{JOB_NAME}} {{NAMESPACE}} {{IMAGE}} {{SEAT_ID}} {{SEAT_TOKEN}}
 # Phone burst worker: ADB client only (ALLOW_EMPTY_DEVICE). Watch URL comes from CloudPhoneProvider after lease.
 apiVersion: batch/v1
 kind: Job
@@ -36,6 +36,8 @@ spec:
               value: "1"
             - name: HOME
               value: /root
+            - name: APRON_SEAT_TOKEN
+              value: "{{SEAT_TOKEN}}"
           resources:
             requests:
               cpu: "100m"

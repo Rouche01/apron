@@ -43,6 +43,14 @@ jobs:
           RECORDING_DIR: ${{ runner.temp }}/recordings
         run: ../.venv-test/bin/python -m pytest tests -q
 
+      - name: Pytest (desktop worker unit tests)
+        working-directory: server
+        run: ../.venv-test/bin/python -m pytest -q
+
+      - name: Pytest (phone worker unit tests)
+        working-directory: phone
+        run: ../.venv-test/bin/python -m pytest -q
+
   compose-security:
     name: Hosted compose security check
     runs-on: ubuntu-latest

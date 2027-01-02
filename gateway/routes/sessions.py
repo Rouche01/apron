@@ -552,11 +552,18 @@ def delete_session(
         _finish_pending_watch_revocations()
     # Park ends the video segment: stop + pull + store before finalizing.
     video = pool.take_video_recording(session_id)
-    _finish_video(session_id, worker_url=info.worker_base_url, handle=video)
+    _finish_video(
+        session_id,
+        worker_url=info.worker_base_url,
+        handle=video,
+        seat_token=info.seat_token,
+    )
     _finalize_recording(session_id)
     # Phone: soft force-stop on park (keep app data). Desktop park stays warm (no reset).
     if info.kind == "phone":
-        pool.reset_worker(info.worker_base_url, hard=False)
+        pool.reset_worker(
+            info.worker_base_url, hard=False, seat_token=info.seat_token
+        )
     logger.info(
         "parked session=%s kind=%s worker=%s",
         session_id,
