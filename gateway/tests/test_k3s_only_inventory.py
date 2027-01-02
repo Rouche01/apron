@@ -141,6 +141,15 @@ def test_legacy_worker_env_unchanged_without_inventory(
     assert specs[0].kind == "desktop"
 
 
+def test_zero_inventory_requires_enabled_factory():
+    from workers.disabled import DisabledWorkerFactory
+
+    with pytest.raises(ValueError, match="enabled worker_factory"):
+        SessionPool([])
+    with pytest.raises(ValueError, match="enabled worker_factory"):
+        SessionPool([], worker_factory=DisabledWorkerFactory())
+
+
 def test_pool_zero_inventory_spawns_warm_floor_and_serves_leases():
     factory = FakeWorkerFactory()
     pool = SessionPool(

@@ -185,12 +185,18 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         lease_state_store: LeaseStateStore | None = None,
         usage_sink: Callable[..., None] | None = None,
     ) -> None:
-        # Zero reserved seats is valid when the factory supplies them (k3s-only
-        # hosted shape); inventory.load_workers enforces non-empty otherwise.
+        # Zero reserved seats is valid only when a real worker factory supplies
+        # them (k3s-only hosted shape). Refuse an empty pool with no/enabled
+        # factory so direct callers fail fast instead of silently unable to lease.
+        factory = worker_factory or DisabledWorkerFactory()
+        if not workers and getattr(factory, "name", "disabled") == "disabled":
+            raise ValueError(
+                "at least one worker or an enabled worker_factory is required"
+            )
         self._default_ttl = default_ttl_sec
         self._parked_ttl = max(30, parked_ttl_sec)
         self._timeout = http_timeout
-        self._factory: WorkerFactory = worker_factory or DisabledWorkerFactory()
+        self._factory: WorkerFactory = factory
         self._desktop_burst_max = (
             desktop_burst_max
             if desktop_burst_max is not None
