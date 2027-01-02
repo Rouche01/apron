@@ -11,7 +11,8 @@ Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings)
 | Item | Notes |
 |------|--------|
 | Host | Linux with Docker Compose + k3s; loopback-bound published ports; shared-pool host uses `docker-compose.hosted.yml` (gateway only, **no** `worker-1`/`worker-2`/phone containers) |
-| k3s | Namespace applied (`deploy/k3s/namespace.yaml`), `KUBECONFIG_FILE` mounted, worker image in the cluster, Ingress controller + `GATEWAY_BURST_VNC_BASE` matching Ingress Host |
+| k3s | Namespace applied (`deploy/k3s/namespace.yaml`), **network policy applied** (`deploy/k3s/network-policy.yaml` with real node-IP / ingress-namespace placeholders — see [`deploy/k3s/README.md`](../deploy/k3s/README.md)), hardened Job templates in use (`automountServiceAccountToken: false`, drop ALL caps, seccomp RuntimeDefault, limits, desktop non-root), `KUBECONFIG_FILE` mounted, worker image in the cluster, Ingress controller + `GATEWAY_BURST_VNC_BASE` matching Ingress Host. Complete the **host go/no-go checklist** below before onboarding (equivalent to `.pi/plans/isolation-beta-signoff.md` items 4–5) |
+| Network isolation | Per-seat default-deny NetworkPolicy enforced by the CNI (must be **proven live**, not inferred from `kubectl apply`); host firewall blocks node/kubelet/kube-API; no unintended NodePort/hostPort/LoadBalancer. If the host cannot prove enforcement (e.g. OrbStack/macOS, CNI ignores policy), **hold shared-pool onboarding** and use the dedicated-stack escape hatch below |
 | DNS / TLS | `GATEWAY_PUBLIC_BASE` + Watch origin template hostnames → Caddy/LB |
 | Secrets | `.env` with real `COMPUTER_API_TOKEN`, tenant keys, optional `PROVISIONING_TOKEN` (only if using `/v1/admin/tenants*` provisioning/scoped services), optional `RECORDING_S3_*`, Stripe top-up billing vars if the prepaid wallet is on |
 | Inventory | Empty `[]` for hosted shared pool (`gateway/workers.hosted-empty.json`); allowed only with `SEAT_BURST_BACKEND=k3s` and `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN` > 0. Static inventory JSON (not localhost Watch URLs) only for self-host / Allowlist / dedicated Compose stacks |
@@ -35,6 +36,10 @@ cp gateway/tenants.example.json gateway/tenants.json
 # Replace placeholder API keys (shared_pool PAYG example included;
 # optional seat_ids allowlists for reserved tenants)
 kubectl apply -f deploy/k3s/namespace.yaml
+# Edit placeholders in deploy/k3s/network-policy.yaml first (node IP, node CIDRs,
+# ingress-nginx vs kube-system Traefik, namespace) — see deploy/k3s/README.md
+kubectl apply -f deploy/k3s/network-policy.yaml
+kubectl -n computer-burst get networkpolicy
 
 # Loopback binds (local override — do not commit host-specific compose)
 cat > docker-compose.override.yml <<'EOF'
@@ -68,7 +73,7 @@ curl -sf -H "Authorization: Bearer $COMPUTER_API_TOKEN" \
 # Expect the warm floor to spawn desk-warm-* seats (no worker-1/worker-2).
 ```
 
-Dedicated single-customer stack (escape hatch): use the default `docker-compose.yml` with a per-customer inventory + Compose workers instead of `docker-compose.hosted.yml`.
+Dedicated single-customer stack (escape hatch): use the default `docker-compose.yml` with a per-customer inventory + Compose workers instead of `docker-compose.hosted.yml` — see **Dedicated-stack escape hatch** below.
 
 Apply Caddy from [`deploy/hosted-caddy.example.caddyfile`](../deploy/hosted-caddy.example.caddyfile). External smoke:
 
@@ -105,6 +110,75 @@ curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
 | Soft release / park | Bulk recycle of customer seats mid-job |
 | Raise `max_concurrent_leases` (allowlist tenants: within `seat_ids`) | Publishing worker `:8000` |
 | Raise `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN` (plus `seat_ids` for reserved tenants) | Sharing one customer API key across orgs |
+
+## Host go-no-go checklist (beta onboarding gate)
+
+Run on the **beta host** before onboarding any shared-pool tenant. Applying `deploy/k3s/network-policy.yaml` is not proof — the CNI must enforce it. The live negative isolation test (`.pi/plans/isolation-beta-signoff.md`) has **not** been recorded yet; do not over-claim enforcement in docs/customer comms until it is.
+
+### 1. CNI NetworkPolicy enforcement proven live
+
+- [ ] `kubectl -n computer-burst get networkpolicy` shows all five policies (`apron-seat-default-deny`, `…-gateway-control`, `…-ingress-watch`, `…-dns`, `…-public-egress`)
+- [ ] From inside a leased seat (tenant code / `kubectl exec` into a `desk-warm-*`/`desk-burst-*` pod) the **negative** probes fail: another seat's pod IP and Service `:8000` / `:6080`, kube API (`kubernetes.default.svc` / `:443` / `:6443`), kubelet `:10250`, node IP on ports other than the admitted `:8000`/`:53` (i.e. `10250`, `6443`, `2379/2380`), metadata `169.254.169.254`, RFC1918/`100.64.0.0/10`/`fc00::/7`/`fe80::/10` targets, and **public resolver DNS** (`dig @8.8.8.8` / `@1.1.1.1`, UDP+TCP 53 and 5353) fail. If any succeeds, the CNI is not enforcing policy (or it ignores `endPort`) — **stop here**
+- [ ] **Positive control**: public HTTPS works (`curl https://example.com`) and DNS resolves through kube-dns (or node IP:53)
+- [ ] No service-account token mounted (`/var/run/secrets/kubernetes.io/serviceaccount` absent) and the worker rejects a control call without `X-Apron-Seat-Token` (401/403)
+- [ ] Record the run (date, host, commands, output) for the launch gate
+
+### 2. Post-SNAT source IPs
+
+- [ ] Observe the source IP the seat sees for gateway worker calls (e.g. a `ss -tn`/`tcpdump`/worker log check during a lease) and confirm it matches the `192.0.2.10/32` placeholder you replaced. Out-of-cluster gateway → ClusterIP traffic is SNAT'd to the node
+- [ ] Confirm the **kubelet readiness-probe source** is also admitted — a leased pod must reach `Ready` (on stock k3s/flannel the probe and gateway SNAT address is the node's CNI bridge IP, e.g. `10.42.0.1`, which may differ from the node primary IP used by hostNetwork CoreDNS; split the `/32` peers if so). Never widen to the pod CIDR
+- [ ] Confirm the ingress controller reaches `:6080` from its own pod namespace (`ingress-nginx`, or `kube-system` for Traefik) — update the `namespaceSelector` label if your controller namespace differs
+- [ ] If the gateway or NodePorts route through a different source/SNAT path, fix the policy placeholders before onboarding
+
+### 3. CoreDNS placement
+
+- [ ] `kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide` — note pod IPs vs node IPs. If CoreDNS is `hostNetwork` (e.g. some k3s setups), confirm the node-IP:53 egress rule is the one keeping DNS alive; if it is pod-network, confirm the `kube-system`/`kube-dns` selector rule works
+- [ ] DNS still resolves with the default-deny policy applied (re-test after any pod restart)
+
+### 4. No unintended NodePort / hostPort / LoadBalancer
+
+- [ ] `kubectl -n computer-burst get svc,ingress` — seat Services are `ClusterIP` only; desktop Ingress exposes **novnc** `:6080` only (never `:8000`); no `NodePort`/`LoadBalancer` seats, no `hostPort`/`hostNetwork` in seat pods
+- [ ] Host listeners: `ss -lntup` (or `nft list ruleset`) shows kube API `6443`, kubelet `10250`, etcd `2379/2380` and seat `:8000` **not** reachable from the public/tailnet face; only Caddy/ingress `:80/:443` (and loopback gateway `:9000`) are published
+- [ ] `kubectl -n computer-burst get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.hostNetwork}{"\t"}{.spec.containers[*].ports[*].hostPort}{"\n"}{end}'` shows no `hostNetwork`/`hostPort`
+
+### 5. IPv6 posture
+
+- [ ] `ip -6 addr` / `sysctl net.ipv6.conf.all.disable_ipv6` — if IPv6 is disabled on the host, the `::/0` rule is inert; keep it for portability
+- [ ] If IPv6 is enabled: replace `2001:db8::/32` with the real IPv6 node/host CIDR, confirm private/link-local/loopback IPv6 (`fc00::/7`, `fe80::/10`, `::1`) are denied from a seat, and decide whether public IPv6 egress is allowed (or remove the `::/0` rule to deny all IPv6 egress)
+
+### 6. Host firewall blocks node / kubelet / kube API
+
+- [ ] Host firewall (ufw/nftables/firewalld/cloud security group) denies inbound `6443`, `10250`, `10255`, `2379`, `2380`, `10257`, `10259`, NodePort range `30000–32767` (and `8000`/`6083` if ever bound) from the public/tailnet face
+- [ ] Verify from an external host **and** from inside a leased seat that kube API/kubelet/node paths are unreachable
+- [ ] kubeconfig used by the gateway is scoped/dedicated to the burst namespace where possible (cluster-admin kubeconfig on the gateway is a known residual risk)
+
+### 7. Image registry / pull strategy
+
+- [ ] `SEAT_BURST_DESKTOP_IMAGE` (and phone image if enabled) is an explicit immutable tag/digest pulled from a registry the node can reach; local `apron-worker:local` + `imagePullPolicy: IfNotPresent` is a single-node node-local-image assumption only (valid only if the image was `ctr images import`ed on that node) — verify a fresh pod actually runs the intended digest
+- [ ] Registry credentials (if private) are node-level/imagePullSecrets, not baked into the gateway or seat env
+- [ ] Confirm the pulled image ends with `USER agent` (uid 1000) so the template's `runAsNonRoot` + `runAsUser: 1000` admission passes
+
+### 8. Firefox works under the hardened securityContext
+
+- [ ] Lease a shared-pool test seat → screenshot → open Firefox (`POST /v1/sessions/{id}/action` / lease begin path) → navigate to a public HTTPS page, type, scroll, screenshot again
+- [ ] Watch (`vnc_url` + per-lease token) loads over the Ingress; x11vnc/Xvfb/XFCE healthy (`GET /health` ok)
+- [ ] Check for seccomp/capability denials (`dmesg`, host audit/logs); park → acquire keeps the session; recycle destroys the pod and a `desk-warm-*` replacement appears
+- [ ] If Firefox fails under `seccompProfile: RuntimeDefault` + dropped caps, do not silently loosen the whole fleet — fix the image/profile or hold onboarding
+- [ ] Watch for CPU throttling under the new `limits.cpu: "2"` (Firefox + 10 fps `libx264` screen capture can pin 2 cores — if screenshots lag, raise the limit rather than dropping seccomp/caps)
+- [ ] Watch for `ephemeral-storage` eviction mid-lease (`4Gi` desktop / `1Gi` phone covers recordings, screenshots and `/tmp`; exceeding it evicts the pod — raise the limit deliberately)
+
+### 9. Docs & fallback
+
+- [ ] `deploy/k3s/README.md` apply steps and placeholders matched to this host (node IP, node CIDRs, ingress namespace, `SEAT_BURST_NAMESPACE`)
+- [ ] Any failed item → **hold shared-pool onboarding** and use the dedicated-stack escape hatch below
+
+## Dedicated-stack escape hatch
+
+Use this when the beta host cannot prove CNI NetworkPolicy enforcement (OrbStack/macOS, CNI ignores policy or `endPort`, source-IP assumptions don't hold), or when a customer needs stronger isolation than the shared pool.
+
+- **Hold shared-pool onboarding** for that host — do not issue shared-pool tenant keys or advertise the hosted endpoint. Keep the host out of the shared pool until a real Linux k3s node with an enforcing CNI is verified.
+- **Run one dedicated Compose stack per customer** on its own host (or isolated VM): default `docker-compose.yml` with **Compose workers** (`worker-1`/`worker-2` or per-customer worker services), a per-customer `WORKER_INVENTORY_FILE` inventory (public `vnc_url`s), per-customer `COMPUTER_API_TOKEN` / `TENANTS_PATH` / volumes, loopback-bound ports, and Caddy Host routes from [`deploy/hosted-caddy.example.caddyfile`](../deploy/hosted-caddy.example.caddyfile). Same `/v1` contract; no shared-pool tenants on that stack. Shared-host caveats still apply inside a stack (shared kernel, Compose bridge is one trust zone) — the dedicated host/stack is the isolation boundary.
+- Steps: start from the [first bring-up](#first-bring-up) above but use `docker-compose.yml` (not `docker-compose.hosted.yml`) with the dedicated inventory, and [hosted.md](hosted.md) / [self-host-burst-prod.md](self-host-burst-prod.md) for Compose setup. Keep the worker `:8000` off the public face as usual.
 
 ## Server-side tenant provisioning
 
@@ -366,3 +440,6 @@ Before calling hosted beta “ops-ready”:
 - [ ] Worker `:8000` not on the public face; only gateway + Watch via proxy  
 - [ ] `scripts/hosted-security-check.sh` passes (compose + override)  
 - [ ] Ops / tenant token rotation exercised once — [hosted-security.md](hosted-security.md)
+- [ ] `deploy/k3s/network-policy.yaml` applied with host placeholders; seat pods default-deny; live negative isolation test recorded (CNI enforcement proven)
+- [ ] Host go/no-go checklist above completed and signed off; dedicated-stack escape hatch ready if any item fails
+- [ ] Hardened Job templates verified (no SA token, non-root desktop, drop ALL, seccomp RuntimeDefault, limits; Firefox works)

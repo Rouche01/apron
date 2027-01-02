@@ -21,11 +21,24 @@ spec:
         computer.burst/kind: phone
         computer.burst/job: "{{JOB_NAME}}"
     spec:
+      # No kube API credential is mounted into tenant-controlled seat pods.
+      automountServiceAccountToken: false
       restartPolicy: Never
+      securityContext:
+        # Phone worker image runs as root (HOME=/root, adb keys) — runAsNonRoot
+        # is not set until the image grows a non-root user.
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: worker
           image: {{IMAGE}}
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - name: control
               containerPort: 8000
@@ -42,8 +55,11 @@ spec:
             requests:
               cpu: "100m"
               memory: "256Mi"
+              ephemeral-storage: "256Mi"
             limits:
+              cpu: "1"
               memory: "1Gi"
+              ephemeral-storage: "1Gi"
           readinessProbe:
             httpGet:
               path: /health

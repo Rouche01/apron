@@ -1,0 +1,203 @@
+# Per-seat NetworkPolicy for k3s burst seats (desktop + phone) — hosted
+# shared-pool defense-in-depth. Apply alongside namespace.yaml:
+#
+#   kubectl apply -f deploy/k3s/namespace.yaml
+#   kubectl apply -f deploy/k3s/network-policy.yaml
+#
+# Assumptions / required ops edits (see deploy/k3s/README.md):
+#   - metadata.namespace is `computer-burst` and MUST match SEAT_BURST_NAMESPACE
+#     if the gateway spawns seats into another namespace.
+#   - All seat pods carry the `computer.burst/seat` label (both Job templates).
+#   - Placeholder IPs use RFC 5737 TEST-NET ranges and are NOT real addresses:
+#       * 192.0.2.10/32 — SOURCE peer for gateway -> worker :8000 ingress and
+#         for DNS :53 egress. Observe BOTH on the real host first: on stock
+#         k3s/flannel the gateway->ClusterIP SNAT address AND the kubelet HTTP
+#         readiness-probe source are usually the node's CNI bridge address
+#         (e.g. 10.42.0.1), while hostNetwork CoreDNS binds the node's primary
+#         IP — they are often NOT the same IP. REPLACE with exact /32(s) (one
+#         entry per node if multi-node); never widen to the pod CIDR (that
+#         reopens pod-to-pod :8000). Denying the readiness-probe source leaves
+#         the pod NotReady (WorkerFactory ready_timeout). If the two roles need
+#         different IPs, split this peer into two entries.
+#         The per-lease X-Apron-Seat-Token is the primary cross-seat boundary;
+#         this ingress rule is defense-in-depth (SNAT means the node IP is the
+#         best a cluster-external gateway can be pinned to). If the gateway
+#         moves in-cluster later, replace the ipBlock with a namespaceSelector /
+#         podSelector peer for the gateway pods.
+#       * 192.0.2.0/24 — node/host network CIDR inside the public-egress
+#         `except` list. REPLACE with the real node CIDR when it is not already
+#         covered by the RFC1918/tailnet ranges below.
+#       * 2001:db8::/32 — IPv6 node/host network placeholder (same caveat).
+#   - The ingress controller is assumed to run in the `ingress-nginx` namespace
+#     (kube-system for stock k3s Traefik: change the namespaceSelector label).
+#     The `kubernetes.io/metadata.name` namespace label is auto-populated by
+#     Kubernetes since 1.21.
+#
+# Public egress port-scoping: Kubernetes NetworkPolicy has no "all ports
+# except" primitive, so the public allow uses explicit `endPort` ranges
+# (1-52, 54-5352, 5354-65535) to exclude DNS (53) and mDNS (5353) and block
+# DNS-tunnel exfiltration to public resolvers. `endPort` requires Kubernetes
+# >= 1.25 and a CNI that enforces port ranges — verify with the live negative
+# isolation test before onboarding (see docs/hosted-ops.md host go/no-go).
+---
+# 1) Default deny ingress + egress for every seat pod in this namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apron-seat-default-deny
+  namespace: computer-burst
+spec:
+  podSelector:
+    matchExpressions:
+      - key: computer.burst/seat
+        operator: Exists
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress: []
+---
+# 2) Gateway -> worker control :8000 only (desktop + phone).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apron-seat-allow-gateway-control
+  namespace: computer-burst
+spec:
+  podSelector:
+    matchExpressions:
+      - key: computer.burst/seat
+        operator: Exists
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # REPLACE 192.0.2.10/32 with the node IP(s) — see header note.
+        - ipBlock:
+            cidr: 192.0.2.10/32
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+# 3) Ingress controller -> desktop Watch :6080 only (phone seats have no :6080).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apron-seat-allow-ingress-watch
+  namespace: computer-burst
+spec:
+  podSelector:
+    matchLabels:
+      computer.burst/kind: desktop
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 6080
+---
+# 4) DNS egress: kube-dns pods in kube-system plus node-IP:53 for hostNetwork
+#    CoreDNS (if CoreDNS runs hostNetwork, e.g. some k3s setups; otherwise DNS
+#    dies). Confirm the node IP matches the same placeholder as gateway :8000
+#    or split the entries as needed (see header).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apron-seat-allow-dns
+  namespace: computer-burst
+spec:
+  podSelector:
+    matchExpressions:
+      - key: computer.burst/seat
+        operator: Exists
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        # REPLACE 192.0.2.10/32 with the node IP(s) (hostNetwork CoreDNS).
+        - ipBlock:
+            cidr: 192.0.2.10/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 5) Public internet egress: v4 + v6 with private/metadata/CGNAT/tailnet/
+#    cluster/node ranges excluded (ipBlock except), port-scoped to exclude
+#    53/5353. This is a tested private/metadata denylist, not a domain
+#    allowlist — browsers need open public egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apron-seat-allow-public-egress
+  namespace: computer-burst
+spec:
+  podSelector:
+    matchExpressions:
+      - key: computer.burst/seat
+        operator: Exists
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+              # k3s default pod/service CIDRs (already inside 10.0.0.0/8;
+              # listed explicitly for non-default clusters / clarity).
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+              # REPLACE with the real node/host network CIDR if outside RFC1918.
+              - 192.0.2.0/24
+        - ipBlock:
+            cidr: ::/0
+            except:
+              # IPv4-mapped IPv6 (::ffff:0:0/96) is intentionally omitted: the
+              # API validates `except` against the Go-parsed CIDR (it reads
+              # ::ffff:0:0/96 as 0.0.0.0/0) and v4-mapped traffic is covered by
+              # the IPv4 denylist above.
+              - fc00::/7
+              - fe80::/10
+              - ::1/128
+              # REPLACE with the real IPv6 node/host network CIDR if any.
+              - 2001:db8::/32
+      ports:
+        # Kubernetes NetworkPolicy cannot express "all ports except N", so the
+        # public allow is explicit ranges that exclude 53 (DNS) and 5353 (mDNS).
+        - protocol: TCP
+          port: 1
+          endPort: 52
+        - protocol: TCP
+          port: 54
+          endPort: 5352
+        - protocol: TCP
+          port: 5354
+          endPort: 65535
+        - protocol: UDP
+          port: 1
+          endPort: 52
+        - protocol: UDP
+          port: 54
+          endPort: 5352
+        - protocol: UDP
+          port: 5354
+          endPort: 65535

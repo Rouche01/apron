@@ -28,7 +28,8 @@ Companion to [hosted.md](hosted.md) (tenancy/billing) and [hosted-ops.md](hosted
 | Desktop Watch (noVNC `:6080`) | Yes (via proxy) | **Per-lease view token** (`?token=…`) on wrapper, status/control, and WebSocket; **view-only by default**; interaction needs an armed one-time control code |
 | noVNC static JS/CSS assets | Yes (via proxy) | Tokenless (ES modules cannot carry the query; no seat data) |
 | Phone Watch (scrcpy-web `:6083` / cloud vendor `watch_url`) | Yes (via proxy) | Static URL / vendor-controlled — **no per-lease token yet** (follow-up gap); treat as sensitive |
-| Worker `:8000` / phone `:8003` | **No**; spawned k3s seats also require `X-Apron-Seat-Token` | Internal Compose DNS only |
+| Worker `:8000` / phone `:8003` | **No**; spawned k3s seats also require `X-Apron-Seat-Token` | Internal Compose DNS only; k3s seat pods are default-deny NetworkPolicy (gateway node IP → `:8000` only) |
+| k3s seat pods (shared-pool) | Watch `:6080` via Ingress controller only; pod/service/cross-seat traffic denied by NetworkPolicy (when the CNI enforces it — see go/no-go) | Per-lease view token + `X-Apron-Seat-Token`; NetworkPolicy is defense-in-depth, enforcement must be proven live on the host |
 
 ## Desktop Watch auth (noVNC)
 
@@ -62,7 +63,7 @@ Hosted mode is **soft isolation** on one gateway process:
 | Layer | What you get | What you do not get |
 |-------|--------------|---------------------|
 | API | Tenant-scoped keys + session/recording/workspace ownership (cross-tenant → **404**); shared-pool PAYG tenants claim only factory-spawned k3s desktop seats (static inventory and phones → **404**/503); optional `seat_ids` allowlist for reserved tenants | Separate VPC / network namespace per customer |
-| Seats | Hosted shared pool = **k3s-only single-use desktop seats** (`docker-compose.hosted.yml`, empty inventory, no Compose workers): one pod per tenant-held session, kept across park → acquire, destroyed on recycle / parked-idle TTL, warm floor replaces; allowlist/self-host tenants may claim their static inventory | Hard guarantee workers cannot talk to each other on the cluster network; shared host kernel (no VM boundary) |
+| Seats | Hosted shared pool = **k3s-only single-use desktop seats** (`docker-compose.hosted.yml`, empty inventory, no Compose workers): one pod per tenant-held session, kept across park → acquire, destroyed on recycle / parked-idle TTL, warm floor replaces; per-seat default-deny NetworkPolicy (ingress only gateway → `:8000` and ingress controller → desktop `:6080`; egress only DNS + public internet with private/metadata/tailnet/cluster/node ranges excluded, DNS/5353 port-scoped out of public egress); hardened Job templates (no SA token, non-root desktop user, drop ALL caps, no privilege escalation, seccomp RuntimeDefault, cpu/memory/ephemeral-storage limits) + per-lease `X-Apron-Seat-Token`; allowlist/self-host tenants may claim their static inventory (no NetworkPolicy; Compose bridge is one trust zone) | Shared host kernel (no VM boundary); NetworkPolicy is only as strong as the CNI that enforces it (must be proven live on the beta host) and public egress is a tested private/metadata denylist, not a domain allowlist or egress proxy; phone image still runs as root |
 | Recordings | Tenant-scoped list/get; S3 prefix `t/{tenant_id}/` | Crypto isolation between tenants on one disk |
 | Seat snapshots | Tenant-scoped workspace blob (`preserve_state`); never served by artifact routes | Encryption at rest (plaintext Firefox profile for the workspace TTL) |
 | Billing | Key issued per tenant; prepaid wallet + `402 insufficient_balance` lease gate for PAYG | Automatic purge of all worker state on key rotate |
@@ -71,13 +72,17 @@ Seat allowlists (`seat_ids`) are an optional control for reserved tenants and op
 
 **Shared-pool seat lifecycle (launch gate):** shared-pool tenants cannot claim static Compose inventory (including free `seat_id` pins) or any phone seat; every factory seat (lease-burst or warm-floor) is single-use — never returned to `free` after use, destroyed on recycle and parked-idle TTL, never re-adopted from a saved free warm row on restart, and failed pod deletes retry/alert and are cleaned up by orphan reconcile. Compose worker containers must not run on the hosted shared-pool host (`docker-compose.hosted.yml` is gateway + k3s only).
 
-**Escape hatch:** run a dedicated Compose stack (or cluster namespace) per large customer — still the same `/v1` contract; ops wires a different `GATEWAY_PUBLIC_BASE` / inventory.
+**Seat network policy + pod hardening (launch gate):** [`deploy/k3s/network-policy.yaml`](../deploy/k3s/network-policy.yaml) is default-deny ingress + egress for every pod carrying `computer.burst/seat` in `computer-burst` (`SEAT_BURST_NAMESPACE`): ingress only gateway → worker `:8000` (node-IP `ipBlock` placeholder, because the out-of-cluster gateway is SNAT'd to the node IP) and ingress controller → desktop Watch `:6080`; egress only DNS (`kube-system` `kube-dns` **and** node-IP `:53` UDP/TCP for hostNetwork CoreDNS) plus public `0.0.0.0/0` / `::/0` with `ipBlock except` for RFC1918, CGNAT/Tailscale (`100.64/10`), link-local/metadata (`169.254/16`), loopback, multicast/reserved, pod/service/node CIDRs, IPv6 `fc00::/7`/`fe80::/10`/`::1/128`. Public egress is port-scoped via `endPort` ranges to exclude `53`/`5353` (Kubernetes NetworkPolicy cannot express “all ports except”; `endPort` needs K8s ≥ 1.25 + CNI support — documented in [`deploy/k3s/README.md`](../deploy/k3s/README.md)). The per-lease `APRON_SEAT_TOKEN` is the primary cross-seat boundary; the policy is defense-in-depth. Both Job templates set `automountServiceAccountToken: false`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`, and cpu/memory/ephemeral-storage requests+limits; the desktop template adds `runAsNonRoot` with numeric `runAsUser`/`runAsGroup`/`fsGroup` 1000 (image `USER agent` is uid 1000), while the phone template cannot use `runAsNonRoot` until the phone image grows a non-root user. `readOnlyRootFilesystem` stays off (Xvfb/XFCE/Firefox need writable `/tmp`, `$HOME/.mozilla`, seat work dir).
+
+**Host go/no-go (not yet proven):** the live negative isolation test has **not** been recorded on a beta host — applying the manifest does not prove the CNI enforces it. Before onboarding, the host must demonstrate every item in the [host go/no-go checklist](hosted-ops.md#host-go-no-go-checklist-beta-onboarding-gate) (CNI enforcement live, post-SNAT source IPs match the policy placeholders, CoreDNS placement, no unintended NodePort/hostPort/LoadBalancer, IPv6 posture, host firewall blocks node/kubelet/kube-API, image registry/pull strategy, Firefox works under the hardened securityContext).
+
+**Escape hatch:** if the host is OrbStack/macOS or its CNI cannot prove NetworkPolicy enforcement (or any go/no-go item fails), **hold shared-pool onboarding** and run a **dedicated Compose stack per customer** instead — default `docker-compose.yml` with its own inventory, `.env`, Caddy routes and volumes, one customer per host/stack (still the same `/v1` contract; shared-host risks documented). Do not run shared-pool tenants on an unproven host.
 
 ### Target: VM isolation (plan, not built yet)
 
 A leased seat is effectively customer-controlled code execution (the agent can open a terminal and type any command). For customer-facing hosting, one seat = one microVM, so a container escape stays inside that customer's seat. Staged path:
 
-1. **Per-tenant network isolation (now):** k3s namespace per tenant + NetworkPolicy denying cross-namespace traffic; no shared Compose bridge for multi-customer deploys; allowlisted egress (deny cloud metadata `169.254.169.254`, deny other tenants' CIDRs).
+1. **Per-seat network isolation (now, shared-pool k3s seats):** default-deny per-seat NetworkPolicy + private/metadata denylist, hardened pod securityContext, per-lease seat control token; per-tenant namespaces/mesh remain future work. Compose stays a single trust zone — multi-customer deploys use k3s single-use seats or dedicated stacks.
 2. **MicroVM per seat (target):** run seat Jobs/Pods under a VM runtime — Kata Containers (kata-qemu / kata-fc) or Firecracker directly — keeping the same `/v1` contract and `deploy/k3s` templates. Needs nodes with virtualization (bare metal / nested virt); check arm64 support before promising it on Apple-silicon dev hosts.
 3. **Seat identity + egress:** per-seat token (no shared internal credential), gateway→seat over the private network only, public egress through a policy proxy.
 4. **Keep the escape hatch:** a dedicated stack/namespace per large customer remains valid at any stage.
@@ -181,10 +186,11 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 
 ## Out of scope (for this note)
 
-- Per-tenant network policies / service mesh (launch isolation plan adds per-seat k3s NetworkPolicy + per-lease worker control token; see `.pi/plans/isolation-beta-signoff.md`)  
+- Per-tenant namespaces / service mesh (launch isolation is per-seat k3s NetworkPolicy + per-lease worker control token; see `.pi/plans/isolation-beta-signoff.md`)  
 - mTLS between gateway and workers  
 - Automatic key expiry / OAuth for builders  
-- Hardening the Linux desktop image beyond current Compose defaults  
+- Hardening the Compose desktop image beyond current Compose defaults (the k3s Job templates add pod-level hardening only)  
+- Domain-level egress control / egress proxy (public egress is a private/metadata denylist; see gate wording)  
 
 ## GA go-live checklist (security)
 
@@ -198,3 +204,7 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 - [ ] Proxy / ingress access-log retention accepted (URI logs can contain `?token=`)  
 - [ ] `TENANTS_PATH` set; billing webhook secret set only if wallet top-ups are on  
 - [ ] Workspace volume treated as credential-bearing (plaintext `preserve_state` snapshots when tenants opt in)
+- [ ] `deploy/k3s/network-policy.yaml` applied with real node-IP / ingress-namespace placeholders; seat pods default-deny; live negative isolation test **recorded** on the beta host (CNI enforcement proven, not config-read) — see [host go/no-go](hosted-ops.md#host-go-no-go-checklist-beta-onboarding-gate)
+- [ ] Hardened Job templates in use (no SA token mounted, drop ALL caps, no privilege escalation, seccomp RuntimeDefault, limits; desktop runs non-root; Firefox verified under the hardened securityContext)
+- [ ] Host firewall blocks node/kubelet/kube-API from seats and public; no unintended NodePort/hostPort/LoadBalancer; IPv6 posture confirmed
+- [ ] Dedicated-stack escape hatch ready if the host cannot prove enforcement (hold shared-pool onboarding)
