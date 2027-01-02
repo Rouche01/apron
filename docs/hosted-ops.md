@@ -313,7 +313,7 @@ Journals are **not** video: `meta.json`, `events.jsonl`, `frames/*.png`, plus `_
 | `local` | Volume `gateway_recordings` (or `RECORDING_DIR`) — especially `**/meta.json`, `**/events.jsonl`, `_sessions/` | `frames/` (large; skip if meta+events enough for audit) |
 | `s3` | Bucket versioning / provider snapshot on `{RECORDING_S3_PREFIX}/` | Same; frames dominate size |
 
-Also back up **config**: `tenants.json`, inventory JSON, `.env` (secrets store — not git), and the `$USAGE_DIR` ledgers (`usage.jsonl`, `wallet.jsonl` — prepaid balances exist only here).
+Also back up **config**: `tenants.json`, inventory JSON, `.env` (secrets store — not git), and the `$USAGE_DIR` ledgers (`usage.jsonl`, `wallet.jsonl` — prepaid balances exist only here). See **Ledger + tenants backup / restore** below for the tested procedure.
 
 ### Backup (local volume)
 
@@ -354,6 +354,54 @@ Prefer bucket **versioning** + lifecycle aligned with `RECORDING_TTL_SEC`. Cross
 - Restoring frames without `_sessions` index leaves orphans until you rebuild index entries (`{"tenant_seg":"…","session_id":"…"}`) or re-list only finds legacy flat layouts.
 - TTL sweep will delete restored journals whose `expires_at` / age is past TTL — bump TTL or rewrite meta expiry before start if you need a longer hold after restore.
 
+## Ledger + tenants backup / restore (money state)
+
+Three files hold state that cannot be recomputed:
+
+| File | Contents | Why it matters |
+|------|----------|----------------|
+| `tenants.json` (`TENANTS_PATH`) | Tenant rows, hashed `agent`/`server` keys (`revoked_at`), entitlements (`shared_pool`, `max_concurrent_leases`, `parked_ttl_sec`, `max_recording_bytes`, `seat_ids`), `managed_by` | Customers lose access and entitlements |
+| `wallet.jsonl` (`$USAGE_DIR`) | Append-only prepaid ledger: top-ups, usage charges, adjustments (integer micro-USD, `idempotency_key` per event) | **The prepaid balance exists only here** — losing it loses real money |
+| `usage.jsonl` (`$USAGE_DIR`) | Append-only usage events; `GET /v1/usage` and wallet charging price from this | Charges become unauditable / wrong |
+
+The ledgers are single-writer append-only JSONL on a Docker volume. **Quiesce the gateway before copying** (`docker compose stop gateway`, or a window with no billing activity) so a half-written line is never captured.
+
+### Backup
+
+[`scripts/ledger-backup.sh`](../scripts/ledger-backup.sh) snapshots all three into a timestamped directory and **verifies** the snapshot (JSON parse of `tenants.json`, every JSONL line) before reporting success — a torn line fails the script non-zero.
+
+```bash
+./scripts/ledger-backup.sh --out /var/backups/cwa-ledgers \
+  --tenants ./deploy/tenants/tenants.json \
+  --usage-dir /path/to/usage      # or set TENANTS_PATH / USAGE_DIR / POOL_STATE_DIR
+```
+
+Exit codes: `0` ok · `2` missing source / nothing backed up · `3` usage error. A corrupt source fails non-zero and leaves no snapshot behind.
+
+Missing optional ledgers are skipped with a notice; the snapshot lists every file with its `sha256`. Schedule daily (same backup host/secrets store as `.env` — `tenants.json` holds hashed keys, not plaintext).
+
+### Restore
+
+1. **Stop the gateway** (`docker compose stop gateway`) so the ledgers have no writer.
+2. Copy the snapshot files into place:
+   - the snapshot's `tenants.json` over the **file** named by `$TENANTS_PATH` (hosted Compose: `./deploy/tenants/tenants.json` inside the writable tenants directory),
+   - `wallet.jsonl` and `usage.jsonl` → `$USAGE_DIR` (Compose volume `/data/usage`).
+   Preserve ownership/permissions of the existing files; **never hand-edit `wallet.jsonl`** to change a balance — it is append-only.
+3. Start the gateway (`docker compose start gateway`).
+4. Verify:
+   - **Wallet:** `GET /v1/wallet` (tenant `svc_…`/`cwa_…` key) or `GET /v1/admin/tenants/{id}/wallet` (`PROVISIONING_TOKEN`) — balance, `cursor` and `recent` rows match the pre-backup values.
+   - **Usage:** `GET /v1/usage?from=…&to=…` matches the pre-backup report for the same window.
+   - **Tenants:** `GET /v1/keys` (tenant `svc_…` key) lists the same key metadata; a known active key still authenticates; a **revoked** key still returns 401; tenant entitlement fields (`shared_pool`, limits) are unchanged.
+   - **Idempotency:** a re-delivered Stripe top-up webhook (`wallet.jsonl` idempotency key already seen) does **not** credit twice.
+
+### Automated round-trip
+
+`gateway/tests/test_ledger_backup_restore.py` exercises the procedure in CI: it builds a tenant + wallet (top-up + charge) + usage ledger, runs `scripts/ledger-backup.sh`, restores into a fresh directory, and asserts the tenant key still authenticates (revoked key still denied), the wallet balance / last-charge cursor are identical, re-appending a seen idempotency key is a no-op, and the usage report is identical. It also asserts a torn JSONL line makes the backup fail non-zero.
+
+### Gate sign-off — recorded run
+
+> **Not recorded yet.** The launch gate (item 7 of `.pi/plans/isolation-beta-signoff.md`) requires one restore run on the beta host with the date, host, commands and verification output recorded here before onboarding the first paying customer.
+
 ## Beta exit checklist
 
 Before calling hosted beta “ops-ready”:
@@ -362,7 +410,7 @@ Before calling hosted beta “ops-ready”:
 - [ ] Deploy + upgrade + rollback exercised once on the real host
 - [ ] Capacity playbook understood (503 vs 429)
 - [ ] Recording backup job exists (local cron or S3 versioning)
-- [ ] Wallet + usage ledger backups exist (`$USAGE_DIR/usage.jsonl`, `wallet.jsonl`)
+- [ ] Wallet + usage ledger backups exist (`$USAGE_DIR/usage.jsonl`, `wallet.jsonl`) — use `scripts/ledger-backup.sh` (see **Ledger + tenants backup / restore**)
 - [ ] Worker `:8000` not on the public face; only gateway + Watch via proxy  
 - [ ] `scripts/hosted-security-check.sh` passes (compose + override)  
 - [ ] Ops / tenant token rotation exercised once — [hosted-security.md](hosted-security.md)
