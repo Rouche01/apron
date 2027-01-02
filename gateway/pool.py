@@ -227,9 +227,11 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         # Watch view-token revocations queued by park/TTL paths (drained by reaper).
         self._pending_watch_revocations: list[WatchRevocation] = []
         # Ephemeral/ warm factory handles waiting for an app-driven video pull.
-        self._pending_destroys: list[str] = []
+        self._pending_destroys: list[tuple[str, SeatKind]] = []
         # Factory handles whose destroy failed (bounded retry + sweep/reconcile).
-        self._failed_destroy_handles: list[str] = []
+        self._failed_destroy_handles: list[tuple[str, SeatKind]] = []
+        # Kind for handles deferred behind video/seat-state pulls.
+        self._handle_kinds: dict[str, SeatKind] = {}
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
@@ -530,27 +532,27 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         with self._lock:
             handles = list(self._pending_destroys)
             self._pending_destroys.clear()
-        for handle in handles:
-            self._destroy_factory_handle(handle)
+        for handle, kind in handles:
+            self._destroy_factory_handle(handle, kind)
         return len(handles)
 
     def failed_destroy_handles(self) -> list[str]:
         """Factory handles still awaiting successful teardown (sweep/reconcile)."""
         with self._lock:
-            return list(self._failed_destroy_handles)
+            return [handle for handle, _kind in self._failed_destroy_handles]
 
     def retry_failed_destroys(self) -> int:
         """Retry queued failed factory destroys; drop handles that succeed."""
         with self._lock:
-            handles = list(self._failed_destroy_handles)
+            entries = list(self._failed_destroy_handles)
         destroyed = 0
-        for handle in handles:
+        for handle, kind in entries:
             ok = burst_seats.destroy_factory_handle(self._factory, handle)
             if not ok:
                 continue
             with self._lock:
-                if handle in self._failed_destroy_handles:
-                    self._failed_destroy_handles.remove(handle)
+                if (handle, kind) in self._failed_destroy_handles:
+                    self._failed_destroy_handles.remove((handle, kind))
             destroyed += 1
         return destroyed
 
@@ -575,16 +577,35 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         self._flush_lease_state_if_dirty()
         return n
 
-    def _destroy_factory_handle(self, handle: str | None) -> bool:
+    def _destroy_factory_handle(
+        self, handle: str | None, kind: SeatKind | None = None
+    ) -> bool:
         """Destroy a factory handle; queue it for sweep/reconcile retry on failure."""
+        resolved = kind
+        if handle:
+            with self._lock:
+                if resolved is None:
+                    resolved = self._handle_kinds.pop(handle, None)
+                else:
+                    self._handle_kinds.pop(handle, None)
+        if resolved is None:
+            # All factory handles are registered with a kind at queue/spawn;
+            # an unknown handle is logged and conservatively charged to desktop.
+            if handle:
+                logger.warning(
+                    "factory destroy missing kind for handle=%s (assuming desktop)",
+                    handle,
+                )
+            resolved = "desktop"
         ok = burst_seats.destroy_factory_handle(self._factory, handle)
         if handle:
             with self._lock:
+                entry = (handle, resolved)
                 if ok:
-                    if handle in self._failed_destroy_handles:
-                        self._failed_destroy_handles.remove(handle)
-                elif handle not in self._failed_destroy_handles:
-                    self._failed_destroy_handles.append(handle)
+                    if entry in self._failed_destroy_handles:
+                        self._failed_destroy_handles.remove(entry)
+                elif entry not in self._failed_destroy_handles:
+                    self._failed_destroy_handles.append(entry)
         return ok
 
     def _cloud_teardown_payload_locked(self, slot: WorkerSlot) -> dict[str, str] | None:
@@ -755,7 +776,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
 
     def _sweep_parked_idle_locked(
         self, now: datetime
-    ) -> tuple[list[str], list[dict[str, str]], list[str]]:
+    ) -> tuple[list[str], list[dict[str, str]], list[tuple[str, SeatKind]]]:
         """Free parked slots past idle TTL.
 
         Returns (reset_urls for static inventory seats, cloud teardowns, factory
@@ -764,7 +785,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         """
         urls: list[str] = []
         teardowns: list[dict[str, str]] = []
-        destroy_handles: list[str] = []
+        destroy_handles: list[tuple[str, SeatKind]] = []
         for slot in list(self._slots):
             if slot.state != "parked" or slot.parked_at is None:
                 continue
@@ -788,11 +809,13 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                         else None
                     ),
                 )
+                if slot.factory_handle and (export is not None or deferred):
+                    self._handle_kinds[slot.factory_handle] = slot.kind
                 if export is not None:
                     export.destroy_handle = slot.factory_handle
                     self._pending_seat_state_exports.append(export)
                 elif slot.factory_handle and not deferred:
-                    destroy_handles.append(slot.factory_handle)
+                    destroy_handles.append((slot.factory_handle, slot.kind))
                 self._slots.remove(slot)
             else:
                 if export is not None:
@@ -814,8 +837,8 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                 self._lease_state_dirty = True
         for td in teardowns:
             self._teardown_cloud(td)
-        for handle in destroy_handles:
-            self._destroy_factory_handle(handle)
+        for handle, kind in destroy_handles:
+            self._destroy_factory_handle(handle, kind)
         # Deferred recycles must not sit in the queue forever if their request
         # never reached flush; sweep retries both queues.
         self.flush_pending_destroys()
@@ -937,7 +960,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             self._lease_state_dirty = True
         if teardown:
             self._teardown_cloud(teardown)
-        self._destroy_factory_handle(destroy_handle)
+        self._destroy_factory_handle(destroy_handle, kind)
         self.persist_lease_state()
         if kind:
             self.retire_warm_extras(kind)
@@ -1387,7 +1410,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     if destroy_handle and slot.video_requested:
                         # App-driven recycle pulls the video after this returns;
                         # keep the pod alive until then (caller flushes).
-                        self._pending_destroys.append(destroy_handle)
+                        self._pending_destroys.append((destroy_handle, kind))
                         destroy_handle = None
                     self._slots.remove(slot)
                 else:
@@ -1399,7 +1422,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             return None
         if teardown:
             self._teardown_cloud(teardown)
-        self._destroy_factory_handle(destroy_handle)
+        self._destroy_factory_handle(destroy_handle, kind)
         self.persist_lease_state()
         if kind:
             self.retire_warm_extras(kind)

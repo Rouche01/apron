@@ -27,6 +27,9 @@ def health():
         "leased": pool.leased_count(),
         "parked": pool.parked_count(),
         "free": pool.free_count(),
+        # Factory handles (pods/VMs) whose teardown failed and is queued for
+        # retry/reconcile; they still consume capacity until deleted.
+        "orphan_factory_handles": len(pool.failed_destroy_handles()),
     }
 
 

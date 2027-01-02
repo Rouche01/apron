@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
 
+from inventory import SeatKind
 from workers.base import WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.physical_phone_seats")
@@ -100,7 +101,9 @@ class PhysicalSeatHost(Protocol):
 
     def _find_seat_locked(self, seat_id: str) -> PhysicalSlot | None: ...
 
-    def _destroy_factory_handle(self, handle: str | None) -> bool: ...
+    def _destroy_factory_handle(
+        self, handle: str | None, kind: SeatKind | None = None
+    ) -> bool: ...
 
     def _effective_vnc(self, slot: Any) -> str: ...
 
@@ -440,7 +443,7 @@ def unregister_physical_device(
         destroy_handle = slot.factory_handle
         host._slots.remove(slot)
 
-    host._destroy_factory_handle(destroy_handle)
+    host._destroy_factory_handle(destroy_handle, "phone")
     logger.info("warm physical seat unregistered seat=%s handle=%s", pin, destroy_handle)
     return 200, {
         "ok": True,

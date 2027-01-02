@@ -123,7 +123,7 @@ Unauthenticated probes (safe to scrape from the host or a private checker):
 
 | Path | Expect | Meaning |
 |------|--------|---------|
-| `GET /health` | **200**, `"ok": true` | Process up; includes `free` / `leased` / `parked` / `workers` |
+| `GET /health` | **200**, `"ok": true` | Process up; includes `free` / `leased` / `parked` / `workers` and `orphan_factory_handles` (failed seat teardowns still queued for retry/reconcile — alert if non-zero; they still count against `*_BURST_MAX` capacity) |
 | `GET /ready` | **200**, `"ok": true` | ≥1 free seat **and** ≥1 healthy worker — will accept new leases |
 | `GET /ready` | **503** | Full pool and/or no healthy worker — page capacity / workers |
 

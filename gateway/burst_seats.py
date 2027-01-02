@@ -68,11 +68,15 @@ class BurstSeatHost(Protocol):
 
     def _sweep_parked_idle_locked(
         self, now: datetime
-    ) -> tuple[list[str], list[dict[str, str]], list[str]]: ...
+    ) -> tuple[
+        list[str], list[dict[str, str]], list[tuple[str, SeatKind]]
+    ]: ...
 
     def _teardown_cloud(self, payload: dict[str, str]) -> None: ...
 
-    def _destroy_factory_handle(self, handle: str | None) -> bool: ...
+    def _destroy_factory_handle(
+        self, handle: str | None, kind: SeatKind | None = None
+    ) -> bool: ...
 
     def persist_lease_state(self) -> None: ...
 
@@ -258,7 +262,7 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
         "dropped_deferred": 0,
         "list_failed": 0,
     }
-    destroy_handles: list[str] = []
+    destroy_handles: list[tuple[str, SeatKind]] = []
     teardowns: list[dict[str, str]] = []
     urls: list[str] = []
 
@@ -280,7 +284,7 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
             if w.kind == "phone":
                 if _is_warm_live(w):
                     continue
-                destroy_handles.append(w.handle)
+                destroy_handles.append((w.handle, w.kind))
                 if w.seat_id in host._deferred_burst_rows:
                     host._deferred_burst_rows.pop(w.seat_id, None)
                     stats["dropped_deferred"] += 1
@@ -293,7 +297,7 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
                 continue
             row = deferred.get(w.seat_id)
             if not w.ready or row is None:
-                destroy_handles.append(w.handle)
+                destroy_handles.append((w.handle, w.kind))
                 if row is not None:
                     host._deferred_burst_rows.pop(w.seat_id, None)
                     stats["dropped_deferred"] += 1
@@ -360,7 +364,7 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
             ephemeral.sort(key=_age_key)
             for slot in ephemeral[: len(ephemeral) - max_n]:
                 if slot.factory_handle:
-                    destroy_handles.append(slot.factory_handle)
+                    destroy_handles.append((slot.factory_handle, slot.kind))
                 host._slots.remove(slot)
                 host._deferred_burst_rows.pop(slot.seat_id, None)
                 deferred_warm = getattr(host, "_deferred_warm_rows", None)
@@ -377,11 +381,11 @@ def reconcile_burst(host: BurstSeatHost) -> dict[str, int]:
         host._teardown_cloud(td)
     # Dedupe handles preserve order
     seen: set[str] = set()
-    for handle in destroy_handles:
+    for handle, kind in destroy_handles:
         if not handle or handle in seen:
             continue
         seen.add(handle)
-        host._destroy_factory_handle(handle)
+        host._destroy_factory_handle(handle, kind)
         stats["destroyed"] += 1
 
     # Reserved idle wipe URLs are unused for burst-only reconcile; ignore urls.

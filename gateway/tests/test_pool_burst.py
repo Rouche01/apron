@@ -332,6 +332,8 @@ def test_failed_destroy_queued_and_retried_on_sweep(caplog):
     assert lease.seat_id not in {s["id"] for s in pool.list_seats()}
     assert pool.get_seat(lease.seat_id) is None
     assert pool.failed_destroy_handles() == [f"job-{lease.seat_id}"]
+    # The orphan handle still occupies capacity headroom until deleted.
+    assert pool.burst_count_for("desktop") == 1
     assert any(
         "factory destroy failed" in r.getMessage() for r in caplog.records
     )
@@ -341,6 +343,7 @@ def test_failed_destroy_queued_and_retried_on_sweep(caplog):
     pool.sweep_expired()
     assert factory.destroyed == [f"job-{lease.seat_id}"]
     assert pool.failed_destroy_handles() == []
+    assert pool.burst_count_for("desktop") == 0
 
 
 def test_sweep_flushes_pending_destroy_queue():
@@ -356,3 +359,13 @@ def test_sweep_flushes_pending_destroy_queue():
     assert pool.sweep_expired() == []
     assert factory.destroyed == [f"job-{lease.seat_id}"]
     assert pool.failed_destroy_handles() == []
+
+
+def test_failed_destroy_capacity_uses_recorded_kind_not_handle_name():
+    pool = _pool(burst_max=1, factory=FakeWorkerFactory())
+    # Deliberately unhelpful handle name; the recorded kind must be used.
+    pool._failed_destroy_handles.append(("opaque-handle-1", "phone"))
+    assert pool.burst_count_for("phone") == 1
+    assert pool.burst_count_for("desktop") == 0
+    pool._failed_destroy_handles.clear()
+    assert pool.burst_count_for("phone") == 0
