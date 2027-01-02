@@ -94,12 +94,13 @@ not built now). Launch allocation implementation:
 
 Rules:
 
-- **Shared pool + burst.** A tenant may lease any free warm seat. Claims are warm-first; when the
-  free spare warm count is at the floor and replacements are still booting, a claim can wait for
-  the replacement or take a direct burst seat within the global `DESKTOP_BURST_MAX` /
-  `PHONE_BURST_MAX` ceiling. Warm-floor spawns are non-ephemeral (`spawned_warm`) and return to
-  `free` on recycle (retired above the floor); direct burst seats are destroyed on recycle/reap;
-  static inventory stays.
+- **Shared pool + burst (k3s-only single-use desktop seats).** A shared-pool tenant claims only
+  factory-spawned seats — free warm-floor (`spawned_warm`) or direct burst within the global
+  `DESKTOP_BURST_MAX` ceiling; static Compose inventory and phone seats are never claimable
+  (static `seat_id` pin → 404). Every factory seat is single-use: park → acquire keeps the pod
+  for the same tenant/session, while recycle / parked-idle TTL destroys it and warm-floor
+  replacement spawns a fresh seat (never returned to `free`; free saved warm rows are not
+  re-adopted on restart). Static inventory stays reset-to-free for self-host/ops/allowlist.
 - **Concurrency is flexible and layered.** `max_concurrent_leases` is resolved at lease time
   (counts leased + parked):
 
@@ -113,19 +114,20 @@ Rules:
   `Tenant.max_concurrent_leases` is optional (`None` = inherit); existing numeric rows are
   explicit overrides. Self-service, if enabled, is bounded by the plan maximum.
 - **Minimum warm-seat floor (global).** `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off)
-  set how many **free spare** warm seats to keep ready. When a lease drops the free spare count
-  below the floor, the gateway spawns a replacement seat that joins the pool in `free` state
-  (`spawned_warm`, non-ephemeral — recycle returns it to `free`; retired only above the floor) —
-  ready for the next tenant. Spawned seats above the floor are retired on scale-down; static
+  set how many **free spare** factory seats to keep ready. When a lease drops the free spare
+  count below the floor, the gateway spawns a replacement seat that joins the pool in `free`
+  state (`spawned_warm`) — ready for the next tenant. Used warm-floor seats are single-use:
+  recycle / parked-idle TTL destroys them and the floor spawns a fresh replacement (never
+  returned to `free`); free spawned seats above the floor are retired on scale-down; static
   inventory stays. If the burst backend is disabled (`SEAT_BURST_BACKEND=disabled`) the manager
   logs and does nothing — never crashes the gateway.
 - **Every lease is attributed, including burst.** `tenant_id` is passed through
   `lease()` → `_lease_burst()` → `burst_seats.lease_burst()` and stored on the burst `WorkerSlot`,
   so ledger events and `/v1/usage` attribute burst seat-seconds to the tenant.
 - **Shared-pool entitlement.** A hosted PAYG tenant uses `shared_pool: true` (requires empty
-  `seat_ids`) → unrestricted seat access + burst within `*_BURST_MAX` (same entitlement path as
-  ops for seat claims), while `ctx.id` stays the tenant id. Existing `seat_ids` stays as an ops
-  pin/allowlist option.
+  `seat_ids`) → factory-spawned k3s single-use desktop seats only (lease-burst + warm-floor)
+  within `*_BURST_MAX`; static inventory and phones excluded; `ctx.id` stays the tenant id.
+  Existing `seat_ids` stays as an ops pin/allowlist option.
 - **Self-host stays neutral by default.** All hosted mechanics are opt-in and off when unset:
   `TENANTS_PATH` unset → single-token mode with no concurrency cap, no billing, no allowlist;
   `USAGE_ENABLED=0` (ledger off); warm floor `0`. Same worker image, same `/v1`; self-hosters can

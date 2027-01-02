@@ -41,6 +41,7 @@ class CapacityMixin:
         _phone_warm_min: int
         _burst_inflight: set[str]
         _warm_floor_inflight: set[str]
+        _failed_destroy_handles: list[tuple[str, SeatKind]]
         # The remaining members mirror warm_floor.WarmFloorHost; an explicit cast
         # is avoided so pyright override-checks them against SessionPool.
         _factory: Any
@@ -56,7 +57,9 @@ class CapacityMixin:
 
         def _park_expired_leases_locked(self, now: datetime) -> bool: ...
 
-        def _destroy_factory_handle(self, handle: str | None) -> None: ...
+        def _destroy_factory_handle(
+            self, handle: str | None, kind: SeatKind | None = None
+        ) -> bool: ...
 
         def persist_lease_state(self) -> None: ...
 
@@ -155,9 +158,18 @@ class CapacityMixin:
         with self._lock:
             return self._burst_in_use_locked(kind)
 
+    def _failed_destroy_in_use_locked(self, kind: SeatKind) -> int:
+        """Orphan factory handles still awaiting teardown count against capacity."""
+        return sum(
+            1 for _handle, handle_kind in self._failed_destroy_handles if handle_kind == kind
+        )
+
     def _burst_in_use_locked(self, kind: SeatKind) -> int:
         total = burst_seats.burst_in_use(self._slots, self._burst_inflight, kind)
         total += sum(1 for s in self._slots if s.spawned_warm and s.kind == kind)
         prefix = "phone-warm-" if kind == "phone" else "desk-warm-"
         total += sum(1 for sid in self._warm_floor_inflight if sid.startswith(prefix))
+        # Failed destroys still have a live orphan pod/VM until retry/reconcile
+        # removes it, so they consume burst/warm-floor headroom too.
+        total += self._failed_destroy_in_use_locked(kind)
         return total

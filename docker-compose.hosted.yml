@@ -1,0 +1,149 @@
+# Hosted shared-pool launch shape: gateway + k3s single-use desktop seats only.
+#
+# No Compose workers (worker-1/worker-2/phone-*) here. Shared-pool PAYG tenants
+# claim only k3s factory seats (lease-burst + warm floor); the reserved
+# inventory is empty (gateway/workers.hosted-empty.json). Compose workers stay
+# for self-host/OSS quickstart, local dev/tests, and dedicated single-customer
+# stacks (see docs/hosted.md).
+#
+# Toggle in .env, then normal compose commands:
+#   COMPOSE_FILE=docker-compose.hosted.yml
+#   docker compose up --build -d
+#
+# Prereqs: k3s cluster reachable (KUBECONFIG_FILE mount), namespace applied
+# (`kubectl apply -f deploy/k3s/namespace.yaml`), worker image in the cluster,
+# and a Watch origin template (GATEWAY_BURST_VNC_BASE) that matches the Ingress.
+name: apron-hosted
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    image: apron-gateway:local
+    networks: [computer_internal]
+    ports:
+      # Loopback only — terminate TLS with Caddy/reverse proxy on the host
+      # (see docs/hosted.md). Never expose the gateway directly on a public host.
+      - "127.0.0.1:9000:9000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      COMPUTER_API_TOKEN: ${COMPUTER_API_TOKEN:-dev-token}
+      GATEWAY_PUBLIC_BASE: ${GATEWAY_PUBLIC_BASE:-http://localhost:9000}
+      # Read-only admin UI shell at /admin (0/false/off disables → 404).
+      ADMIN_UI: ${ADMIN_UI:-1}
+      WORKER_INVENTORY_PATH: /etc/computer/workers.json
+      REQUIRE_WORKER_INVENTORY: "1"
+      SESSION_TTL_SEC: ${SESSION_TTL_SEC:-600}
+      PARKED_TTL_SEC: ${PARKED_TTL_SEC:-1800}
+      SCRCPY_ADB_API_URL: ${SCRCPY_ADB_API_URL:-http://scrcpy-web:8001}
+      PHONE_HARNESS_API_KEY: ${PHONE_HARNESS_API_KEY:-}
+      PHONE_HARNESS_API_BASE: ${PHONE_HARNESS_API_BASE:-https://api.phone-harness.com}
+      PHONE_HARNESS_TIMEOUT_SEC: ${PHONE_HARNESS_TIMEOUT_SEC:-}
+      PHONE_HARNESS_PROFILE_ID: ${PHONE_HARNESS_PROFILE_ID:-}
+      RECORDING_DIR: ${RECORDING_DIR:-/data/recordings}
+      RECORDING_TTL_SEC: ${RECORDING_TTL_SEC:-604800}
+      WORKSPACE_DIR: ${WORKSPACE_DIR:-/data/workspaces}
+      WORKSPACE_TTL_SEC: ${WORKSPACE_TTL_SEC:-604800}
+      WORKSPACE_MAX_BYTES: ${WORKSPACE_MAX_BYTES:-268435456}
+      SEAT_STATE_MAX_BYTES: ${SEAT_STATE_MAX_BYTES:-134217728}
+      POOL_STATE_DIR: ${POOL_STATE_DIR:-/data/pool-state}
+      RECORD_SESSIONS_DEFAULT: ${RECORD_SESSIONS_DEFAULT:-0}
+      RECORDING_MAX_FRAME_BYTES: ${RECORDING_MAX_FRAME_BYTES:-2000000}
+      RECORD_VIDEO_FPS: ${RECORD_VIDEO_FPS:-10}
+      RECORD_VIDEO_MAX_SEC: ${RECORD_VIDEO_MAX_SEC:-600}
+      RECORD_VIDEO_MAX_BYTES: ${RECORD_VIDEO_MAX_BYTES:-268435456}
+      RECORDING_BACKEND: ${RECORDING_BACKEND:-local}
+      RECORDING_S3_BUCKET: ${RECORDING_S3_BUCKET:-}
+      RECORDING_S3_PREFIX: ${RECORDING_S3_PREFIX:-recordings}
+      RECORDING_S3_ENDPOINT: ${RECORDING_S3_ENDPOINT:-}
+      RECORDING_S3_REGION: ${RECORDING_S3_REGION:-}
+      RECORDING_S3_ACCESS_KEY: ${RECORDING_S3_ACCESS_KEY:-}
+      RECORDING_S3_SECRET_KEY: ${RECORDING_S3_SECRET_KEY:-}
+      # Single-use k3s factory seats: burst + warm floor (empty static inventory).
+      SEAT_BURST_BACKEND: ${SEAT_BURST_BACKEND:-k3s}
+      DESKTOP_BURST_MAX: ${DESKTOP_BURST_MAX:-2}
+      PHONE_BURST_MAX: ${PHONE_BURST_MAX:-0}
+      DESKTOP_WARM_MIN: ${DESKTOP_WARM_MIN:-1}
+      PHONE_WARM_MIN: ${PHONE_WARM_MIN:-0}
+      PHONE_BURST_PROVIDER: ${PHONE_BURST_PROVIDER:-phone-harness}
+      PHONE_WARM_SPAWN_MAX: ${PHONE_WARM_SPAWN_MAX:-0}
+      KUBECONFIG: /kube/config
+      SEAT_BURST_MANIFEST_DIR: /opt/deploy/k3s
+      SEAT_BURST_NAMESPACE: ${SEAT_BURST_NAMESPACE:-computer-burst}
+      SEAT_BURST_DESKTOP_IMAGE: ${SEAT_BURST_DESKTOP_IMAGE:-apron-worker:local}
+      SEAT_BURST_PHONE_IMAGE: ${SEAT_BURST_PHONE_IMAGE:-apron-phone:local}
+      GATEWAY_BURST_VNC_BASE: ${GATEWAY_BURST_VNC_BASE:-http://{job}.localhost}
+      SEAT_BURST_INGRESS_CLASS: ${SEAT_BURST_INGRESS_CLASS:-nginx}
+      # OrbStack: set SEAT_BURST_KUBE_SERVER_HOST=k8s.orb.local (rewrites
+      # kubeconfig 127.0.0.1/localhost). Bare k3s: often needs a control URL
+      # override reachable from the Compose container — see deploy/k3s/README.md.
+      SEAT_BURST_KUBE_SERVER_HOST: ${SEAT_BURST_KUBE_SERVER_HOST:-}
+      SEAT_BURST_CONTROL_URL_TEMPLATE: ${SEAT_BURST_CONTROL_URL_TEMPLATE:-http://{service}.{namespace}.svc.cluster.local:8000}
+      # Metering / prepaid wallet (hosted PAYG; off by default — enable via .env).
+      USAGE_ENABLED: ${USAGE_ENABLED:-0}
+      USAGE_DIR: ${USAGE_DIR:-/data/usage}
+      METER_MIN_ACTIVE_SEC: ${METER_MIN_ACTIVE_SEC:-30}
+      PARKED_FREE_GRACE_SEC: ${PARKED_FREE_GRACE_SEC:-300}
+      PARKED_RATE_FACTOR: ${PARKED_RATE_FACTOR:-0.25}
+      WALLET_ENABLED: ${WALLET_ENABLED:-0}
+      WALLET_RATE_DESKTOP_USD_PER_HOUR: ${WALLET_RATE_DESKTOP_USD_PER_HOUR:-0}
+      WALLET_RATE_PHONE_USD_PER_HOUR: ${WALLET_RATE_PHONE_USD_PER_HOUR:-0}
+      WALLET_RATE_STORAGE_USD_PER_GB_MONTH: ${WALLET_RATE_STORAGE_USD_PER_GB_MONTH:-0}
+      WALLET_LOW_BALANCE_USD: ${WALLET_LOW_BALANCE_USD:-1.00}
+      WALLET_MIN_LEASE_RESERVE_USD: ${WALLET_MIN_LEASE_RESERVE_USD:-0}
+      WALLET_CHARGE_INTERVAL_SEC: ${WALLET_CHARGE_INTERVAL_SEC:-60}
+      # Hosted abuse limits + tenant defaults (see docs/hosted.md).
+      ABUSE_RATE_LIMIT_RPM: ${ABUSE_RATE_LIMIT_RPM:-120}
+      ABUSE_RATE_LIMIT_OBSERVE_RPM: ${ABUSE_RATE_LIMIT_OBSERVE_RPM:-60}
+      ABUSE_RATE_LIMIT_BILLING_RPM: ${ABUSE_RATE_LIMIT_BILLING_RPM:-20}
+      ABUSE_RATE_LIMIT_PROVISIONING_RPM: ${ABUSE_RATE_LIMIT_PROVISIONING_RPM:-20}
+      ABUSE_DISABLED_TENANT_IDS: ${ABUSE_DISABLED_TENANT_IDS:-}
+      TENANT_DEFAULT_MAX_CONCURRENT_LEASES: ${TENANT_DEFAULT_MAX_CONCURRENT_LEASES:-}
+      PROVISIONING_TOKEN: ${PROVISIONING_TOKEN:-}
+      # Stripe wallet top-ups (enable with WALLET_ENABLED=1).
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      BILLING_SUCCESS_URL: ${BILLING_SUCCESS_URL:-}
+      BILLING_CANCEL_URL: ${BILLING_CANCEL_URL:-}
+      BILLING_TOPUP_SUCCESS_URL: ${BILLING_TOPUP_SUCCESS_URL:-}
+      BILLING_TOPUP_CANCEL_URL: ${BILLING_TOPUP_CANCEL_URL:-}
+      # Hosted tenancy (uncomment with the tenants volume below).
+      # TENANTS_PATH: /etc/computer/tenants/tenants.json
+    volumes:
+      # Empty reserved inventory: all seats come from the k3s factory.
+      - ${WORKER_INVENTORY_FILE:-./gateway/workers.hosted-empty.json}:/etc/computer/workers.json:ro
+      - gateway_recordings:/data/recordings
+      - gateway_workspaces:/data/workspaces
+      - gateway_pool_state:/data/pool-state
+      - gateway_usage:/data/usage
+      # k3s kubeconfig (must exist; missing path → empty-dir mount footgun).
+      - ${KUBECONFIG_FILE:-${HOME}/.kube/config}:/kube/config:ro
+      - ./deploy/k3s:/opt/deploy/k3s:ro
+      # Hosted tenancy (writable directory when provisioning is enabled):
+      # - ./deploy/tenants:/etc/computer/tenants:rw
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  gateway_recordings:
+  gateway_workspaces:
+  gateway_pool_state:
+  gateway_usage:
+
+networks:
+  computer_internal:
+    driver: bridge
+    name: computer_internal

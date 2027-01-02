@@ -1,6 +1,6 @@
 # Hosted beta ops
 
-Runbook for an invite-only hosted fleet (launch model: shared-pool pay-as-you-go) on this repo’s Compose gateway + desktop workers. Product surface stays `/v1`; this doc is for the operator who deploys and pages on it.
+Runbook for an invite-only hosted fleet (launch model: shared-pool pay-as-you-go) on this repo’s gateway + **k3s single-use desktop seats** (`docker-compose.hosted.yml`, empty reserved inventory, no Compose workers). Product surface stays `/v1`; this doc is for the operator who deploys and pages on it. A dedicated Compose stack per customer remains the escape hatch (Compose worker containers are not started on the shared-pool host).
 
 Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings), [hosted-security.md](hosted-security.md) (threat model / ports / token rotation), and [v1.md](v1.md) (API contract).
 
@@ -10,10 +10,11 @@ Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings)
 
 | Item | Notes |
 |------|--------|
-| Host | Linux with Docker Compose; loopback-bound published ports |
-| DNS / TLS | `GATEWAY_PUBLIC_BASE` + inventory `vnc_url` hostnames → Caddy/LB |
+| Host | Linux with Docker Compose + k3s; loopback-bound published ports; shared-pool host uses `docker-compose.hosted.yml` (gateway only, **no** `worker-1`/`worker-2`/phone containers) |
+| k3s | Namespace applied (`deploy/k3s/namespace.yaml`), `KUBECONFIG_FILE` mounted, worker image in the cluster, Ingress controller + `GATEWAY_BURST_VNC_BASE` matching Ingress Host |
+| DNS / TLS | `GATEWAY_PUBLIC_BASE` + Watch origin template hostnames → Caddy/LB |
 | Secrets | `.env` with real `COMPUTER_API_TOKEN`, tenant keys, optional `PROVISIONING_TOKEN` (only if using `/v1/admin/tenants*` provisioning/scoped services), optional `RECORDING_S3_*`, Stripe top-up billing vars if the prepaid wallet is on |
-| Inventory | Hosted desktop JSON (not localhost Watch URLs) |
+| Inventory | Empty `[]` for hosted shared pool (`gateway/workers.hosted-empty.json`); allowed only with `SEAT_BURST_BACKEND=k3s` and `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN` > 0. Static inventory JSON (not localhost Watch URLs) only for self-host / Allowlist / dedicated Compose stacks |
 | Tenants | `gateway/tenants.json` mounted; ops token ≠ customer keys; provisioner token ≠ both |
 | Billing (optional) | Public HTTPS to `/v1/billing/webhook`; Stripe secret + webhook secret; tenants mount can stay `:ro` (billing only reads it) unless the provisioning endpoint is used |
 
@@ -22,14 +23,18 @@ Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings)
 ```bash
 # On the deploy host
 cp -n .env.example .env
-# Edit: COMPUTER_API_TOKEN, GATEWAY_PUBLIC_BASE=https://api.example.com,
-#       WORKER_INVENTORY_FILE=./gateway/workers.hosted.json,
-#       TENANTS_FILE=./gateway/tenants.json, RECORDING_* as needed
+# Edit: COMPOSE_FILE=docker-compose.hosted.yml (gateway + k3s only),
+#       COMPUTER_API_TOKEN, GATEWAY_PUBLIC_BASE=https://api.example.com,
+#       WORKER_INVENTORY_FILE=./gateway/workers.hosted-empty.json,
+#       SEAT_BURST_BACKEND=k3s, DESKTOP_BURST_MAX=4, DESKTOP_WARM_MIN=1,
+#       KUBECONFIG_FILE=/path/to/k3s.yaml,
+#       GATEWAY_BURST_VNC_BASE=https://{seat}.cu-burst.example.com,
+#       TENANTS_PATH=/etc/computer/tenants/tenants.json, RECORDING_* as needed
 
-cp gateway/workers.hosted.example.json gateway/workers.hosted.json
 cp gateway/tenants.example.json gateway/tenants.json
-# Replace example.com / placeholder API keys (shared_pool PAYG example included;
+# Replace placeholder API keys (shared_pool PAYG example included;
 # optional seat_ids allowlists for reserved tenants)
+kubectl apply -f deploy/k3s/namespace.yaml
 
 # Loopback binds (local override — do not commit host-specific compose)
 cat > docker-compose.override.yml <<'EOF'
@@ -37,7 +42,7 @@ services:
   gateway:
     ports: ["127.0.0.1:9000:9000"]
     environment:
-      TENANTS_PATH: /etc/computer/tenants.json
+      TENANTS_PATH: /etc/computer/tenants/tenants.json
       # Optional Stripe wallet top-ups — see docs/hosted.md Billing
       # STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       # STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
@@ -54,17 +59,16 @@ services:
       # (os.replace fails over a single-file bind mount):
       # TENANTS_PATH: /etc/computer/tenants/tenants.json
       # - ./deploy/tenants:/etc/computer/tenants:rw
-  worker-1:
-    ports: ["127.0.0.1:6081:6080"]
-  worker-2:
-    ports: ["127.0.0.1:6082:6080"]
 EOF
 
 docker compose up --build -d
 curl -sf http://127.0.0.1:9000/health | python3 -m json.tool
 curl -sf -H "Authorization: Bearer $COMPUTER_API_TOKEN" \
   http://127.0.0.1:9000/v1/seats | python3 -m json.tool
+# Expect the warm floor to spawn desk-warm-* seats (no worker-1/worker-2).
 ```
+
+Dedicated single-customer stack (escape hatch): use the default `docker-compose.yml` with a per-customer inventory + Compose workers instead of `docker-compose.hosted.yml`.
 
 Apply Caddy from [`deploy/hosted-caddy.example.caddyfile`](../deploy/hosted-caddy.example.caddyfile). External smoke:
 
@@ -100,7 +104,7 @@ curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
 | Recreate gateway | `docker volume rm` of `gateway_recordings` |
 | Soft release / park | Bulk recycle of customer seats mid-job |
 | Raise `max_concurrent_leases` (allowlist tenants: within `seat_ids`) | Publishing worker `:8000` |
-| Add seats to inventory / enable warm floor (plus `seat_ids` for reserved tenants) | Sharing one customer API key across orgs |
+| Raise `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN` (plus `seat_ids` for reserved tenants) | Sharing one customer API key across orgs |
 
 ## Server-side tenant provisioning
 
@@ -119,7 +123,7 @@ Unauthenticated probes (safe to scrape from the host or a private checker):
 
 | Path | Expect | Meaning |
 |------|--------|---------|
-| `GET /health` | **200**, `"ok": true` | Process up; includes `free` / `leased` / `parked` / `workers` |
+| `GET /health` | **200**, `"ok": true` | Process up; includes `free` / `leased` / `parked` / `workers` and `orphan_factory_handles` (failed seat teardowns still queued for retry/reconcile — alert if non-zero; they still count against `*_BURST_MAX` capacity) |
 | `GET /ready` | **200**, `"ok": true` | ≥1 free seat **and** ≥1 healthy worker — will accept new leases |
 | `GET /ready` | **503** | Full pool and/or no healthy worker — page capacity / workers |
 
@@ -141,7 +145,7 @@ code=$(curl -s -o /tmp/ready.json -w '%{http_code}' --max-time 5 "$GW/ready")
 | `/health` fail ≥2m | **P1** | `docker compose ps`; gateway logs; recreate gateway if crashed |
 | `/ready` 503, `healthy_workers: false` | **P1** | Worker healthchecks; `docker compose logs worker-1`; restart unhealthy worker |
 | `/ready` 503, `free: 0`, workers healthy | **P2** | Capacity playbook — pool full (expected under load) |
-| Sustained `leased` ≈ `workers` while customers 429 | **P2** | Grow inventory / warm floor (`DESKTOP_WARM_MIN`); allowlist tenants: rebalance `seat_ids` |
+| Sustained `leased` ≈ `workers` while customers 429 | **P2** | Raise `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN`; dedicated/self-host stack: grow inventory; allowlist tenants: rebalance `seat_ids` |
 | Tenant 429 `tenant_lease_cap` spikes | **P3** | Plan/cap — not infra failure; raise `max_concurrent_leases` (or `seat_ids` for reserved tenants) |
 | 402 `insufficient_balance` spikes / low-balance warnings | **P3** | Customer wallet exhausted — billing, not infra; check `GET /v1/wallet` and top-up webhook delivery |
 | Caddy / TLS errors on Watch | **P2** | Confirm loopback ports + Host routes; lease `vnc_url` hostnames |
@@ -255,7 +259,7 @@ Rate-limit spikes: lower `ABUSE_RATE_LIMIT_*` or investigate; Watch bandwidth is
 
 ## Capacity playbook
 
-Hosted launch capacity = **shared warm pool** + global **`*_BURST_MAX`** + warm floor (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) + per-tenant **`max_concurrent_leases`**. Shared-pool PAYG tenants may claim any free warm seat and burst within the global ceiling; with `WALLET_ENABLED=1` new leases are gated by the prepaid wallet (`402 insufficient_balance`). Per-tenant `seat_ids` allowlists are an ops option for reserved tenants; billing never auto-claims seats, so size inventory for expected shared concurrency.
+Hosted launch capacity = **k3s single-use desktop seats** only: `DESKTOP_BURST_MAX` (total capacity = warm floor + leased + parked) + `DESKTOP_WARM_MIN` (pre-warmed replacements) + per-tenant **`max_concurrent_leases`**. Shared-pool PAYG tenants claim only factory-spawned seats (never static inventory or phones); each seat is destroyed on recycle / parked-idle TTL and the warm floor spawns a replacement, so `DESKTOP_BURST_MAX` is the ceiling on total live factory seats (floor + active + parked). With `WALLET_ENABLED=1` new leases are gated by the prepaid wallet (`402 insufficient_balance`). Per-tenant `seat_ids` allowlists are an ops option for reserved tenants; billing never auto-claims seats.
 
 ### Read the room
 
@@ -267,25 +271,27 @@ curl -sf "$GW/ready" | python3 -m json.tool
 
 | Symptom | Likely cause | Action |
 |---------|--------------|--------|
-| Agent **503** `no free … workers` | No claimable seat (allowlist tenant: `seat_ids` all leased/parked or unhealthy; shared-pool: no free warm seat and no burst capacity) | Wait park TTL, recycle idle parked, fix worker, add seats or warm floor |
+| Agent **503** `no free … workers` | No claimable seat (allowlist tenant: `seat_ids` all leased/parked or unhealthy; shared-pool: no free factory seat and burst ceiling `DESKTOP_BURST_MAX` reached) | Wait park TTL, recycle idle parked, check failed spawns, raise `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN` |
 | Agent **429** `tenant_lease_cap` | Hit `max_concurrent_leases` | Raise cap (≤ claimable seats) or free their sessions |
-| `/ready` 503, `free: 0` | Fleet saturated | Add desktop workers + inventory + Caddy routes; enable warm floor (`DESKTOP_WARM_MIN`); allowlist tenants: also update `seat_ids` |
-| One tenant starves others | Shared pool exhausted or uneven allowlists | Add inventory / warm floor; reserved tenants: rebalance `seat_ids`; keep ops token for Desk intervention |
+| `/ready` 503, `free: 0` | Fleet saturated | Raise `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN`; dedicated/self-host stack: add Compose workers + inventory; allowlist tenants: also update `seat_ids` |
+| One tenant starves others | Shared pool exhausted or uneven allowlists | Raise `DESKTOP_BURST_MAX` / `DESKTOP_WARM_MIN`; reserved tenants: rebalance `seat_ids`; keep ops token for Desk intervention |
 
 ### Grow a desktop seat (checklist)
 
-1. Add Compose worker service (or scale pattern) with loopback noVNC port.
-2. Append seat to inventory JSON (`id`, `url` internal, public `vnc_url`).
-3. Caddy Host route → new loopback port.
-4. Shared-pool PAYG: nothing tenant-side — the seat joins the shared pool (and warm floor picks up the count). Reserved/allowlist tenants: add `id` to the tenant’s `seat_ids` (and bump `max_concurrent_leases` if the plan allows).
-5. Recreate gateway; confirm `GET /v1/seats`.
+- **Shared-pool hosted (k3s-only):** raise `DESKTOP_BURST_MAX` (total capacity) and/or `DESKTOP_WARM_MIN` (warm floor) and recreate the gateway — nothing tenant-side; the factory spawns the new seats. Do not add Compose workers to the shared-pool host.
+- **Dedicated / self-host / reserved-allowlist stack (Compose):**
+  1. Add Compose worker service (or scale pattern) with loopback noVNC port.
+  2. Append seat to inventory JSON (`id`, `url` internal, public `vnc_url`).
+  3. Caddy Host route → new loopback port.
+  4. Reserved/allowlist tenants: add `id` to the tenant’s `seat_ids` (and bump `max_concurrent_leases` if the plan allows).
+  5. Recreate gateway; confirm `GET /v1/seats`.
 
 ### Park vs recycle under pressure
 
-- **Park** (soft `DELETE`): keeps warm desktop; still counts toward tenant concurrent cap.
-- **Recycle**: wipe + free — use for stuck/idle seats when you need capacity back now (`POST …/recycle` or `DELETE ?recycle=true`).
+- **Park** (soft `DELETE`): keeps the desktop seat (k3s pod stays alive for the same tenant/session); still counts toward tenant concurrent cap.
+- **Recycle**: wipe + free for static inventory; for factory seats (k3s lease-burst and warm-floor) the pod is **destroyed** and the warm floor spawns a fresh replacement — use for stuck/idle seats when you need capacity back now (`POST …/recycle` or `DELETE ?recycle=true`).
 
-Parked-idle sweeper (`PARKED_TTL_SEC`, or a tenant's `parked_ttl_sec` / plan default) returns seats to **free** after reset — prefer waiting when load is bursty and customers will reacquire. `parked_ttl_sec: 300` on a tenant recycles as the 300 s free grace ends, with no parked billing.
+Parked-idle sweeper (`PARKED_TTL_SEC`, or a tenant's `parked_ttl_sec` / plan default) returns static inventory seats to **free** after reset, and **destroys** single-use factory seats (burst + warm-floor) before the floor replaces them. `parked_ttl_sec: 300` on a tenant recycles as the 300 s free grace ends, with no parked billing.
 
 ### Workspace seat-state snapshots (`preserve_state`)
 

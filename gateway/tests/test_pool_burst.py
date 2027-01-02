@@ -291,3 +291,81 @@ def test_ephemeral_recycle_defers_destroy_when_video_requested():
     assert factory.destroyed == []
     assert pool.flush_pending_destroys() == 1
     assert factory.destroyed == [f"job-{lease.seat_id}"]
+
+
+class FlakyDestroyFactory(FakeWorkerFactory):
+    def __init__(self, fail_times: int) -> None:
+        super().__init__()
+        self.fail_times = fail_times
+        self.destroy_attempts = 0
+
+    def destroy(self, handle: str) -> None:
+        self.destroy_attempts += 1
+        if self.destroy_attempts <= self.fail_times:
+            raise RuntimeError("kube down")
+        super().destroy(handle)
+
+
+def test_recycle_destroy_retries_transient_failure():
+    factory = FlakyDestroyFactory(fail_times=1)
+    pool = _pool(burst_max=1, factory=factory)
+    lease = _burst_lease(pool)
+
+    url = pool.recycle(lease.session_id)
+    assert url == lease.worker_base_url
+    assert factory.destroy_attempts == 2
+    assert factory.destroyed == [f"job-{lease.seat_id}"]
+    assert pool.failed_destroy_handles() == []
+
+
+def test_failed_destroy_queued_and_retried_on_sweep(caplog):
+    caplog.set_level("ERROR", logger="computer.gateway.burst_seats")
+    factory = FlakyDestroyFactory(fail_times=3)
+    pool = _pool(burst_max=1, factory=factory)
+    lease = _burst_lease(pool)
+
+    url = pool.recycle(lease.session_id)
+    assert url == lease.worker_base_url
+    assert factory.destroy_attempts == 3
+    assert factory.destroyed == []
+    # Seat stays out of the claimable pool even when teardown failed.
+    assert lease.seat_id not in {s["id"] for s in pool.list_seats()}
+    assert pool.get_seat(lease.seat_id) is None
+    assert pool.failed_destroy_handles() == [f"job-{lease.seat_id}"]
+    # The orphan handle still occupies capacity headroom until deleted.
+    assert pool.burst_count_for("desktop") == 1
+    assert any(
+        "factory destroy failed" in r.getMessage() for r in caplog.records
+    )
+
+    # The next sweep retries queued failed destroys and clears them.
+    factory.fail_times = 0
+    pool.sweep_expired()
+    assert factory.destroyed == [f"job-{lease.seat_id}"]
+    assert pool.failed_destroy_handles() == []
+    assert pool.burst_count_for("desktop") == 0
+
+
+def test_sweep_flushes_pending_destroy_queue():
+    factory = FakeWorkerFactory()
+    pool = _pool(burst_max=1, factory=factory)
+    lease = _burst_lease(pool)
+    pool.set_video_requested(lease.session_id, True)
+
+    url = pool.recycle(lease.session_id)
+    assert url == lease.worker_base_url
+    assert factory.destroyed == []
+    # Simulate a recycle handler that never called flush_pending_destroys.
+    assert pool.sweep_expired() == []
+    assert factory.destroyed == [f"job-{lease.seat_id}"]
+    assert pool.failed_destroy_handles() == []
+
+
+def test_failed_destroy_capacity_uses_recorded_kind_not_handle_name():
+    pool = _pool(burst_max=1, factory=FakeWorkerFactory())
+    # Deliberately unhelpful handle name; the recorded kind must be used.
+    pool._failed_destroy_handles.append(("opaque-handle-1", "phone"))
+    assert pool.burst_count_for("phone") == 1
+    assert pool.burst_count_for("desktop") == 0
+    pool._failed_destroy_handles.clear()
+    assert pool.burst_count_for("phone") == 0

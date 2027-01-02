@@ -56,7 +56,9 @@ class WarmFloorHost(Protocol):
 
     def _park_expired_leases_locked(self, now: datetime) -> bool: ...
 
-    def _destroy_factory_handle(self, handle: str | None) -> None: ...
+    def _destroy_factory_handle(
+        self, handle: str | None, kind: SeatKind | None = None
+    ) -> bool: ...
 
     def persist_lease_state(self) -> None: ...
 
@@ -260,7 +262,7 @@ def retire_warm_extras(host: WarmFloorHost, kind: SeatKind) -> int:
                 handles.append(slot.factory_handle)
             excess -= 1
     for handle in handles:
-        host._destroy_factory_handle(handle)
+        host._destroy_factory_handle(handle, kind)
     if handles:
         host.persist_lease_state()
         logger.info(
@@ -285,9 +287,13 @@ def _empty_reconcile_stats() -> dict[str, int]:
 def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
     """Intersect deferred spawned-warm rows with factory.list_live().
 
-    Adopt Ready ∩ deferred warm rows (free / leased / parked); destroy
-    not-Ready / over-cap. Rows with no live Job are dropped (worker gone).
-    Orphan live Jobs with no row are destroyed by the burst reconcile pass.
+    Adopt Ready ∩ deferred warm rows that were leased/parked (active leases
+    resume for their saved tenant/session), preserving single-use markers.
+    Free warm rows are never re-adopted: a saved free row may have been used
+    before the restart, so the live Job is destroyed and the floor respawns a
+    fresh seat. Not-Ready / over-cap Jobs are destroyed; rows with no live
+    Job are dropped (worker gone). Orphan live Jobs with no row are destroyed
+    by the burst reconcile pass.
     """
     from lease_state import apply_row_to_slot
     from pool import WorkerSlot
@@ -309,7 +315,7 @@ def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
     live_by_seat = {w.seat_id: w for w in live}
     stats = _empty_reconcile_stats()
     stats["listed"] = len(live)
-    destroy_handles: list[str] = []
+    destroy_handles: list[tuple[str, SeatKind]] = []
 
     with host._lock:
         deferred = dict(host._deferred_warm_rows)
@@ -318,11 +324,17 @@ def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
             if row is None:
                 # Orphan warm-floor Job with no saved row → destroy.
                 if w.seat_id.startswith(("desk-warm-", "phone-warm-")):
-                    destroy_handles.append(w.handle)
+                    destroy_handles.append((w.handle, w.kind))
                 continue
             host._deferred_warm_rows.pop(w.seat_id, None)
             if not w.ready:
-                destroy_handles.append(w.handle or row.factory_handle)
+                destroy_handles.append((w.handle or row.factory_handle, w.kind or row.kind or "desktop"))
+                stats["dropped_deferred"] += 1
+                continue
+            if row.state == "free":
+                # Single-use: never return a persisted free warm pod to the
+                # claimable pool — destroy it and let the floor spawn fresh.
+                destroy_handles.append((w.handle or row.factory_handle, w.kind or row.kind or "desktop"))
                 stats["dropped_deferred"] += 1
                 continue
             kind: SeatKind = "phone" if (row.kind or w.kind) == "phone" else "desktop"
@@ -380,17 +392,17 @@ def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
             warm_phone.sort(key=_age_key)
             for slot in warm_phone[: len(warm_phone) - max_n]:
                 if slot.factory_handle:
-                    destroy_handles.append(slot.factory_handle)
+                    destroy_handles.append((slot.factory_handle, slot.kind))
                 host._slots.remove(slot)
 
         host._park_expired_leases_locked(_utcnow())
 
     seen: set[str] = set()
-    for handle in destroy_handles:
+    for handle, kind in destroy_handles:
         if not handle or handle in seen:
             continue
         seen.add(handle)
-        host._destroy_factory_handle(handle)
+        host._destroy_factory_handle(handle, kind)
         stats["destroyed"] += 1
     host.persist_lease_state()
     logger.info(

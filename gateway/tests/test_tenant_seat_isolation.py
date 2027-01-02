@@ -21,6 +21,35 @@ from inventory import WorkerSpec  # noqa: E402
 from pool import SessionPool  # noqa: E402
 from recording import RecordingStore  # noqa: E402
 from tenancy import TenantRegistry  # noqa: E402
+from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
+
+
+class FakeWorkerFactory:
+    """Shared-pool tenants claim only factory-spawned seats."""
+
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.spawned: list[str] = []
+        self.destroyed: list[str] = []
+
+    def spawn(
+        self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None
+    ) -> SpawnedWorker:
+        self.spawned.append(seat_id)
+        return SpawnedWorker(
+            seat_id=seat_id,
+            kind=kind,
+            control_url=f"http://{seat_id}:8000",
+            vnc_url=f"http://vnc/{seat_id}",
+            handle=f"job-{seat_id}",
+        )
+
+    def destroy(self, handle: str) -> None:
+        self.destroyed.append(handle)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
 
 
 def _workers() -> list[WorkerSpec]:
@@ -66,7 +95,11 @@ def seat_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         encoding="utf-8",
     )
     reg = TenantRegistry.from_path(path)
-    pool = SessionPool(_workers())
+    pool = SessionPool(
+        _workers(),
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=2,
+    )
     monkeypatch.setattr(runtime, "tenants", reg)
     monkeypatch.setattr(runtime, "API_TOKEN", "ops-token")
     monkeypatch.setattr(
@@ -110,7 +143,7 @@ def test_shared_pool_seat_list_redacts_foreign_lease_and_blocks_parked_pin(
 
     # B sees inventory/capacity but none of A's lease secrets/internal URLs.
     foreign = {s["id"]: s for s in tc.get("/v1/seats", headers=b).json()["seats"]}
-    assert set(foreign) == {"desk1", "desk2"}
+    assert {"desk1", "desk2"} <= set(foreign)
     row = foreign[seat_a]
     assert row["state"] == "parked"
     assert row["session_id"] is None
@@ -146,10 +179,11 @@ def test_shared_pool_seat_list_redacts_foreign_lease_and_blocks_parked_pin(
     assert acq.status_code == 200, acq.text
     assert acq.json()["session_id"] == sid_a
 
-    # B can still lease a genuinely free seat.
+    # B can still lease a factory seat (not A's, and never static inventory).
     b_lease = tc.post("/v1/sessions", headers=b, json={})
     assert b_lease.status_code == 200, b_lease.text
-    assert b_lease.json()["seat_id"] == "desk2"
+    assert b_lease.json()["seat_id"].startswith("desk-burst-")
+    assert b_lease.json()["seat_id"] != seat_a
     assert b_lease.json()["session_id"] != sid_a
 
 

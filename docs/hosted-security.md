@@ -60,13 +60,15 @@ Hosted mode is **soft isolation** on one gateway process:
 
 | Layer | What you get | What you do not get |
 |-------|--------------|---------------------|
-| API | Tenant-scoped keys + session/recording/workspace ownership (cross-tenant → **404**); shared-pool PAYG tenants may claim any free warm seat; optional `seat_ids` allowlist for reserved tenants | Separate VPC / network namespace per customer |
-| Seats | Shared warm pool for PAYG tenants (any free seat); allowlist tenants limited to `seat_ids` | Hard guarantee workers cannot talk to each other on the bridge |
+| API | Tenant-scoped keys + session/recording/workspace ownership (cross-tenant → **404**); shared-pool PAYG tenants claim only factory-spawned k3s desktop seats (static inventory and phones → **404**/503); optional `seat_ids` allowlist for reserved tenants | Separate VPC / network namespace per customer |
+| Seats | Hosted shared pool = **k3s-only single-use desktop seats** (`docker-compose.hosted.yml`, empty inventory, no Compose workers): one pod per tenant-held session, kept across park → acquire, destroyed on recycle / parked-idle TTL, warm floor replaces; allowlist/self-host tenants may claim their static inventory | Hard guarantee workers cannot talk to each other on the cluster network; shared host kernel (no VM boundary) |
 | Recordings | Tenant-scoped list/get; S3 prefix `t/{tenant_id}/` | Crypto isolation between tenants on one disk |
 | Seat snapshots | Tenant-scoped workspace blob (`preserve_state`); never served by artifact routes | Encryption at rest (plaintext Firefox profile for the workspace TTL) |
 | Billing | Key issued per tenant; prepaid wallet + `402 insufficient_balance` lease gate for PAYG | Automatic purge of all worker state on key rotate |
 
-Seat allowlists (`seat_ids`) are an optional control for reserved tenants and ops pinning — not part of the launch PAYG isolation boundary; quotas, rate limits and wallet gating apply to shared-pool tenants.
+Seat allowlists (`seat_ids`) are an optional control for reserved tenants and ops pinning — not part of the launch PAYG isolation boundary; quotas, rate limits and wallet gating apply to shared-pool tenants. Phones (cloud + physical) are excluded from the shared-pool beta.
+
+**Shared-pool seat lifecycle (launch gate):** shared-pool tenants cannot claim static Compose inventory (including free `seat_id` pins) or any phone seat; every factory seat (lease-burst or warm-floor) is single-use — never returned to `free` after use, destroyed on recycle and parked-idle TTL, never re-adopted from a saved free warm row on restart, and failed pod deletes retry/alert and are cleaned up by orphan reconcile. Compose worker containers must not run on the hosted shared-pool host (`docker-compose.hosted.yml` is gateway + k3s only).
 
 **Escape hatch:** run a dedicated Compose stack (or cluster namespace) per large customer — still the same `/v1` contract; ops wires a different `GATEWAY_PUBLIC_BASE` / inventory.
 
@@ -178,7 +180,7 @@ Rate limits, kill switch (`disabled` / `ABUSE_DISABLED_TENANT_IDS`), recording q
 
 ## Out of scope (for this note)
 
-- Per-tenant network policies / service mesh  
+- Per-tenant network policies / service mesh (launch isolation plan adds per-seat k3s NetworkPolicy + per-lease worker control token; see `.pi/plans/isolation-beta-signoff.md`)  
 - mTLS between gateway and workers  
 - Automatic key expiry / OAuth for builders  
 - Hardening the Linux desktop image beyond current Compose defaults  

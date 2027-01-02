@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+from parseutil import env_nonneg_int
+
 SeatKind = Literal["desktop", "phone"]
 VALID_KINDS: frozenset[str] = frozenset({"desktop", "phone"})
 
@@ -102,7 +104,33 @@ def _assign_default_ids(specs: list[WorkerSpec]) -> list[WorkerSpec]:
     return out
 
 
-def load_inventory_file(path: str | Path, *, vnc_defaults: Callable[[str], str] = with_vnc_view_defaults) -> list[WorkerSpec]:
+def k3s_factory_supplies_seats() -> bool:
+    """True when k3s burst / warm-floor is configured to provide seats.
+
+    An empty inventory array is allowed only in this hosted shape (gateway +
+    k3s, no Compose workers). Any other configuration keeps the non-empty
+    inventory error.
+    """
+    backend = os.environ.get("SEAT_BURST_BACKEND", "").strip().lower()
+    if backend != "k3s":
+        return False
+    return any(
+        env_nonneg_int(name, 0) > 0
+        for name in (
+            "DESKTOP_BURST_MAX",
+            "PHONE_BURST_MAX",
+            "DESKTOP_WARM_MIN",
+            "PHONE_WARM_MIN",
+        )
+    )
+
+
+def load_inventory_file(
+    path: str | Path,
+    *,
+    vnc_defaults: Callable[[str], str] = with_vnc_view_defaults,
+    allow_empty: bool | None = None,
+) -> list[WorkerSpec]:
     p = Path(path)
     if p.is_dir():
         raise RuntimeError(
@@ -120,8 +148,15 @@ def load_inventory_file(path: str | Path, *, vnc_defaults: Callable[[str], str] 
         data = json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise RuntimeError(f"invalid worker inventory JSON at {p}: {e}") from e
-    if not isinstance(data, list) or not data:
-        raise RuntimeError(f"worker inventory at {p} must be a non-empty JSON array")
+    if allow_empty is None:
+        allow_empty = k3s_factory_supplies_seats()
+    if not isinstance(data, list) or (not data and not allow_empty):
+        raise RuntimeError(
+            f"worker inventory at {p} must be a non-empty JSON array "
+            "(an empty [] is allowed only with SEAT_BURST_BACKEND=k3s and "
+            "DESKTOP_BURST_MAX / PHONE_BURST_MAX / DESKTOP_WARM_MIN / "
+            "PHONE_WARM_MIN > 0)"
+        )
 
     specs: list[WorkerSpec] = []
     for i, item in enumerate(data):
