@@ -59,6 +59,12 @@ jobs:
       - name: Worker :8000 not published
         run: bash scripts/hosted-security-check.sh docker-compose.yml
 
+      - name: Secret scan (tracked files)
+        run: bash scripts/secret-scan.sh
+
+      - name: Exposure check (compose + k3s manifests)
+        run: bash scripts/hosted-reachability-check.sh
+
   client-tests:
     name: Client unit tests
     runs-on: ubuntu-latest
