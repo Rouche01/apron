@@ -858,10 +858,15 @@ def test_key_writes_preserve_unrelated_tenant_fields(keys_client):
     assert issued.status_code == 201, issued.text
     key_id = issued.json()["key"]["id"]
     assert tc.post(f"/v1/keys/{key_id}/rotate", headers=server).status_code == 200
-    agent_id = _key_of_kind(reg, tid, "agent")
+    mid = reg.get(tid)
+    assert mid is not None
+    active_agent = next(
+        k for k in mid.keys if k.kind == "agent" and k.revoked_at is None
+    )
     assert (
-        tc.post(f"/v1/admin/tenants/{tid}/keys/{agent_id.id}/rotate", headers=prov)
-        .status_code
+        tc.post(
+            f"/v1/admin/tenants/{tid}/keys/{active_agent.id}/rotate", headers=prov
+        ).status_code
         == 200
     )
 
