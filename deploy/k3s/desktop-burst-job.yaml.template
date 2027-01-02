@@ -23,11 +23,32 @@ spec:
         computer.burst/kind: desktop
         computer.burst/job: "{{JOB_NAME}}"
     spec:
+      # No kube API credential is mounted into tenant-controlled seat pods.
+      automountServiceAccountToken: false
       restartPolicy: Never
+      securityContext:
+        # The worker image ends with `USER agent` (uid/gid 1000). Numeric
+        # runAsUser is required: kubelet cannot verify a non-numeric image USER
+        # (`agent`) against runAsNonRoot.
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: worker
           image: {{IMAGE}}
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            # Xvfb / XFCE / Firefox need writable /tmp, $HOME/.mozilla, seat
+            # work dir and /dev/shm, so readOnlyRootFilesystem stays off.
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - name: control
               containerPort: 8000
@@ -46,8 +67,11 @@ spec:
             requests:
               cpu: "250m"
               memory: "512Mi"
+              ephemeral-storage: "1Gi"
             limits:
+              cpu: "2"
               memory: "2Gi"
+              ephemeral-storage: "4Gi"
           readinessProbe:
             httpGet:
               path: /health
