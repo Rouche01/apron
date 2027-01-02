@@ -73,3 +73,28 @@ def test_correct_token_accepted(monkeypatch: pytest.MonkeyPatch):
         "/work", headers={"X-Apron-Seat-Token": "seat-token-1"}
     )
     assert resp.status_code == 200
+
+
+def test_non_ascii_token_returns_403_not_500(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("APRON_SEAT_TOKEN", "seat-token-1")
+    resp = _client().get(
+        "/work", headers={b"X-Apron-Seat-Token": b"caf\xe9-\xfc\xefcode"}
+    )
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error"] == "seat_token_invalid"
+
+
+def test_post_health_is_not_exempt(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("APRON_SEAT_TOKEN", "seat-token-1")
+    resp = _client().post("/health")
+    assert resp.status_code == 401
+    assert resp.json()["detail"]["error"] == "seat_token_missing"
+
+
+def test_non_utf8_env_token_returns_403_not_500(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("APRON_SEAT_TOKEN", "seat-\udcff-token")
+    resp = _client().get(
+        "/work", headers={"X-Apron-Seat-Token": "seat-token-1"}
+    )
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error"] == "seat_token_invalid"

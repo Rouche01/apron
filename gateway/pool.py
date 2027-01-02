@@ -1604,7 +1604,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     warn_seat = slot.seat_id
         if warn_seat is not None:
             logger.warning(
-                "factory seat=%s has no control token; worker call will be rejected",
+                "factory seat=%s has no control token; sending unauthenticated worker call",
                 warn_seat,
             )
         return None

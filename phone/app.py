@@ -55,7 +55,7 @@ async def require_seat_token(request: Request, call_next):
         )
     if not secrets.compare_digest(
         presented.encode("utf-8", "surrogateescape"),
-        expected.encode("utf-8"),
+        expected.encode("utf-8", "surrogateescape"),
     ):
         return JSONResponse(
             status_code=403,

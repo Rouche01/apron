@@ -46,3 +46,24 @@ def test_correct_token_accepted_and_health_tokenless(
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["ok"] is True
+
+
+def test_non_ascii_token_on_post_returns_403_not_500(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("APRON_SEAT_TOKEN", "phone-seat-token-1")
+    resp = TestClient(phone_app.app).post(
+        "/session/reset",
+        headers={b"X-Apron-Seat-Token": b"caf\xe9-\xfc\xefcode"},
+    )
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error"] == "seat_token_invalid"
+
+
+def test_non_utf8_env_token_returns_403_not_500(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("APRON_SEAT_TOKEN", "seat-\udcff-token")
+    resp = TestClient(phone_app.app).get(
+        "/devices", headers={"X-Apron-Seat-Token": "seat-token-1"}
+    )
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error"] == "seat_token_invalid"

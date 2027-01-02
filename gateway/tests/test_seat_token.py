@@ -366,3 +366,74 @@ def test_phone_device_probe_sends_seat_token(worker_server):
         seats, seat_tokens={"phone-burst-1": token}
     )
     assert requests[-1] == ("GET", "/device", token)
+
+
+def test_deferred_watch_revocation_carries_seat_token(worker_server):
+    base, requests = worker_server
+    token = mint_seat_token()
+    factory = _TokenFactory(base, token)
+    pool = SessionPool(
+        [],
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=factory,
+        desktop_burst_max=1,
+    )
+    lease = pool.lease(kind="desktop")
+    assert lease is not None
+    pool.release(lease.session_id)
+    items = pool.drain_watch_revocations()
+    assert len(items) == 1
+    assert items[0].seat_token == token
+    assert pool.revoke_watch_token(
+        items[0].worker_url,
+        token=items[0].token,
+        seat_token=items[0].seat_token,
+    )
+    assert requests[-1] == ("POST", "/session/vnc-token", token)
+
+
+def test_tokenless_factory_seat_warns_once(worker_server, caplog):
+    base, _requests = worker_server
+    factory = _TokenFactory(base, None)
+    pool = SessionPool(
+        [],
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=factory,
+        desktop_burst_max=1,
+    )
+    with caplog.at_level(logging.WARNING, logger="computer.gateway.pool"):
+        lease = pool.lease(kind="desktop")
+        assert lease is not None
+        pool.worker_post(lease.worker_base_url, "/session/reset", {})
+        pool.worker_post(lease.worker_base_url, "/session/reset", {})
+    warnings = [
+        record
+        for record in caplog.records
+        if "has no control token" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+
+
+def test_static_seat_does_not_warn_missing_token(worker_server, caplog):
+    base, _requests = worker_server
+    pool = SessionPool(
+        [
+            WorkerSpec(
+                id="desk1",
+                kind="desktop",
+                url=base,
+                vnc_url="http://vnc/desk1",
+            )
+        ],
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+    )
+    with caplog.at_level(logging.WARNING, logger="computer.gateway.pool"):
+        pool.worker_post(base, "/session/reset", {})
+    assert not [
+        record
+        for record in caplog.records
+        if "has no control token" in record.getMessage()
+    ]
