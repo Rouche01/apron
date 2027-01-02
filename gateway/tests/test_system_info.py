@@ -164,19 +164,24 @@ DYNAMIC_KEYS = {
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch):
+    # /v1/system-info is ops-only: OSS mode needs the single ops token to be
+    # configured and presented (tokenless OSS is not privileged).
     monkeypatch.setattr(runtime, "tenants", None)
-    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    monkeypatch.setattr(runtime, "API_TOKEN", "ops-token-test")
     monkeypatch.setattr(
         runtime, "rate_limiter", SlidingWindowLimiter(RateLimitConfig())
     )
-    return TestClient(app_mod.app)
+    return TestClient(
+        app_mod.app,
+        headers={"Authorization": "Bearer ops-token-test"},
+    )
 
 
 def _settings(payload: dict) -> dict[str, dict]:
     return {s["key"]: s for g in payload["groups"] for s in g["settings"]}
 
 
-def test_system_info_ops_auth_disabled_shape(client: TestClient):
+def test_system_info_shape_with_ops_token(client: TestClient):
     r = client.get("/v1/system-info")
     assert r.status_code == 200, r.text
     data = r.json()
@@ -225,9 +230,10 @@ def test_system_info_ops_auth_disabled_shape(client: TestClient):
 
 def test_system_info_ops_token_without_tenancy(client: TestClient, monkeypatch):
     monkeypatch.setattr(runtime, "API_TOKEN", "ops-token-test")
-    assert client.get("/v1/system-info").status_code == 401
+    anon = TestClient(app_mod.app)
+    assert anon.get("/v1/system-info").status_code == 401
     assert (
-        client.get(
+        anon.get(
             "/v1/system-info", headers={"Authorization": "Bearer wrong-token"}
         ).status_code
         == 401
@@ -237,6 +243,21 @@ def test_system_info_ops_token_without_tenancy(client: TestClient, monkeypatch):
     )
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
+
+
+def test_system_info_tokenless_oss_is_forbidden(monkeypatch: pytest.MonkeyPatch):
+    """OSS with no API token configured: is_ops is not an authorization check."""
+    monkeypatch.setattr(runtime, "tenants", None)
+    monkeypatch.setattr(runtime, "API_TOKEN", "")
+    anon = TestClient(app_mod.app)
+    r = anon.get("/v1/system-info")
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == {
+        "ok": False,
+        "error": "ops token required",
+        "code": "ops_required",
+    }
+    assert "groups" not in r.text
 
 
 def _tenant_client(
@@ -326,11 +347,12 @@ def test_system_info_secret_redaction_and_canary(
     # Unset secrets report configured=false / source default, still no value.
     for key in secrets:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(runtime, "API_TOKEN", "")
-    settings = _settings(client.get("/v1/system-info").json())
+    # The ops token stays configured (the request must authenticate); only the
+    # env secrets are unset.
+    settings = _settings(client.get("/v1/system-info", headers=ops).json())
     for key in secrets:
         entry = settings[key]
-        assert entry["configured"] is False
+        assert entry["configured"] is (key == "COMPUTER_API_TOKEN")
         assert entry["value"] is None
         assert entry["source"] == "default"
 

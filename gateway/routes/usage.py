@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 import runtime
-from auth import TenantDep
+from auth import TenantDep, is_privileged_ops
 from system_info import get_system_info
 from usage import MeterRules, build_usage_report, parse_usage_bound
 
@@ -18,7 +18,7 @@ router = APIRouter()
 @router.get("/v1/system-info", tags=["ops"])
 def system_info(ctx: TenantDep):
     """Read-only effective gateway configuration (ops-only; secrets masked)."""
-    if not ctx.is_ops:
+    if not is_privileged_ops(ctx):
         raise HTTPException(
             status_code=403,
             detail={

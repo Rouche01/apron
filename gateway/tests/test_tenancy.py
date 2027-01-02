@@ -23,6 +23,7 @@ from tenancy import (
     hash_api_key,
     ops_context,
     oss_context,
+    validate_tenants_document,
 )
 
 
@@ -1048,3 +1049,34 @@ def test_mutate_write_failure_does_not_publish_memory(
     assert not path.with_suffix(".json.tmp").exists()
     disk = json.loads(path.read_text(encoding="utf-8"))
     assert len(disk["tenants"][0]["keys"]) == 1
+
+
+def test_validate_tenants_document_reports_every_bad_row():
+    raw = {
+        "tenants": [
+            tenant_row("ok", "key-ok"),
+            tenant_row(
+                "bad-shared", "key-shared", shared_pool=True, seat_ids=["desk1"]
+            ),
+            {"id": "legacy", "api_keys": ["plaintext"]},
+            {"seat_ids": []},
+        ]
+    }
+    errors = validate_tenants_document(raw)
+    assert len(errors) == 3
+    text = "\n".join(errors)
+    assert "tenants[1].shared_pool requires empty seat_ids" in text
+    assert "tenants[2].api_keys is no longer supported" in text
+    assert "tenants[3].id is required" in text
+    assert validate_tenants_document({"tenants": [tenant_row("ok", "key-ok")]}) == []
+    assert validate_tenants_document({}) == ['tenants file must be {"tenants": [...]}']
+
+
+def test_validate_tenants_document_reports_cross_row_errors():
+    raw = {"tenants": [tenant_row("dup", "key-a"), tenant_row("dup", "key-b")]}
+    errors = validate_tenants_document(raw)
+    assert errors == ["duplicate tenant id 'dup'"]
+
+    raw = {"tenants": [tenant_row("a", "same-key"), tenant_row("b", "same-key")]}
+    errors = validate_tenants_document(raw)
+    assert len(errors) == 1 and "duplicate key hash" in errors[0]

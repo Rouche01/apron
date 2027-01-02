@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 import physical_phone_seats
 import runtime
-from auth import TenantDep
+from auth import TenantDep, is_privileged_ops
 from tenancy import TenantContext, filter_seats
 
 router = APIRouter()
@@ -116,7 +116,7 @@ def _redact_seats_for_tenant(
 
 def _require_ops(ctx: TenantContext) -> None:
     """Phone device control is an operator-only surface."""
-    if ctx.is_ops:
+    if is_privileged_ops(ctx):
         return
     raise HTTPException(
         status_code=403,
