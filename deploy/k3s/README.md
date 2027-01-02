@@ -204,6 +204,10 @@ kubectl -n computer-burst get job,svc,ingress | grep desk-burst && echo FAIL || 
 3. Burst overlay sets `SEAT_BURST_KUBE_SERVER_HOST=k8s.orb.local` by default — gateway entrypoint rewrites any remaining `127.0.0.1`/`localhost` server URL when mounting the Mac kubeconfig.
 4. Post-spawn control defaults to `http://{service}.{namespace}.svc.cluster.local:8000` (OrbStack resolves `cluster.local` from Docker). Override with `SEAT_BURST_CONTROL_URL_TEMPLATE` if needed.
 5. Images: Docker + K8s share the engine — `apron-worker:local` needs no `ctr import`.
+6. **If `k8s.orb.local` resolves to a stale IP** (after an OrbStack restart/update: `kubectl get nodes` fails with `no route to host`, and `dns-sd -G v4 k8s.orb.local` shows an address the host has no route to):
+   - cleanest: restart the Kubernetes VM (`orbctl stop k8s && orbctl start k8s`) so mDNS re-registers;
+   - or bypass the name: set the cluster `server: https://127.0.0.1:26443` **and** `tls-server-name: k8s.orb.local` in `~/.kube/config`, and set `SEAT_BURST_KUBE_SERVER_HOST=host.docker.internal` in `.env` (the gateway entrypoint rewrites `127.0.0.1` → that host; the OrbStack cert does not cover `host.docker.internal`, so `tls-server-name` is required or kubectl fails x509 verification).
+   - Container DNS can be stale too (`k8s.orb.local` inside the gateway container) — the entrypoint rewrite is what makes the container path work.
 
 **ThinkPad / Compose bridge + bare k3s:** `cluster.local` often does **not** resolve from the gateway container. Options: set `SEAT_BURST_CONTROL_URL_TEMPLATE` to a NodePort/host URL pattern, put the gateway on a network that can reach the cluster, or run an in-cluster gateway later. Do **not** publish warm-worker `:8000` on the host as the fix.
 
