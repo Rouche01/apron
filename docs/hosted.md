@@ -1,8 +1,8 @@
 # Hosted mode (tenancy + public URLs)
 
-Invite-only / multi-customer mode on **one** gateway process. The **launch hosted model is shared-pool pay-as-you-go**: a tenant with `shared_pool: true` (empty `seat_ids`) may claim any free warm seat (plus burst within the global `*_BURST_MAX` ceiling), is capped by layered `max_concurrent_leases`, and is gated by the prepaid wallet. Per-tenant seat allowlists (`seat_ids`) remain supported for reserved tenants and ops pinning, but reserved-seat tenants are **deferred for launch**. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
+Invite-only / multi-customer mode on **one** gateway process. The **launch hosted model is shared-pool pay-as-you-go**: a tenant with `shared_pool: true` (empty `seat_ids`) claims only **k3s single-use desktop seats** — lease-burst or warm-floor seats spawned by the WorkerFactory within the global `*_BURST_MAX` ceiling — never static Compose inventory and never phones. Each seat is kept across park → acquire for the same tenant/session and destroyed on recycle or parked-idle TTL; the warm floor spawns a fresh replacement. Shared-pool tenants are capped by layered `max_concurrent_leases` and gated by the prepaid wallet. Per-tenant seat allowlists (`seat_ids`) remain supported for reserved tenants and ops pinning, but reserved-seat tenants are **deferred for launch**. OSS single-token mode is unchanged when `TENANTS_PATH` is unset.
 
-Hard isolation (separate Compose stacks per customer) remains an ops escape hatch — not required for this MVP.
+**Hosted deployment shape:** run **gateway + k3s only** (`COMPOSE_FILE=docker-compose.hosted.yml`, empty reserved inventory [`gateway/workers.hosted-empty.json`](../gateway/workers.hosted-empty.json)). Do **not** start `worker-1`/`worker-2`/phone Compose containers on the shared-pool host — Compose workers stay for self-host/OSS quickstart, local dev/tests, and **dedicated single-customer stacks** (the hard-isolation escape hatch). Phones (cloud + physical, pin + burst) are excluded from the shared-pool beta. See **Hosted deployment shape** below.
 
 Also covered here: **public `GATEWAY_PUBLIC_BASE` + desktop Watch URLs** behind LB/Caddy (phone Watch later).
 
@@ -176,7 +176,7 @@ notes and other follow-ups: `.pi/plans/payg-tenant-onboarding.md`.
 
 | Bearer | Access |
 |--------|--------|
-| Agent key `cwa_…` from `tenants.json` `keys` (`kind: "agent"`) | Full tenant `/v1` API: shared-pool PAYG (`shared_pool: true`): any seat; allowlist/reserved tenant: only its `seat_ids`; own sessions + recordings + wallet/usage/topup |
+| Agent key `cwa_…` from `tenants.json` `keys` (`kind: "agent"`) | Full tenant `/v1` API: shared-pool PAYG (`shared_pool: true`): factory-spawned k3s seats only (never static inventory or phones); allowlist/reserved tenant: only its `seat_ids`; own sessions + recordings + wallet/usage/topup |
 | Server key `svc_…` from `tenants.json` `keys` (`kind: "server"`) | Tenant-scoped **server-only** routes: `GET /v1/wallet`, `GET /v1/usage`, `POST /v1/billing/topup`, and tenant key management (`GET/POST /v1/keys`, `DELETE /v1/keys/{key_id}`, `POST /v1/keys/{key_id}/rotate`; agent keys only). Every other route (sessions, seats, workspaces, recordings, watch-control/action, system-info, …) → **403** `key_scope` |
 | `COMPUTER_API_TOKEN` | Ops — all seats / sessions / recordings |
 | `PROVISIONING_TOKEN` | Provisioner only: `POST /v1/admin/tenants` plus scoped `/v1/admin/tenants/{id}/topup` · `/wallet` · `/usage` · `/keys*` for provisioner-managed (`managed_by: "provisioner"`) shared-pool tenants (never maps to ops; cannot lease). 404 when unset |
@@ -186,21 +186,22 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 
 ## Isolation rules
 
-- Shared-pool PAYG tenants may lease / pin any free warm seat; allowlist tenants lease / pin only within `seat_ids` (foreign pin → **404**)
+- Shared-pool PAYG tenants may lease / pin **only factory-spawned seats** (`ephemeral` lease-burst or `spawned_warm` warm-floor). Static inventory seats — free or parked, desktop or phone — are never claimable; a static `seat_id` pin returns **404** `seat_not_found` (no existence leak). Phone leases (`kind: phone`) return no capacity for shared-pool tenants.
+- Allowlist tenants lease / pin only within `seat_ids` (foreign pin → **404**); ops/OSS unchanged (static inventory claimable).
 - Cross-tenant session id on screenshot/action/release → **404**
-- `GET /v1/seats` and recordings list are filtered per tenant (shared-pool tenants see all seats, like ops minus ops-only data; allowlist tenants see only `seat_ids`)
-- Lease-burst: shared-pool tenants may burst within the global `DESKTOP_BURST_MAX` / `PHONE_BURST_MAX` ceiling; allowlist tenants do **not** burst outside their `seat_ids`
+- `GET /v1/seats` and recordings list are filtered per tenant (shared-pool tenants see inventory/capacity, like ops minus foreign lease data; allowlist tenants see only `seat_ids`)
+- Lease-burst: shared-pool tenants may burst within the global `DESKTOP_BURST_MAX` ceiling (phone burst is not used for shared pool); allowlist tenants do **not** burst outside their `seat_ids`
 
 ## Capacity model + metering
 
-**Shared warm pool + per-tenant caps** (launch PAYG; allowlists optional for reserved tenants; still not a full autoscaler).
+**Single-use k3s pool + per-tenant caps** (launch PAYG; allowlists optional for reserved tenants; still not a full autoscaler).
 
 | Field | Meaning |
 |-------|---------|
 | `keys` | Structured list of hashed tenant API keys: `[{id, hash, kind, label?, created_at, revoked_at?}]` (`id` unique across tenants; `hash` 64-char lowercase SHA-256 hex of the plaintext key; `kind` `agent` \| `server`; optional `label`; `created_at` ISO timestamp; optional `revoked_at` soft-revokes while keeping the entry for audit). Plaintext keys are never stored; revoked keys never authenticate; duplicate key ids or hashes across active/revoked entries or tenants fail validation. Legacy `api_keys` / `api_key_hashes` rows are rejected at boot |
 | `managed_by` | Optional owner marker. `create_payg_tenant` writes `"provisioner"`; the provisioner-scoped `/v1/admin/tenants/{id}/{topup,wallet,usage,keys*}` routes require `shared_pool: true` **and** `managed_by: "provisioner"` (else **404**). Manually added shared-pool rows omit it |
 | `seat_ids` | Optional allowlist of inventory seats this tenant may claim — for reserved tenants and ops pinning (required empty when `shared_pool: true`; a tenant with neither claims nothing) |
-| `shared_pool` | Optional bool (default `false`; launch PAYG tenants set `true`). Shared-pool entitlement: any free warm seat + lease-burst within `*_BURST_MAX`; auth stays tenant-scoped |
+| `shared_pool` | Optional bool (default `false`; launch PAYG tenants set `true`). Shared-pool entitlement: factory-spawned k3s desktop seats only (lease-burst + warm-floor, single-use, destroyed on recycle / parked TTL) within `*_BURST_MAX`; static inventory and phones excluded; auth stays tenant-scoped |
 | `max_concurrent_leases` | Optional max **leased + parked** sessions owned by the tenant. Omit/`null` = inherit: plan (`gateway/plans.py` `PLANS`) → `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` → unlimited. `plan` is a defaults preset only (`starter`/`pro`), not a billing entitlement. A number ≥ 1 is an explicit override |
 | `max_lease_ttl_sec` | Optional clamp on lease / heartbeat / acquire TTL (min 30) |
 | `parked_ttl_sec` | Optional parked-idle TTL override (seconds, min 30). Omit/`null` = inherit: plan → global `PARKED_TTL_SEC` (default 1800). Set `300` for opt-in auto-recycle at grace |
@@ -210,12 +211,12 @@ When `TENANTS_PATH` is unset: legacy OSS behavior (`COMPUTER_API_TOKEN` optional
 | New lease while at cap | **429** `tenant_lease_cap` (plan overage — not the same as pool empty) |
 | New lease with low wallet balance (`WALLET_ENABLED=1`) | **402** `insufficient_balance` — see **Prepaid wallet (PAYG)** |
 | Reattach (`job_id` / parked pin) | Does **not** consume an extra concurrent slot |
-| No free seat | **503** `no free … workers` (capacity) — allowlist tenants: none free in `seat_ids`; shared-pool: none claimable/free (warm + burst unavailable) |
-| On-the-fly new computers | Allowlist tenants: **No** (cannot burst outside `seat_ids`). Shared-pool tenants: **Yes**, within global `*_BURST_MAX` |
-| Warm floor (shared PAYG) | `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off) keep free spare warm seats ready: below the floor the gateway spawns a replacement into `free` off the request path; above it spawned-warm seats are retired (static inventory never destroyed). Spawns count against the global `*_BURST_MAX` ceiling; with `SEAT_BURST_BACKEND=disabled` the floor stays unmet without crashing. Phone floor counts cloud-provider seats only |
-| Growing a customer | Shared-pool tenants: add inventory / enable the warm floor (`DESKTOP_WARM_MIN` / `PHONE_WARM_MIN`) and/or raise `max_concurrent_leases`. Allowlist tenants additionally add `seat_ids` (cannot exceed seats they can actually claim) |
+| No free seat | **503** `no free … workers` (capacity) — allowlist tenants: none free in `seat_ids`; shared-pool: no free factory seat and burst unavailable |
+| On-the-fly new computers | Allowlist tenants: **No** (cannot burst outside `seat_ids`). Shared-pool tenants: **Yes** — factory-spawned single-use seats (burst + warm floor) within global `*_BURST_MAX` |
+| Warm floor (shared PAYG) | `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` (default `0` = off) keep free spare factory seats ready: below the floor the gateway spawns a replacement into `free` off the request path; above it spawned-warm seats are retired (static inventory never destroyed). Warm-floor seats are **single-use**: recycle / parked-idle TTL destroys the pod and the floor spawns a fresh replacement (never reused across tenants). Spawns count against the global `*_BURST_MAX` ceiling (total capacity = floor + leased + parked); with `SEAT_BURST_BACKEND=disabled` the floor stays unmet without crashing. Phone floor counts cloud-provider seats only and is not used by shared-pool beta |
+| Growing capacity | Shared-pool tenants: raise `DESKTOP_BURST_MAX` (total capacity) and/or `DESKTOP_WARM_MIN` (warm floor), and raise `max_concurrent_leases` per tenant. Allowlist tenants additionally add `seat_ids` (cannot exceed seats they can actually claim) |
 
-Shared-pool example (launch): `{"id": "payg", "keys": [{"id": "k_…", "hash": "…", "kind": "agent", "created_at": "…"}], "seat_ids": [], "shared_pool": true, "max_concurrent_leases": 1}` → any free seat, lease-burst when full within `*_BURST_MAX`; concurrency is the explicit `max_concurrent_leases` if set, else plan default, else `TENANT_DEFAULT_MAX_CONCURRENT_LEASES`, else unlimited. `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` unset/empty/`0` = unlimited; values ≥ 1 set the fallback only when neither an explicit tenant field nor a known `plan` supplies a cap.
+Shared-pool example (launch): `{"id": "payg", "keys": [{"id": "k_…", "hash": "…", "kind": "agent", "created_at": "…"}], "seat_ids": [], "shared_pool": true, "max_concurrent_leases": 1}` → claims warm-floor / lease-burst k3s desktop seats within `*_BURST_MAX`; static inventory and phones are never claimable; concurrency is the explicit `max_concurrent_leases` if set, else plan default, else `TENANT_DEFAULT_MAX_CONCURRENT_LEASES`, else unlimited. `TENANT_DEFAULT_MAX_CONCURRENT_LEASES` unset/empty/`0` = unlimited; values ≥ 1 set the fallback only when neither an explicit tenant field nor a known `plan` supplies a cap.
 
 Allowlist example (reserved): `"seat_ids": ["desk1","desk2"], "max_concurrent_leases": 1` → two possible machines, but only **one** held session at a time. `"max_lease_ttl_sec": 3600` → requests for longer TTLs are clamped to 1h.
 
@@ -223,12 +224,43 @@ Allowlist example (reserved): `"seat_ids": ["desk1","desk2"], "max_concurrent_le
 
 ### Elasticity (built vs later)
 
-1. Shared pool + burst under the same concurrent cap + global warm floor — **implemented** (launch model; PR A: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor spawn/retire)  
+1. Single-use k3s pool + burst under the same concurrent cap + global warm floor — **implemented** (launch model; PR A: `shared_pool: true`, burst `tenant_id` attribution, layered `max_concurrent_leases`; PR B: `DESKTOP_WARM_MIN` / `PHONE_WARM_MIN` warm-floor spawn/retire; single-use: shared-pool claims factory seats only and warm/burst pods are destroyed on recycle / parked TTL, never reused)  
 2. Reserved-seat tiers / per-tenant burst allowances — **deferred for launch** (optional `seat_ids` allowlists remain supported for reserved tenants and ops pinning)  
 3. Cumulative seat-time billing / quotas (beyond per-lease TTL clamp)  
-4. Hard stacks per large customer  
+4. Hard stacks per large customer (dedicated Compose stack escape hatch)  
 
-Launch hosted tenants are shared-pool PAYG: warm inventory + `*_BURST_MAX` are one pool, `max_concurrent_leases` is the per-tenant envelope, and the prepaid wallet is the spending limit.
+Launch hosted tenants are shared-pool PAYG: the k3s factory (`DESKTOP_WARM_MIN` + `DESKTOP_BURST_MAX`) provides every seat, `max_concurrent_leases` is the per-tenant envelope, and the prepaid wallet is the spending limit.
+
+## Hosted deployment shape (k3s-only shared pool)
+
+Shared-pool PAYG tenants run only on **k3s single-use desktop seats**. The hosted host runs **gateway + k3s**; Compose worker containers (`worker-1`, `worker-2`, `phone-*`) are **not** started there (they would be static inventory that shared-pool cannot claim, duplicate warm capacity/cost, and a shared bridge).
+
+```bash
+# .env on the hosted host
+COMPOSE_FILE=docker-compose.hosted.yml
+GATEWAY_PUBLIC_BASE=https://api.example.com
+WORKER_INVENTORY_FILE=./gateway/workers.hosted-empty.json   # [] — no reserved seats
+SEAT_BURST_BACKEND=k3s
+DESKTOP_BURST_MAX=4          # total capacity: warm floor + leased + parked
+DESKTOP_WARM_MIN=1           # pre-warmed single-use replacement floor
+KUBECONFIG_FILE=/path/to/k3s.yaml
+GATEWAY_BURST_VNC_BASE=https://{seat}.cu-burst.example.com
+SEAT_BURST_INGRESS_CLASS=nginx
+TENANTS_PATH=/etc/computer/tenants/tenants.json
+# mount ./deploy/tenants:/etc/computer/tenants:rw when provisioning
+```
+
+`docker-compose.hosted.yml` defines only the gateway (same image, env, recordings/workspaces/pool-state volumes, kubeconfig + `deploy/k3s` mounts, loopback-friendly ports) — no worker `depends_on`/health wait. `gateway/workers.hosted-empty.json` is `[]`; an empty inventory array is accepted only when `SEAT_BURST_BACKEND=k3s` and a burst or warm-floor count (`DESKTOP_BURST_MAX`, `PHONE_BURST_MAX`, `DESKTOP_WARM_MIN`, `PHONE_WARM_MIN`) is greater than `0` — otherwise boot keeps the non-empty inventory error. On boot the pool starts with zero static seats and the warm floor / burst factory spawns all seats.
+
+| Stack | Seats | Use |
+|-------|-------|-----|
+| Default `docker-compose.yml` | Reserved Compose warm seats (+ optional burst overlay) | OSS/self-host quickstart, local dev/tests |
+| `docker-compose.hosted.yml` | k3s single-use desktop seats only (empty inventory, burst + warm floor) | Hosted shared-pool PAYG beta |
+| Dedicated Compose stack per customer | Reserved Compose seats (+ optional burst) | Escape hatch for a large customer; same `/v1` contract |
+
+Phone seats (cloud + physical, pin + burst) are excluded from the shared-pool beta. Ops/allowlist tenants and self-host remain unchanged (static inventory claimable).
+
+See [`deploy/k3s/README.md`](../deploy/k3s/README.md) for k3s setup, manifest templates and pass bar, and [`docs/hosted-security.md`](hosted-security.md) for the isolation threat model.
 
 ## Public URLs (desktop first)
 
@@ -237,7 +269,7 @@ Agents and browsers must reach the **same** origins you bake into lease response
 | Surface | Env / inventory | Example |
 |---------|-----------------|--------|
 | API (`api_base`) | `GATEWAY_PUBLIC_BASE` | `https://api.example.com` |
-| Desktop Watch (`vnc_url`) | inventory `vnc_url` per seat | `https://desk1.example.com/vnc.html?…&token=<per-lease>&expires_at=…` |
+| Desktop Watch (`vnc_url`) | `GATEWAY_BURST_VNC_BASE` template (k3s seats; hosted shared pool) or inventory `vnc_url` per reserved seat | `https://{seat}.cu-burst.example.com/vnc.html?…&token=<per-lease>&expires_at=…` |
 
 Worker **control** URLs (`url`: `http://worker-1:8000`) stay on the Compose network — never publish worker `:8000` on the public face.
 
@@ -353,7 +385,7 @@ See **Prepaid wallet (PAYG)** → Top-up flow below. The webhook credits paid wa
 
 ### Capacity rule
 
-Size inventory and `DESKTOP_WARM_MIN` / `*_BURST_MAX` for expected shared concurrency. Shared-pool PAYG tenants do not auto-claim seats; `seat_ids` allowlists are an ops option (reserved tiers are deferred for launch).
+For hosted shared-pool, size `DESKTOP_BURST_MAX` (total capacity = warm floor + leased + parked) and `DESKTOP_WARM_MIN` (pre-warmed single-use replacements) for expected concurrency; recycled / parked-TTL seats are destroyed and replaced by the floor. Static inventory and phones are not claimable by shared-pool tenants; `seat_ids` allowlists are an ops option for reserved tenants (deferred for launch).
 
 ### Not in this pack
 

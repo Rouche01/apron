@@ -1,14 +1,47 @@
 # k3s burst workers
 
-Reserved seats stay on **Docker Compose**. On-demand burst seats are **Kubernetes Jobs** (k3s, OrbStack Kubernetes, or any kube API `kubectl` can reach).
+For **self-host / dev**, reserved seats stay on **Docker Compose** and on-demand burst seats are **Kubernetes Jobs** (k3s, OrbStack Kubernetes, or any kube API `kubectl` can reach). For the **hosted shared-pool launch**, k3s Jobs are the **only** seats: the host runs gateway + k3s with an empty reserved inventory and **no Compose worker containers** (see below).
 
-The **Compose gateway** talks to the cluster through `SEAT_BURST_BACKEND=k3s` (`gateway/workers/k3s.py`). The gateway image includes `kubectl`. Worker control `:8000` stays on the private Compose network (not published to the host).
+The gateway talks to the cluster through `SEAT_BURST_BACKEND=k3s` (`gateway/workers/k3s.py`). The gateway image includes `kubectl`. Worker control `:8000` stays private/cluster-internal (not published to the host).
 
 Self-host production checklist (caps, auth, Watch, multi-tenant caveats): [`docs/self-host-burst-prod.md`](../../docs/self-host-burst-prod.md).
 
 ### Desk size (`SEAT_WORK_MAX_BYTES`)
 
 Desktop burst Jobs set `SEAT_WORK_MAX_BYTES` from the template placeholder `{{SEAT_WORK_MAX_BYTES}}` (default **268435456** = 256 MiB). When a lease requests `seat_work_max_bytes` larger than every free warm desk, the gateway bursts with that value injected so the ephemeral seat can hold the backpack. Warm reserved seats keep their Compose env ceiling — request only **filters**, it does not raise a running container’s limit.
+
+## Hosted shared-pool shape (gateway + k3s only)
+
+Shared-pool PAYG tenants (`shared_pool: true`) claim **only factory-spawned desktop seats** — lease-burst (`desk-burst-*`) or warm-floor (`desk-warm-*`). Static Compose inventory and phone seats are never claimable by them. Every factory seat is **single-use**: park → acquire keeps the same pod for the same tenant/session; recycle and parked-idle TTL destroy the pod; the warm floor spawns a fresh replacement. Phones are excluded from the shared-pool beta.
+
+```bash
+# Hosted host .env — gateway only, no worker-1/worker-2/phone-* containers
+COMPOSE_FILE=docker-compose.hosted.yml          # standalone gateway service
+WORKER_INVENTORY_FILE=./gateway/workers.hosted-empty.json   # []
+SEAT_BURST_BACKEND=k3s
+DESKTOP_BURST_MAX=4        # total capacity (warm floor + leased + parked)
+DESKTOP_WARM_MIN=1         # pre-warmed single-use replacements
+PHONE_BURST_MAX=0
+PHONE_WARM_MIN=0
+KUBECONFIG_FILE=/path/to/k3s.yaml               # mounted → /kube/config
+deploy/k3s mounted at /opt/deploy/k3s
+GATEWAY_BURST_VNC_BASE=https://{seat}.cu-burst.example.com
+SEAT_BURST_INGRESS_CLASS=nginx                  # or traefik on stock k3s
+```
+
+An empty inventory array (`[]`) is accepted only when `SEAT_BURST_BACKEND=k3s` and at least one of `DESKTOP_BURST_MAX`, `PHONE_BURST_MAX`, `DESKTOP_WARM_MIN`, `PHONE_WARM_MIN` is `> 0`; otherwise boot keeps the non-empty inventory error. With zero reserved seats the pool starts empty and the warm floor / burst factory spawns all seats on boot and on demand.
+
+Lifecycle / restart expectations:
+
+| Case | Behavior |
+|------|----------|
+| Lease / acquire | Shared-pool tenant gets a factory seat (`desk-warm-*` free or `desk-burst-*`); static inventory/pins → **404** `seat_not_found`; `kind=phone` → **503** / pin **404** |
+| Park → acquire | Keeps the same pod/Job for the same tenant/session (no destroy, no reuse across tenants) |
+| Recycle / parked-idle TTL | Pod/Job/Svc/Ingress destroyed; slot removed before teardown; warm floor spawns a replacement |
+| Failed Job delete | Bounded retry + `logger.error`; handle stays queued and is retried on sweep/reconcile; orphan reconcile destroys live Jobs without state |
+| Gateway restart | Leased/parked factory rows adopted for their saved tenant/session (single-use markers preserved); **free** saved warm rows / orphan warm Jobs are destroyed, never re-adopted — the floor respawns |
+
+Pass bar on the hosted host (no Compose workers): lease a shared-pool tenant key → expect `desk-warm-*`/`desk-burst-*` → screenshot/action → park → acquire → recycle → Job gone and a new `desk-warm-*` replacement appears within `DESKTOP_WARM_MIN` / `DESKTOP_BURST_MAX`.
 
 ## Compose overlay (recommended local / OrbStack)
 
@@ -95,6 +128,8 @@ kubectl -n computer-burst get job,svc,ingress | grep desk-burst && echo FAIL || 
 | Ready burst ∩ snapshot | Adopted ephemeral with same `session_id` |
 | Ready Job, no snapshot row | Destroyed (orphan) |
 | Snapshot burst row, no Job | Dropped from state |
+| Free saved warm row (`spawned_warm`, state `free`) | Live Job destroyed (never re-adopted — may have been used); floor respawns a fresh seat |
+| Leased/parked warm row (`spawned_warm`) | Adopted for its saved tenant/session with `spawned_warm` preserved; single-use destroy on recycle/TTL |
 | Parked session + screenshot | `404` until `POST …/acquire` |
 
 **OrbStack — kube API + burst control from the Compose gateway**
@@ -129,8 +164,10 @@ sudo k3s ctr images import /tmp/worker.tar
 
 ```bash
 SEAT_BURST_BACKEND=k3s
-DESKTOP_BURST_MAX=2          # 0 = never spawn
-PHONE_BURST_MAX=1            # 0 = never spawn phone workers
+DESKTOP_BURST_MAX=2          # 0 = never spawn (total capacity incl. warm floor)
+PHONE_BURST_MAX=1            # 0 = never spawn phone workers (shared-pool beta: 0)
+DESKTOP_WARM_MIN=1           # free spare single-use desktop seats (0 = off)
+PHONE_WARM_MIN=0
 PHONE_BURST_PROVIDER=phone-harness
 KUBECONFIG=/path/to/k3s.yaml
 SEAT_BURST_NAMESPACE=computer-burst
@@ -140,7 +177,7 @@ GATEWAY_BURST_VNC_BASE=http://{job}.localhost   # B1 host-per-seat template ({jo
 SEAT_BURST_INGRESS_CLASS=nginx                  # Traefik/k3s default often: traefik
 ```
 
-Pool wiring is live: reserved seats are claimed first; when full and `*_BURST_MAX > 0` with `SEAT_BURST_BACKEND=k3s`, the gateway spawns a Job and registers an ephemeral seat. Recycle / parked-idle destroys the Job (and tears down cloud provider sessions for phone).
+Pool wiring is live: reserved seats are claimed first (ops/allowlist); shared-pool PAYG tenants skip static inventory and claim only factory seats. When no claimable seat is free and `*_BURST_MAX > 0` with `SEAT_BURST_BACKEND=k3s`, the gateway spawns a Job and registers an ephemeral seat. Warm-floor seats (`spawned_warm`) are spawned into `free` below the floor. Recycle / parked-idle destroys burst **and** warm-floor Jobs (single-use; never returned to free) and tears down cloud provider sessions for phone.
 
 Import phone image for phone burst:
 

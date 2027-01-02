@@ -20,7 +20,7 @@ from key_helpers import key_entry, tenant_key  # noqa: E402
 
 import runtime  # noqa: E402
 from inventory import WorkerSpec  # noqa: E402
-from pool import SessionPool  # noqa: E402
+from pool import SeatPinError, SessionPool  # noqa: E402
 from recording import RecordingStore  # noqa: E402
 from tenancy import (  # noqa: E402
     Tenant,
@@ -205,7 +205,7 @@ def test_shared_pool_requires_empty_seat_ids(tmp_path: Path):
         )
 
 
-def test_shared_pool_tenant_leases_any_free_seat(tmp_path: Path):
+def test_shared_pool_tenant_leases_factory_seats_not_static(tmp_path: Path):
     path = _write_tenants(
         tmp_path,
         [
@@ -218,20 +218,45 @@ def test_shared_pool_tenant_leases_any_free_seat(tmp_path: Path):
     acme = reg.authenticate_key("key-acme")
     assert payg is not None and acme is not None
 
-    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    factory = FakeWorkerFactory()
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=factory,
+        desktop_burst_max=2,
+    )
     a = pool.lease(
         kind="desktop",
         allowed_seat_ids=payg.allowed_seat_ids(),
         tenant_id=payg.id,
+        factory_only=True,
     )
     b = pool.lease(
         kind="desktop",
         allowed_seat_ids=payg.allowed_seat_ids(),
         tenant_id=payg.id,
+        factory_only=True,
     )
     assert a is not None and b is not None
-    assert {a.seat_id, b.seat_id} == {"desk1", "desk2"}
+    assert {a.seat_id, b.seat_id} != {"desk1", "desk2"}
+    assert a.seat_id.startswith("desk-burst-")
+    assert b.seat_id.startswith("desk-burst-")
+    assert a.seat_id != b.seat_id
     assert pool.session_tenant(a.session_id) == "payg"
+    # Static inventory stays free and unpinned for shared-pool callers.
+    seats = {s["id"]: s for s in pool.list_seats()}
+    assert seats["desk1"]["state"] == "free"
+    assert seats["desk2"]["state"] == "free"
+    with pytest.raises(SeatPinError) as pin_err:
+        pool.lease(
+            kind="desktop",
+            seat_id="desk1",
+            allowed_seat_ids=payg.allowed_seat_ids(),
+            tenant_id=payg.id,
+            factory_only=True,
+        )
+    assert pin_err.value.code == "seat_not_found"
 
     # Allowlist tenant unchanged: no burst path and only its listed seat.
     pool2 = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
@@ -310,7 +335,7 @@ def test_shared_pool_burst_api_attribution_and_usage(
         default_ttl_sec=600,
         parked_ttl_sec=1800,
         worker_factory=factory,
-        desktop_burst_max=1,
+        desktop_burst_max=3,
         phone_burst_max=0,
         usage_sink=ledger.record,
     )
@@ -328,19 +353,22 @@ def test_shared_pool_burst_api_attribution_and_usage(
     monkeypatch.setattr(runtime, "usage_ledger", ledger)
     payg = {"Authorization": "Bearer key-payg"}
 
-    reserved = tc.post("/v1/sessions", headers=payg, json={"job_id": "j1"})
-    assert reserved.status_code == 200, reserved.text
-    reserved2 = tc.post("/v1/sessions", headers=payg, json={"job_id": "j2"})
-    assert reserved2.status_code == 200, reserved2.text
+    # Shared-pool leases all come from the factory (static inventory excluded).
+    first = tc.post("/v1/sessions", headers=payg, json={"job_id": "j1"})
+    assert first.status_code == 200, first.text
+    second = tc.post("/v1/sessions", headers=payg, json={"job_id": "j2"})
+    assert second.status_code == 200, second.text
     burst = tc.post("/v1/sessions", headers=payg, json={"job_id": "j3"})
     assert burst.status_code == 200, burst.text
     burst_sid = burst.json()["session_id"]
     burst_seat = burst.json()["seat_id"]
     assert burst_seat.startswith("desk-burst-")
+    assert len({first.json()["seat_id"], second.json()["seat_id"], burst_seat}) == 3
 
     lease_events = [e for e in ledger.load() if e.event == "lease"]
     assert len(lease_events) == 3
     assert all(e.tenant_id == "payg" for e in lease_events)
+    assert all(e.ephemeral is True for e in lease_events)
     burst_lease = [e for e in lease_events if e.seat_id == burst_seat]
     assert len(burst_lease) == 1 and burst_lease[0].ephemeral is True
 
@@ -375,10 +403,16 @@ def test_shared_pool_burst_api_attribution_and_usage(
 # --- shared_pool API scoping -------------------------------------------------
 
 
-def test_shared_pool_api_lists_and_leases_any_seat(
+def test_shared_pool_api_lists_and_leases_factory_seats(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=2,
+    )
     tc, _reg = _patch_app(
         tmp_path,
         monkeypatch,
@@ -397,24 +431,147 @@ def test_shared_pool_api_lists_and_leases_any_seat(
     acme_seats = tc.get("/v1/seats", headers=acme)
     assert {s["id"] for s in acme_seats.json()["seats"]} == {"desk1"}
 
-    # Allowlist tenant claims desk1; shared-pool tenant then claims desk2.
+    # Allowlist tenant claims desk1; shared-pool tenant leases a factory seat.
     a = tc.post("/v1/sessions", headers=acme, json={"job_id": "j-acme"})
     assert a.status_code == 200, a.text
     assert a.json()["seat_id"] == "desk1"
     p = tc.post("/v1/sessions", headers=payg, json={"job_id": "j-payg"})
     assert p.status_code == 200, p.text
-    assert p.json()["seat_id"] == "desk2"
+    assert p.json()["seat_id"].startswith("desk-burst-")
+    # Static desk2 stays free (never claimable by shared-pool).
+    assert pool.get_seat("desk2").state == "free"  # type: ignore[union-attr]
 
     # Cross-tenant session ids stay 404 (auth remains tenant-scoped).
     a_sid = a.json()["session_id"]
     assert tc.get(f"/v1/sessions/{a_sid}/screenshot", headers=payg).status_code == 404
 
-    # Ops unchanged.
+    # Ops unchanged (sees static inventory plus the live factory seat).
     ops = {"Authorization": "Bearer ops-token"}
-    assert {s["id"] for s in tc.get("/v1/seats", headers=ops).json()["seats"]} == {
-        "desk1",
-        "desk2",
-    }
+    ops_ids = {s["id"] for s in tc.get("/v1/seats", headers=ops).json()["seats"]}
+    assert {"desk1", "desk2"} <= ops_ids
+    assert p.json()["seat_id"] in ops_ids
+
+
+def test_shared_pool_static_pin_404_and_static_seat_never_claimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    factory = FakeWorkerFactory()
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=factory,
+        desktop_burst_max=1,
+    )
+    tc, _reg = _patch_app(
+        tmp_path,
+        monkeypatch,
+        [{"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True}],
+        pool,
+    )
+    payg = {"Authorization": "Bearer key-payg"}
+
+    # Free static inventory pin is rejected with 404 (no existence leak).
+    pin = tc.post(
+        "/v1/sessions", headers=payg, json={"seat_id": "desk1", "job_id": "j-pin"}
+    )
+    assert pin.status_code == 404, pin.text
+    assert pin.json()["detail"]["code"] == "seat_not_found"
+    assert pool.get_seat("desk1").state == "free"  # type: ignore[union-attr]
+
+    # Default shared-pool lease comes from the factory, not static desk1/desk2.
+    lease = tc.post("/v1/sessions", headers=payg, json={"job_id": "j-lease"})
+    assert lease.status_code == 200, lease.text
+    assert lease.json()["seat_id"].startswith("desk-burst-")
+    assert pool.get_seat("desk1").state == "free"  # type: ignore[union-attr]
+    assert pool.get_seat("desk2").state == "free"  # type: ignore[union-attr]
+    assert len(factory.spawned) == 1
+
+
+def test_shared_pool_leases_warm_floor_seat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    factory = FakeWorkerFactory()
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=factory,
+        desktop_burst_max=2,
+        desktop_warm_min=3,
+    )
+    assert pool.ensure_warm_floor("desktop") == 1
+    warm_id = factory.spawned[0]
+    assert warm_id.startswith("desk-warm-")
+
+    tc, _reg = _patch_app(
+        tmp_path,
+        monkeypatch,
+        [{"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True}],
+        pool,
+    )
+    payg = {"Authorization": "Bearer key-payg"}
+    lease = tc.post("/v1/sessions", headers=payg, json={"job_id": "j-warm"})
+    assert lease.status_code == 200, lease.text
+    assert lease.json()["seat_id"] == warm_id
+    slot = pool.get_seat(warm_id)
+    assert slot is not None
+    assert slot.spawned_warm is True
+    assert slot.state == "leased"
+    assert slot.tenant_id == "payg"
+    # Static seats remain untouched for ops/allowlist callers.
+    assert pool.get_seat("desk1").state == "free"  # type: ignore[union-attr]
+
+
+def test_shared_pool_phone_not_claimable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    factory = FakeWorkerFactory()
+    workers = [
+        WorkerSpec(
+            id="phone-cloud1",
+            kind="phone",
+            url="http://phone-cloud-1:8003",
+            vnc_url="https://placeholder.invalid/watch",
+            provider="phone-harness",
+        ),
+        WorkerSpec(
+            id="phone1",
+            kind="phone",
+            url="http://phone-1:8003",
+            vnc_url="http://localhost:6083/watch.html",
+        ),
+    ]
+    pool = SessionPool(
+        workers,
+        worker_factory=factory,
+        desktop_burst_max=0,
+        phone_burst_max=2,
+    )
+    tc, _reg = _patch_app(
+        tmp_path,
+        monkeypatch,
+        [{"id": "payg", "keys": [key_entry("key-payg")], "shared_pool": True}],
+        pool,
+    )
+    payg = {"Authorization": "Bearer key-payg"}
+
+    default_phone = tc.post("/v1/sessions", headers=payg, json={"kind": "phone"})
+    assert default_phone.status_code == 503, default_phone.text
+    assert default_phone.json()["detail"]["error"] == "no free phone workers"
+
+    for seat_id in ("phone-cloud1", "phone1"):
+        pinned = tc.post(
+            "/v1/sessions",
+            headers=payg,
+            json={"kind": "phone", "seat_id": seat_id},
+        )
+        assert pinned.status_code == 404, pinned.text
+        assert pinned.json()["detail"]["code"] == "seat_not_found"
+
+    assert factory.spawned == []
+    assert pool.get_seat("phone-cloud1").state == "free"  # type: ignore[union-attr]
+    assert pool.get_seat("phone1").state == "free"  # type: ignore[union-attr]
 
 
 # --- layered max_concurrent_leases ------------------------------------------
@@ -567,7 +724,13 @@ def test_max_concurrent_leases_parse_and_validation(tmp_path: Path):
 def payg_plan_capped_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Shared-pool tenant with plan starter (cap 1), no explicit field."""
     monkeypatch.delenv("TENANT_DEFAULT_MAX_CONCURRENT_LEASES", raising=False)
-    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=1,
+    )
     tc, _reg = _patch_app(
         tmp_path,
         monkeypatch,
@@ -613,7 +776,13 @@ def test_layered_cap_enforced_counts_leased_and_parked(payg_plan_capped_client):
 def payg_explicit_override_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Shared-pool tenant: explicit max_concurrent_leases=2 overrides plan starter (1)."""
     monkeypatch.delenv("TENANT_DEFAULT_MAX_CONCURRENT_LEASES", raising=False)
-    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=2,
+    )
     tc, _reg = _patch_app(
         tmp_path,
         monkeypatch,
@@ -638,7 +807,9 @@ def test_explicit_concurrency_overrides_plan(payg_explicit_override_client):
     second = tc.post("/v1/sessions", headers=payg, json={"job_id": "j2"})
     assert first.status_code == 200, first.text
     assert second.status_code == 200, second.text
-    assert {first.json()["seat_id"], second.json()["seat_id"]} == {"desk1", "desk2"}
+    seats = {first.json()["seat_id"], second.json()["seat_id"]}
+    assert len(seats) == 2
+    assert all(s.startswith("desk-burst-") for s in seats)
     assert pool.tenant_held_count("payg") == 2
 
     third = tc.post("/v1/sessions", headers=payg, json={"job_id": "j3"})
@@ -809,7 +980,13 @@ def test_effective_parked_ttl_precedence(
 def test_parked_ttl_api_lease_slot_and_reattach(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    pool = SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    pool = SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=2,
+    )
     tc, _reg = _patch_app(
         tmp_path,
         monkeypatch,

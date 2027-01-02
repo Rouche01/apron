@@ -220,6 +220,8 @@ services:
       SEAT_BURST_BACKEND: ${SEAT_BURST_BACKEND:-disabled}
       DESKTOP_BURST_MAX: ${DESKTOP_BURST_MAX:-0}
       PHONE_BURST_MAX: ${PHONE_BURST_MAX:-0}
+      DESKTOP_WARM_MIN: ${DESKTOP_WARM_MIN:-0}
+      PHONE_WARM_MIN: ${PHONE_WARM_MIN:-0}
       PHONE_BURST_PROVIDER: ${PHONE_BURST_PROVIDER:-phone-harness}
       PHONE_WARM_SPAWN_MAX: ${PHONE_WARM_SPAWN_MAX:-0}
       # Hosted soft tenancy (optional). Leave unset for OSS single-token mode.

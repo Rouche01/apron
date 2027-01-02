@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from inventory import WorkerSpec
@@ -87,7 +87,7 @@ def _pool(
     usage_sink=None,
 ) -> SessionPool:
     return SessionPool(
-        workers or _desktop_workers(1),
+        workers if workers is not None else _desktop_workers(1),
         default_ttl_sec=600,
         parked_ttl_sec=1800,
         worker_factory=factory,
@@ -410,7 +410,7 @@ def test_phone_physical_not_counted_and_ensure_spawns_provider_slot():
 # --- persistence / reconcile ------------------------------------------------
 
 
-def test_spawned_warm_persisted_and_restored_across_reload(tmp_path: Path):
+def test_spawned_warm_free_row_destroyed_and_replaced_across_reload(tmp_path: Path):
     store = LeaseStateStore(tmp_path)
     factory = FakeWorkerFactory()
     pool = _pool(
@@ -454,13 +454,19 @@ def test_spawned_warm_persisted_and_restored_across_reload(tmp_path: Path):
     assert pool2.deferred_burst_rows() == {}
 
     rstats = pool2.reconcile_pool()
-    assert rstats["adopted"] >= 1
+    # A saved free warm row is never re-adopted (it may have been used):
+    # destroy the live Job and let the floor spawn a fresh replacement.
+    assert rstats["adopted"] == 0
+    assert rstats["destroyed"] == 1
+    assert factory2.destroyed == [f"job-{warm_id}"]
     seats = {s["id"]: s for s in pool2.list_seats()}
-    assert seats[warm_id]["state"] == "free"
-    assert seats[warm_id]["spawned_warm"] is True
-    assert seats[warm_id]["ephemeral"] is False
-    # Floor already met by static + adopted warm: no extra spawn.
-    assert factory2.spawned == []
+    assert warm_id not in seats
+    assert len(factory2.spawned) == 1
+    new_warm_id = factory2.spawned[0]
+    assert new_warm_id != warm_id
+    assert seats[new_warm_id]["state"] == "free"
+    assert seats[new_warm_id]["spawned_warm"] is True
+    assert seats[new_warm_id]["ephemeral"] is False
     assert pool2.deferred_warm_rows() == {}
 
 
@@ -502,6 +508,13 @@ def test_spawned_warm_leased_restored_across_reload(tmp_path: Path):
     assert seats[warm_id]["state"] == "leased"
     assert seats[warm_id]["session_id"] == warm_lease.session_id
     assert seats[warm_id]["spawned_warm"] is True
+    assert seats[warm_id]["ephemeral"] is False
+    restored = pool2.get_seat(warm_id)
+    assert restored is not None and restored.factory_handle == f"job-{warm_id}"
+    # Adopted warm seat keeps single-use semantics after restart.
+    pool2.recycle(warm_lease.session_id)
+    assert f"job-{warm_id}" in factory2.destroyed
+    assert pool2.get_seat(warm_id) is None
 
 
 def test_reconcile_destroys_not_ready_and_orphan_warm_jobs(tmp_path: Path):
@@ -550,27 +563,30 @@ def test_reconcile_over_cap_trims_spawned_warm(tmp_path: Path):
     old = datetime(2020, 1, 1, tzinfo=timezone.utc)
     new = datetime(2024, 1, 1, tzinfo=timezone.utc)
     old_id, new_id = "desk-warm-old", "desk-warm-new"
+    now = datetime.now(timezone.utc)
     store.write_rows(
         [
             LeaseStateRow(
                 seat_id=old_id,
-                state="free",
-                session_id="",
+                state="parked",
+                session_id="s-old",
                 kind="desktop",
                 spawned_warm=True,
                 factory_handle=f"job-{old_id}",
                 base_url=f"http://{old_id}:8000",
                 vnc_url=f"http://vnc/{old_id}",
+                parked_at=now,
             ),
             LeaseStateRow(
                 seat_id=new_id,
-                state="free",
-                session_id="",
+                state="parked",
+                session_id="s-new",
                 kind="desktop",
                 spawned_warm=True,
                 factory_handle=f"job-{new_id}",
                 base_url=f"http://{new_id}:8000",
                 vnc_url=f"http://vnc/{new_id}",
+                parked_at=now,
             ),
         ]
     )
@@ -666,7 +682,96 @@ def test_warm_floor_usage_events_not_ephemeral(tmp_path: Path):
     assert [e.event for e in events] == ["lease", "recycle"]
     assert all(e.tenant_id == "payg" for e in events)
     assert all(e.ephemeral is False for e in events)
-    # Non-ephemeral recycle returns the spawned seat to free (floor 1 kept).
-    recycled = pool.get_seat(warm_id)
-    assert recycled is not None and recycled.state == "free"
-    assert f"job-{warm_id}" not in factory.destroyed
+    # Single-use warm floor: recycle destroys the pod; the floor spawns a fresh
+    # replacement (never reuses the used warm seat).
+    assert pool.get_seat(warm_id) is None
+    assert f"job-{warm_id}" in factory.destroyed
+    assert _wait_for(lambda: len(_warm_slots(pool)) == 1)
+    replacement = _warm_slots(pool)[0].seat_id
+    assert replacement != warm_id
+    assert pool.get_seat(replacement).state == "free"  # type: ignore[union-attr]
+
+
+def test_warm_floor_park_acquire_keeps_pod_recycle_destroys_and_replaces():
+    factory = FakeWorkerFactory()
+    pool = _pool(factory, workers=[], warm_min=1, burst_max=2)
+    assert pool.ensure_warm_floor("desktop") == 1
+    warm_id = factory.spawned[0]
+    # Pause floor replacement while driving the lifecycle directly.
+    pool._desktop_warm_min = 0
+
+    lease = pool.lease(kind="desktop", tenant_id="payg", factory_only=True)
+    assert lease is not None and lease.seat_id == warm_id
+    slot = pool.get_seat(warm_id)
+    assert slot is not None
+    assert slot.spawned_warm is True and slot.ephemeral is False
+
+    # Park keeps the pod; acquire keeps the same pod (no factory destroy).
+    assert pool.release(lease.session_id) is not None
+    assert factory.destroyed == []
+    parked = pool.get_seat(warm_id)
+    assert parked is not None and parked.state == "parked"
+    acq = pool.acquire(lease.session_id)
+    assert acq.info is not None and acq.info.seat_id == warm_id
+    assert factory.destroyed == []
+    assert pool.get_seat(warm_id).state == "leased"  # type: ignore[union-attr]
+
+    # Recycle destroys the single-use pod and the floor spawns a fresh seat.
+    pool._desktop_warm_min = 1
+    url = pool.recycle(lease.session_id)
+    assert url == lease.worker_base_url
+    assert factory.destroyed == [f"job-{warm_id}"]
+    assert pool.get_seat(warm_id) is None
+    assert _wait_for(lambda: len(_warm_slots(pool)) == 1)
+    replacement = _warm_slots(pool)[0]
+    assert replacement.seat_id != warm_id
+    assert replacement.state == "free"
+    assert replacement.spawned_warm is True
+
+
+def test_warm_floor_sweep_destroys_warm_and_replaces():
+    factory = FakeWorkerFactory()
+    pool = _pool(factory, workers=[], warm_min=1, burst_max=2)
+    assert pool.ensure_warm_floor("desktop") == 1
+    warm_id = factory.spawned[0]
+    pool._desktop_warm_min = 0
+
+    lease = pool.lease(kind="desktop", tenant_id="payg", factory_only=True)
+    assert lease is not None and lease.seat_id == warm_id
+    assert pool.release(lease.session_id) is not None
+    slot = pool.get_seat(warm_id)
+    assert slot is not None
+    slot.parked_at = datetime.now(timezone.utc) - timedelta(seconds=9999)
+
+    pool._desktop_warm_min = 1
+    urls = pool.sweep_expired()
+    assert urls == []
+    assert factory.destroyed == [f"job-{warm_id}"]
+    assert pool.get_seat(warm_id) is None
+    warm = _warm_slots(pool)
+    assert len(warm) == 1
+    assert warm[0].seat_id != warm_id
+    assert warm[0].state == "free"
+    assert warm[0].spawned_warm is True
+
+
+def test_factory_seat_never_reused_across_tenants():
+    factory = FakeWorkerFactory()
+    pool = _pool(factory, workers=[], warm_min=1, burst_max=2)
+    assert pool.ensure_warm_floor("desktop") == 1
+    pool._desktop_warm_min = 0
+
+    a = pool.lease(kind="desktop", tenant_id="tenant-a", factory_only=True)
+    assert a is not None
+    first_seat = a.seat_id
+    pool._desktop_warm_min = 1
+    pool.recycle(a.session_id)
+    assert factory.destroyed == [f"job-{first_seat}"]
+    assert pool.get_seat(first_seat) is None
+    assert _wait_for(lambda: len(_warm_slots(pool)) == 1)
+
+    b = pool.lease(kind="desktop", tenant_id="tenant-b", factory_only=True)
+    assert b is not None
+    assert b.seat_id != first_seat
+    assert pool.session_tenant(b.session_id) == "tenant-b"
+    assert factory.destroyed == [f"job-{first_seat}"]

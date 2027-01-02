@@ -264,12 +264,19 @@ def create_session(
     allowed = ctx.allowed_seat_ids()
     tenant_id = None if ctx.is_ops else ctx.id
     parked_ttl_sec = None if ctx.is_ops else ctx.parked_ttl_sec
+    # Shared-pool PAYG tenants claim only factory-spawned seats (lease-burst /
+    # warm-floor); static Compose inventory and phone seats are excluded.
+    factory_only = bool(ctx.shared_pool) and not ctx.is_ops
     ttl_sec = ctx.clamp_ttl_sec(body.ttl_sec)
     if (
         tenant_id
         and ctx.max_concurrent_leases is not None
         and not pool.tenant_lease_is_reattach(
-            tenant_id, kind=kind, job_id=job_id, seat_id=body.seat_id
+            tenant_id,
+            kind=kind,
+            job_id=job_id,
+            seat_id=body.seat_id,
+            factory_only=factory_only,
         )
         and pool.tenant_held_count(tenant_id) >= ctx.max_concurrent_leases
     ):
@@ -304,7 +311,11 @@ def create_session(
             # Probe reattach only for enforced tenants (allowlist tenants
             # with no wallet activity skip both the probe and the gate).
             if not pool.tenant_lease_is_reattach(
-                tenant_id, kind=kind, job_id=job_id, seat_id=body.seat_id
+                tenant_id,
+                kind=kind,
+                job_id=job_id,
+                seat_id=body.seat_id,
+                factory_only=factory_only,
             ):
                 reserve = (
                     runtime.wallet_rates.min_lease_reserve_micro_usd()
@@ -341,6 +352,7 @@ def create_session(
             workspace_id=workspace_id,
             new_seat=bool(body.new_seat),
             preserve_state=preserve_state,
+            factory_only=factory_only,
         )
     except SeatPinError as e:
         status = {

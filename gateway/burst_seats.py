@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, cast
@@ -16,6 +17,11 @@ from inventory import SeatKind
 from workers.base import LiveBurstWorker, WorkerFactoryError
 
 logger = logging.getLogger("computer.gateway.burst_seats")
+
+# Bounded immediate retry for factory teardown; persistent failures stay queued
+# on the pool for sweep/reconcile retry and are covered by orphan reconcile.
+DESTROY_ATTEMPTS = 3
+DESTROY_RETRY_DELAY_SEC = 0.05
 
 
 def _utcnow() -> datetime:
@@ -66,7 +72,7 @@ class BurstSeatHost(Protocol):
 
     def _teardown_cloud(self, payload: dict[str, str]) -> None: ...
 
-    def _destroy_factory_handle(self, handle: str | None) -> None: ...
+    def _destroy_factory_handle(self, handle: str | None) -> bool: ...
 
     def persist_lease_state(self) -> None: ...
 
@@ -78,13 +84,39 @@ def burst_in_use(slots: list, inflight: set[str], kind: SeatKind) -> int:
     return live + inflight_n
 
 
-def destroy_factory_handle(factory: Any, handle: str | None) -> None:
+def destroy_factory_handle(
+    factory: Any,
+    handle: str | None,
+    *,
+    attempts: int = DESTROY_ATTEMPTS,
+) -> bool:
+    """Destroy a factory handle with bounded retry; True when teardown succeeded."""
     if not handle:
-        return
-    try:
-        factory.destroy(handle)
-    except Exception as e:
-        logger.warning("burst destroy failed handle=%s: %s", handle, e)
+        return True
+    max_attempts = max(1, int(attempts))
+    last_error: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            factory.destroy(handle)
+            return True
+        except Exception as e:
+            last_error = e
+            logger.warning(
+                "factory destroy attempt %s/%s failed handle=%s: %s",
+                attempt,
+                max_attempts,
+                handle,
+                e,
+            )
+            if attempt < max_attempts:
+                time.sleep(DESTROY_RETRY_DELAY_SEC)
+    logger.error(
+        "factory destroy failed after %s attempts handle=%s (orphan left for reconcile): %s",
+        max_attempts,
+        handle,
+        last_error,
+    )
+    return False
 
 
 def lease_burst(

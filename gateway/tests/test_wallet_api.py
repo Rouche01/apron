@@ -34,6 +34,7 @@ from wallet import (  # noqa: E402
     usd_to_micro_usd,
 )
 from wallet_rating import WalletRates  # noqa: E402
+from workers.base import LiveBurstWorker, SpawnedWorker  # noqa: E402
 
 T0 = datetime(2024, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -62,8 +63,42 @@ def _workers() -> list[WorkerSpec]:
     ]
 
 
+class FakeWorkerFactory:
+    """Shared-pool PAYG tenants claim factory-spawned seats only."""
+
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.spawned: list[str] = []
+        self.destroyed: list[str] = []
+
+    def spawn(
+        self, kind, *, seat_id: str, seat_work_max_bytes: int | None = None
+    ) -> SpawnedWorker:
+        self.spawned.append(seat_id)
+        return SpawnedWorker(
+            seat_id=seat_id,
+            kind=kind,
+            control_url=f"http://{seat_id}:8000",
+            vnc_url=f"http://vnc/{seat_id}",
+            handle=f"job-{seat_id}",
+        )
+
+    def destroy(self, handle: str) -> None:
+        self.destroyed.append(handle)
+
+    def list_live(self) -> list[LiveBurstWorker]:
+        return []
+
+
 def _pool() -> SessionPool:
-    return SessionPool(_workers(), default_ttl_sec=600, parked_ttl_sec=1800)
+    return SessionPool(
+        _workers(),
+        default_ttl_sec=600,
+        parked_ttl_sec=1800,
+        worker_factory=FakeWorkerFactory(),
+        desktop_burst_max=2,
+    )
 
 
 def _rates(*, low_balance: str = "1.00", reserve: str = "0") -> WalletRates:

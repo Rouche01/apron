@@ -128,6 +128,17 @@ class WorkerSlot:
     vnc_control_until: datetime | None = None  # absolute cap for control (lease end)
 
 
+def is_factory_seat(slot: WorkerSlot) -> bool:
+    """True for WorkerFactory-spawned seats (lease-burst or warm-floor).
+
+    Factory seats are single-use: shared-pool tenants may claim only these,
+    they are destroyed on recycle / parked-idle TTL, and never returned to
+    ``free`` after use. Static inventory seats (``ephemeral=False and
+    spawned_warm=False``) keep reset-to-free semantics.
+    """
+    return bool(slot.ephemeral or slot.spawned_warm)
+
+
 @dataclass
 class LeaseInfo:
     session_id: str
@@ -174,8 +185,8 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         lease_state_store: LeaseStateStore | None = None,
         usage_sink: Callable[..., None] | None = None,
     ) -> None:
-        if not workers:
-            raise ValueError("at least one worker is required")
+        # Zero reserved seats is valid when the factory supplies them (k3s-only
+        # hosted shape); inventory.load_workers enforces non-empty otherwise.
         self._default_ttl = default_ttl_sec
         self._parked_ttl = max(30, parked_ttl_sec)
         self._timeout = http_timeout
@@ -215,8 +226,10 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         self._pending_seat_state_exports: list[SeatStateExport] = []
         # Watch view-token revocations queued by park/TTL paths (drained by reaper).
         self._pending_watch_revocations: list[WatchRevocation] = []
-        # Ephemeral factory handles waiting for an app-driven video pull.
+        # Ephemeral/ warm factory handles waiting for an app-driven video pull.
         self._pending_destroys: list[str] = []
+        # Factory handles whose destroy failed (bounded retry + sweep/reconcile).
+        self._failed_destroy_handles: list[str] = []
         # seat_ids currently mid-spawn (count toward burst / warm caps)
         self._burst_inflight: set[str] = set()
         self._warm_inflight: set[str] = set()
@@ -416,6 +429,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                 int(warm_stats.get("list_failed", 0)),
             ),
         }
+        self.retry_failed_destroys()
         if stats["list_failed"] == 0:
             for kind in ("desktop", "phone"):
                 self.retire_warm_extras(kind)  # type: ignore[arg-type]
@@ -512,13 +526,33 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             self._destroy_factory_handle(handle)
 
     def flush_pending_destroys(self) -> int:
-        """Destroy ephemeral handles deferred by app-driven recycle paths."""
+        """Destroy factory handles deferred by app-driven recycle paths."""
         with self._lock:
             handles = list(self._pending_destroys)
             self._pending_destroys.clear()
         for handle in handles:
             self._destroy_factory_handle(handle)
         return len(handles)
+
+    def failed_destroy_handles(self) -> list[str]:
+        """Factory handles still awaiting successful teardown (sweep/reconcile)."""
+        with self._lock:
+            return list(self._failed_destroy_handles)
+
+    def retry_failed_destroys(self) -> int:
+        """Retry queued failed factory destroys; drop handles that succeed."""
+        with self._lock:
+            handles = list(self._failed_destroy_handles)
+        destroyed = 0
+        for handle in handles:
+            ok = burst_seats.destroy_factory_handle(self._factory, handle)
+            if not ok:
+                continue
+            with self._lock:
+                if handle in self._failed_destroy_handles:
+                    self._failed_destroy_handles.remove(handle)
+            destroyed += 1
+        return destroyed
 
     def worker_urls(self) -> list[str]:
         return [s.base_url for s in self._slots]
@@ -541,8 +575,17 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         self._flush_lease_state_if_dirty()
         return n
 
-    def _destroy_factory_handle(self, handle: str | None) -> None:
-        burst_seats.destroy_factory_handle(self._factory, handle)
+    def _destroy_factory_handle(self, handle: str | None) -> bool:
+        """Destroy a factory handle; queue it for sweep/reconcile retry on failure."""
+        ok = burst_seats.destroy_factory_handle(self._factory, handle)
+        if handle:
+            with self._lock:
+                if ok:
+                    if handle in self._failed_destroy_handles:
+                        self._failed_destroy_handles.remove(handle)
+                elif handle not in self._failed_destroy_handles:
+                    self._failed_destroy_handles.append(handle)
+        return ok
 
     def _cloud_teardown_payload_locked(self, slot: WorkerSlot) -> dict[str, str] | None:
         return cloud_phone_seats.teardown_payload(slot)
@@ -550,6 +593,11 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
     def _clear_to_free_locked(
         self, slot: WorkerSlot, *, queue_video: bool = True
     ) -> None:
+        if is_factory_seat(slot):
+            # Single-use factory seats are destroyed, never returned to free.
+            raise RuntimeError(
+                f"single-use factory seat {slot.seat_id!r} cannot return to free"
+            )
         self._queue_recording_finalize_locked(slot)
         if queue_video:
             self._queue_video_finalize_locked(slot)
@@ -607,6 +655,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         kind: SeatKind,
         job_id: str | None,
         seat_id: str | None,
+        factory_only: bool = False,
     ) -> bool:
         """True if this lease would reclaim an existing parked seat for the tenant."""
         pin = (seat_id or "").strip() or None
@@ -620,6 +669,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                         and slot.job_id == jid
                         and slot.kind == kind
                         and slot.tenant_id == tenant_id
+                        and (not factory_only or is_factory_seat(slot))
                     ):
                         return True
             if pin:
@@ -629,6 +679,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     and slot.state == "parked"
                     and slot.kind == kind
                     and slot.tenant_id == tenant_id
+                    and (not factory_only or is_factory_seat(slot))
                 ):
                     return True
             return False
@@ -707,8 +758,9 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
     ) -> tuple[list[str], list[dict[str, str]], list[str]]:
         """Free parked slots past idle TTL.
 
-        Returns (reset_urls for reserved seats, cloud teardowns, burst destroy handles).
-        Ephemeral seats are removed (not returned to free).
+        Returns (reset_urls for static inventory seats, cloud teardowns, factory
+        destroy handles). Single-use factory seats (lease-burst / warm-floor)
+        are removed and destroyed, never returned to free.
         """
         urls: list[str] = []
         teardowns: list[dict[str, str]] = []
@@ -724,7 +776,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             if td:
                 teardowns.append(td)
             export = self._claim_export_locked(slot)
-            if slot.ephemeral:
+            if is_factory_seat(slot):
                 self._queue_recording_finalize_locked(slot)
                 # A pending video or seat-state export pulls from the pod first,
                 # then destroys it.
@@ -764,6 +816,10 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             self._teardown_cloud(td)
         for handle in destroy_handles:
             self._destroy_factory_handle(handle)
+        # Deferred recycles must not sit in the queue forever if their request
+        # never reached flush; sweep retries both queues.
+        self.flush_pending_destroys()
+        self.retry_failed_destroys()
         self.persist_lease_state()
         for kind in ("desktop", "phone"):
             self.retire_warm_extras(kind)  # type: ignore[arg-type]
@@ -873,7 +929,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             kind = slot.kind
             self._emit_usage_locked("recycle", slot, _utcnow())
             teardown = self._cloud_teardown_payload_locked(slot)
-            if slot.ephemeral:
+            if is_factory_seat(slot):
                 destroy_handle = slot.factory_handle
                 self._slots.remove(slot)
             else:
@@ -902,6 +958,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         workspace_id: str | None = None,
         new_seat: bool = False,
         preserve_state: bool = False,
+        factory_only: bool = False,
     ) -> LeaseInfo | None:
         """Reattach a parked seat for job_id if present; else claim a free worker of kind.
 
@@ -922,6 +979,11 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
 
         seat_work_max_bytes (desktop): only claim seats whose capacity ≥ request;
         otherwise burst with injected SEAT_WORK_MAX_BYTES (when enabled).
+
+        factory_only (shared-pool PAYG): claim only factory-spawned seats
+        (lease-burst ``ephemeral`` or warm-floor ``spawned_warm``). Static
+        inventory seats — including phone inventory — are never claimable and
+        static ``seat_id`` pins raise ``SeatPinError(seat_not_found)``.
         """
         ttl = _clamp_ttl(ttl_sec if ttl_sec is not None else self._default_ttl)
         now = _utcnow()
@@ -930,6 +992,13 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         info: LeaseInfo | None = None
         claimed_from_free = False
         pin = (seat_id or "").strip() or None
+        if factory_only and kind == "phone":
+            # Phones are excluded from the shared-pool beta (no factory phone
+            # claim, no static cloud/physical pin).
+            if pin:
+                raise SeatPinError(f"seat {pin!r} not found", code="seat_not_found")
+            self._flush_lease_state_if_dirty()
+            return None
         work_req = (
             int(seat_work_max_bytes)
             if kind == "desktop"
@@ -956,6 +1025,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                         slot.state == "parked"
                         and slot.job_id == job_id
                         and slot.kind == kind
+                        and (not factory_only or is_factory_seat(slot))
                         and self._seat_allowed_locked(slot.seat_id, allowed_seat_ids)
                         and (tenant_id is None or slot.tenant_id == tenant_id)
                         and (
@@ -988,6 +1058,9 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                     raise SeatPinError(f"seat {pin!r} not found", code="seat_not_found")
                 slot = self._find_seat_locked(pin)
                 if not slot:
+                    raise SeatPinError(f"seat {pin!r} not found", code="seat_not_found")
+                if factory_only and not is_factory_seat(slot):
+                    # Reject static inventory pins outright (no existence leak).
                     raise SeatPinError(f"seat {pin!r} not found", code="seat_not_found")
                 if slot.kind != kind:
                     raise SeatPinError(
@@ -1058,6 +1131,8 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
             if info is None:
                 for slot in self._slots:
                     if slot.state != "free" or slot.kind != kind:
+                        continue
+                    if factory_only and not is_factory_seat(slot):
                         continue
                     if not self._seat_allowed_locked(slot.seat_id, allowed_seat_ids):
                         continue
@@ -1286,9 +1361,11 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
         return info
 
     def recycle(self, session_id: str) -> str | None:
-        """leased|parked → free; teardown cloud / burst; return worker URL to reset.
+        """leased|parked → free; teardown cloud / factory; return worker URL to reset.
 
-        Ephemeral (burst) seats are removed and factory-destroyed, not returned to free.
+        Single-use factory seats (lease-burst ephemeral and warm-floor
+        spawned-warm) are removed and factory-destroyed, never returned to
+        free; static inventory seats reset to free as before.
         """
         teardown: dict[str, str] | None = None
         destroy_handle: str | None = None
@@ -1305,7 +1382,7 @@ class SessionPool(WatchMixin, WorkspaceMixin, VideoMixin, CapacityMixin):
                 self._emit_usage_locked("recycle", slot, now)
                 url = slot.base_url
                 teardown = self._cloud_teardown_payload_locked(slot)
-                if slot.ephemeral:
+                if is_factory_seat(slot):
                     destroy_handle = slot.factory_handle
                     if destroy_handle and slot.video_requested:
                         # App-driven recycle pulls the video after this returns;

@@ -56,7 +56,7 @@ class WarmFloorHost(Protocol):
 
     def _park_expired_leases_locked(self, now: datetime) -> bool: ...
 
-    def _destroy_factory_handle(self, handle: str | None) -> None: ...
+    def _destroy_factory_handle(self, handle: str | None) -> bool: ...
 
     def persist_lease_state(self) -> None: ...
 
@@ -285,9 +285,13 @@ def _empty_reconcile_stats() -> dict[str, int]:
 def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
     """Intersect deferred spawned-warm rows with factory.list_live().
 
-    Adopt Ready ∩ deferred warm rows (free / leased / parked); destroy
-    not-Ready / over-cap. Rows with no live Job are dropped (worker gone).
-    Orphan live Jobs with no row are destroyed by the burst reconcile pass.
+    Adopt Ready ∩ deferred warm rows that were leased/parked (active leases
+    resume for their saved tenant/session), preserving single-use markers.
+    Free warm rows are never re-adopted: a saved free row may have been used
+    before the restart, so the live Job is destroyed and the floor respawns a
+    fresh seat. Not-Ready / over-cap Jobs are destroyed; rows with no live
+    Job are dropped (worker gone). Orphan live Jobs with no row are destroyed
+    by the burst reconcile pass.
     """
     from lease_state import apply_row_to_slot
     from pool import WorkerSlot
@@ -322,6 +326,12 @@ def reconcile_warm(host: WarmFloorHost) -> dict[str, int]:
                 continue
             host._deferred_warm_rows.pop(w.seat_id, None)
             if not w.ready:
+                destroy_handles.append(w.handle or row.factory_handle)
+                stats["dropped_deferred"] += 1
+                continue
+            if row.state == "free":
+                # Single-use: never return a persisted free warm pod to the
+                # claimable pool — destroy it and let the floor spawn fresh.
                 destroy_handles.append(w.handle or row.factory_handle)
                 stats["dropped_deferred"] += 1
                 continue
