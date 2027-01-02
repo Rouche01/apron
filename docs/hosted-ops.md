@@ -4,6 +4,39 @@ Runbook for an invite-only hosted fleet (launch model: shared-pool pay-as-you-go
 
 Pair with [hosted.md](hosted.md) (tenancy, public URLs, metering, S3 recordings), [hosted-security.md](hosted-security.md) (threat model / ports / token rotation), and [v1.md](v1.md) (API contract).
 
+## Launch-gate status (shared-pool beta)
+
+Status of the `.pi/plans/isolation-beta-signoff.md` gate items in this repo:
+
+| # | Item | Status |
+|---|------|--------|
+| 3 | Per-lease worker control token (`APRON_SEAT_TOKEN` / `X-Apron-Seat-Token`) | **done** — code + tests, merged (#67) |
+| 4 | Per-seat default-deny NetworkPolicy + hardened Job templates | **done in repo** — manifests, tests, go/no-go checklist (#69) |
+| 6 | Secret scan + exposure/port check + token-rotation runbook | **done in repo** — scripts, CI steps, runbook (#71) |
+| 7 | Ledger + tenants backup/restore | **done in repo** — script, round-trip test, runbook (#70) |
+| 5 | Live negative isolation test | **script done** (`scripts/isolation-live-test.sh`, #72); recorded run **pending** |
+| — | Bounded spawn/destroy churn test at beta capacity | **pending** |
+| 8 | Signed beta risk acceptance + gate wording | **pending (owner)** |
+
+### Beta-host hold (open)
+
+**No beta host has been selected yet. Shared-pool onboarding is on hold until one is
+proven.** Do not onboard a paying shared-pool tenant on an unproven host.
+
+A valid host needs: real Linux + k3s (or k8s) with a CNI that **enforces NetworkPolicy**
+(proven by running `scripts/isolation-live-test.sh` and getting a PASS), enough headroom
+for the warm floor + burst (each desktop seat: `2 CPU / 2Gi` limit, `4Gi` ephemeral
+storage — budget ~4 vCPU / 8 GB RAM / 80 GB disk for 1 warm + 1–2 burst), a public
+HTTPS front (Caddy or Cloudflare Tunnel/DNS) and a host firewall with no stray
+NodePort/hostPort/LoadBalancer. A box that is also running customer-facing services is
+not recommended; an OrbStack/macOS host cannot prove enforcement.
+
+Before onboarding the first customer, record on the chosen host: the **host go/no-go
+checklist** below, the `scripts/isolation-live-test.sh` output, the security rehearsal
+runs (secret scan, external port probe, token rotation drills — see `hosted-security.md`),
+and one tested ledger + tenants restore. Items without a live run are not covered by
+the gate.
+
 ## Deploy runbook
 
 ### Preconditions
