@@ -192,10 +192,11 @@ class WorkspaceStore:
         tid = (tenant_id or "").strip()
         if not tid:
             return
-        if limit is None or limit <= 0:
-            self._quota.pop(tid, None)
-        else:
-            self._quota[tid] = int(limit)
+        with self._lock:
+            if limit is None or limit <= 0:
+                self._quota.pop(tid, None)
+            else:
+                self._quota[tid] = int(limit)
 
     def _prefix(self, tenant_seg: str, workspace_id: str) -> str:
         return f"t/{tenant_seg}/w/{workspace_id}/"

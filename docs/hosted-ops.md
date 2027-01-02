@@ -125,7 +125,7 @@ curl -sf -H "$AUTH" -H 'Content-Type: application/json' \
 2. Diff `.env.example` / inventory / tenants schema; merge new env keys.
 3. `docker compose pull` (if using registry images) or `docker compose up --build -d`.
 4. Probe `/health` then `/ready`; spot-check one lease + Watch.
-5. If tenants or inventory changed: validate `tenants.json` (see [hosted.md](hosted.md) **Enable**), then recreate gateway so mounts reload  
+5. If tenants or inventory changed: validate `tenants.json` with `python3 scripts/check-tenants.py gateway/tenants.json` (or `TENANTS_PATH=…`, no argument) — it reuses the loader's validation and reports **every** invalid row with its index before boot would fail on the first one (see [hosted.md](hosted.md) **Enable**) — then recreate gateway so mounts reload  
    (`docker compose up -d --force-recreate gateway`). The gateway has no live reload trigger.
 
 ### Rollback

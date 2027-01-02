@@ -142,10 +142,11 @@ class RecordingStore:
         tid = (tenant_id or "").strip()
         if not tid:
             return
-        if limit is None or limit <= 0:
-            self._quota.pop(tid, None)
-        else:
-            self._quota[tid] = int(limit)
+        with self._lock:
+            if limit is None or limit <= 0:
+                self._quota.pop(tid, None)
+            else:
+                self._quota[tid] = int(limit)
 
     def _session_prefix(self, tenant_seg: str, session_id: str) -> str:
         return f"t/{tenant_seg}/{session_id}/"

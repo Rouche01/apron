@@ -196,6 +196,20 @@ TenantDep = Annotated[TenantContext, Depends(require_tenant)]
 AuthDep = TenantDep
 
 
+def is_privileged_ops(ctx: TenantContext) -> bool:
+    """True only for an authenticated operator caller — use for privileged gates.
+
+    ``TenantContext.is_ops`` is **not** an authorization check in OSS mode:
+    with tenancy off there is no registry, so ``oss_context()`` is returned for
+    every request — including token-less ones when ``COMPUTER_API_TOKEN`` is
+    unset. Hosted ops resolves to ``ops_context()`` (id ``"ops"``) from the
+    ops token; OSS additionally requires the single token to be configured.
+    """
+    if runtime.tenants is not None:
+        return ctx.is_ops and ctx.id == "ops"
+    return ctx.is_ops and bool(runtime.API_TOKEN)
+
+
 def _require_session_access(ctx: TenantContext, session_id: str) -> None:
     """Cross-tenant session ids look like missing (404)."""
     if ctx.is_ops:

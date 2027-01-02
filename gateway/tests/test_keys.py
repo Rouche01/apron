@@ -835,3 +835,47 @@ def test_rotate_validation_error_returns_400(
     )
     assert admin_rot.status_code == 400
     assert "duplicate key id" in admin_rot.json()["detail"]
+
+
+def test_key_writes_preserve_unrelated_tenant_fields(keys_client):
+    """Key management uses dataclasses.replace: no silent field resets."""
+    tc, reg, _path = keys_client
+    created = _provision(
+        tc,
+        email="buyer@example.com",
+        max_recording_bytes=2048,
+        plan="starter",
+        parked_ttl_sec=120,
+    )
+    tid = created["tenant_id"]
+    server = _auth(created["server_key"])
+    prov = _auth(_PROV_TOKEN)
+
+    before = reg.get(tid)
+    assert before is not None
+
+    issued = tc.post("/v1/keys", headers=server, json={"label": "ops"})
+    assert issued.status_code == 201, issued.text
+    key_id = issued.json()["key"]["id"]
+    assert tc.post(f"/v1/keys/{key_id}/rotate", headers=server).status_code == 200
+    mid = reg.get(tid)
+    assert mid is not None
+    active_agent = next(
+        k for k in mid.keys if k.kind == "agent" and k.revoked_at is None
+    )
+    assert (
+        tc.post(
+            f"/v1/admin/tenants/{tid}/keys/{active_agent.id}/rotate", headers=prov
+        ).status_code
+        == 200
+    )
+
+    after = reg.get(tid)
+    assert after is not None
+    assert after.email == "buyer@example.com"
+    assert after.shared_pool is True
+    assert after.max_recording_bytes == 2048
+    assert after.managed_by == "provisioner"
+    assert after.plan == before.plan
+    assert after.parked_ttl_sec == before.parked_ttl_sec
+    assert after.max_concurrent_leases == before.max_concurrent_leases

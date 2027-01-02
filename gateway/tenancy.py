@@ -324,6 +324,40 @@ def _parse_tenants_document(raw: Any) -> list[Tenant]:
     return tenants
 
 
+def validate_tenants_document(raw: Any) -> list[str]:
+    """Return validation messages for a tenants document (empty list = valid).
+
+    Boot stops on the first bad row; ``scripts/check-tenants.py`` uses this
+    validate-only path so ops see **all** per-row errors (index + reason)
+    before recreating the gateway. If any row fails, cross-row checks are
+    skipped; otherwise cross-row checks report the first duplicate tenant id
+    or duplicate key hash/id. Row parsing and cross-row checks reuse the same
+    helpers as ``TenantRegistry.from_path`` so the two cannot drift.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("tenants"), list):
+        return ['tenants file must be {"tenants": [...]}']
+    errors: list[str] = []
+    tenants: list[Tenant] = []
+    for i, row in enumerate(raw["tenants"]):
+        try:
+            tenants.append(_parse_tenant_row(row, i))
+        except ValueError as e:
+            errors.append(str(e))
+    if errors:
+        # Cross-row checks need every row parsed; row errors are the cause.
+        return errors
+    seen_ids: set[str] = set()
+    for t in tenants:
+        if t.id in seen_ids:
+            errors.append(f"duplicate tenant id {t.id!r}")
+        seen_ids.add(t.id)
+    try:
+        _index_tenants(tenants)
+    except ValueError as e:
+        errors.append(str(e))
+    return errors
+
+
 def _tenant_key_to_row(key: TenantKey) -> dict[str, Any]:
     row: dict[str, Any] = {"id": key.id, "hash": key.hash, "kind": key.kind}
     if key.label:
@@ -430,6 +464,22 @@ class TenantRegistry:
             if t.id in self._by_id:
                 raise ValueError(f"duplicate tenant id {t.id!r}")
             self._by_id[t.id] = t
+        self._change_listeners: list[Callable[[], None]] = []
+
+    def add_change_listener(self, fn: Callable[[], None]) -> None:
+        """Register a callback fired after every successful tenant write.
+
+        Used by the quota sync (``tenant_quotas.attach_quota_sync``) so
+        callers cannot forget to re-apply derived state after upsert/mutate/
+        reload. Callbacks must not mutate the registry (deadlock-free: the
+        registry lock is an ``RLock``, reads are fine).
+        """
+        with self._lock:
+            self._change_listeners.append(fn)
+
+    def _notify_change(self) -> None:
+        for fn in list(self._change_listeners):
+            fn()
 
     @classmethod
     def from_path(cls, path: str | Path) -> TenantRegistry:
@@ -504,13 +554,20 @@ class TenantRegistry:
                     len(self._by_hash),
                     self._path,
                 )
+                self._notify_change()
 
     def get(self, tenant_id: str) -> Tenant | None:
         with self._lock:
             return self._by_id.get(tenant_id)
 
     def upsert_tenant(self, tenant: Tenant, *, allow_seat_steal: bool = False) -> Tenant:
-        """Insert or replace a tenant by id; persist atomically when path is set.
+        """Insert or replace a **whole** tenant row by id; persist atomically when path is set.
+
+        The row replaces the stored ``Tenant`` wholesale, so any field the
+        caller leaves at its default (``shared_pool``, ``email``,
+        ``max_recording_bytes``, ``managed_by``, …) is silently reset. Partial
+        updates must read the current row and ``dataclasses.replace`` it (or
+        use ``mutate_tenant``, which applies a callback under lock).
 
         Raises ValueError if another tenant already claims one of tenant.seat_ids
         (unless allow_seat_steal). In-memory-only registries (no path) update RAM only.
@@ -580,6 +637,7 @@ class TenantRegistry:
                 sorted(tenant.seat_ids),
                 self._path,
             )
+        self._notify_change()
         return tenant
 
     def mutate_tenant(
@@ -649,6 +707,7 @@ class TenantRegistry:
             sorted(updated.seat_ids),
             self._path,
         )
+        self._notify_change()
         return updated
 
     def authenticate_key(self, token: str) -> TenantContext | None:

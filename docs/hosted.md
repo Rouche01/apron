@@ -51,8 +51,9 @@ already contain `tenants.json` (seed it from `gateway/tenants.example.json`).
 3. Validate the file, then recreate gateway:
 
 ```bash
-# Fails fast on schema / duplicate-key errors (an invalid file stops gateway boot)
-cd gateway && python3 -c "from tenancy import TenantRegistry; TenantRegistry.from_path('tenants.json')"
+# Reports every invalid row with its index (exit 1); boot fails fast on the first one.
+# Run from the repo root; pass a path or set TENANTS_PATH (no argument).
+python3 scripts/check-tenants.py gateway/tenants.json
 docker compose up -d --force-recreate gateway
 ```
 

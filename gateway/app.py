@@ -34,6 +34,7 @@ from routes.wallet import router as wallet_router
 from routes.workspaces import router as workspaces_router
 from session_lifecycle import _finish_pending_watch_revocations
 from tenancy import load_registry_from_env
+from tenant_quotas import attach_quota_sync
 from usage import UsageLedger
 from wallet import WalletLedger
 from wallet_rating import WalletRates, charge_due
@@ -87,12 +88,9 @@ try:
 except (OSError, ValueError, json.JSONDecodeError) as e:
     raise RuntimeError(f"invalid TENANTS_PATH: {e}") from e
 if runtime.tenants is not None:
-    for _t in runtime.tenants.iter_tenants():
-        if _t.max_recording_bytes:
-            runtime.recordings.set_quota_bytes(_t.id, _t.max_recording_bytes)
-        # Reuse recording byte quota for durable workspaces when set (hosted).
-        if _t.max_recording_bytes:
-            runtime.workspaces.set_quota_bytes(_t.id, _t.max_recording_bytes)
+    # Apply quotas now and on every later tenant write (provisioning, key
+    # management, reload) — not just this boot-time snapshot.
+    attach_quota_sync(runtime.tenants, runtime.recordings, runtime.workspaces)
 
 # Hosted abuse rate limits (active when TENANTS_PATH is set; see auth.require_tenant / billing).
 runtime.rate_limiter = SlidingWindowLimiter(RateLimitConfig.from_env())
