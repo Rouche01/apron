@@ -476,6 +476,81 @@ Missing optional ledgers are skipped with a notice; the snapshot lists every fil
 
 > **Not recorded yet.** The launch gate (item 7 of `.pi/plans/isolation-beta-signoff.md`) requires one restore run on the beta host with the date, host, commands and verification output recorded here before onboarding the first paying customer.
 
+## Security rehearsals (launch gate)
+
+Launch-gate item 6: prove the secret scan, the exposure/port check and the token
+rotation drills work before onboarding — and record the run.
+
+### 1. Secret scan (CI)
+
+- External secret scanning: the GitGuardian GitHub app check (if installed on the repo).
+- [`scripts/secret-scan.sh`](../scripts/secret-scan.sh) is the in-repo lightweight scan (no external
+  tooling): live credential prefixes (`sk_live_…`, `rk_live_…`, `whsec_…`, `pck_…`,
+  `ghp_…`/`gho_…`/`ghs_…`/`ghu_…`/`ghr_…`, `github_pat_…`, `AKIA…`, PEM private-key blocks,
+  `cwa_…`/`svc_…` tenant keys) across tracked files. It excludes tests, fixtures, docs
+  (`*.md`, `docs/`), `*.lock`, `package-lock.json`, `*.env.example`, and itself; `.github/`
+  IS scanned. Findings print `file:line` only — never the matched secret content.
+- CI runs it in the `compose-security` job. Local run: `bash scripts/secret-scan.sh`.
+- A finding means a live credential was committed: rotate it first, then purge history.
+
+### 2. Exposure / port check
+
+- [`scripts/hosted-reachability-check.sh`](../scripts/hosted-reachability-check.sh) runs the
+  worker-control port check on the compose files, requires every published port in
+  `docker-compose.hosted.yml` (and `docker-compose.override.yml`, if present) to be
+  loopback-bound, and fails if any k3s manifest uses `hostNetwork: true`, `hostPort`,
+  `NodePort` or `LoadBalancer`.
+- CI runs it in the `compose-security` job. Local run: `bash scripts/hosted-reachability-check.sh`.
+- **External reachability (live):** from a machine *outside* the host, probe the public
+  names — only Caddy/ingress `:80/:443` should answer. Example:
+
+  ```bash
+  # 1) Public HTTPS should answer (200/401/... = reachable, expected).
+  for h in desk.hsv cu-gateway.hsv; do
+    curl -sS -o /dev/null -w "%{http_code} %{remote_ip} $h\n" "https://$h/health" || echo "UNREACHABLE $h"
+  done
+  # 2) Worker control must NOT answer from outside. curl exit 7 (refused) or
+  #    28 (timeout) = good; any HTTP response = FAIL.
+  for h in desk.hsv cu-gateway.hsv; do
+    for scheme in http https; do
+      code="$(curl -sS -o /dev/null --max-time 3 -w "%{http_code}" "${scheme}://${h}:8000/health")" && {
+        echo "FAIL: ${scheme}://${h}:8000 answered (HTTP $code)"; exit 1; }
+      rc=$?
+      if [[ $rc -ne 7 && $rc -ne 28 ]]; then
+        echo "NOTE: ${scheme}://${h}:8000 curl exit $rc (DNS/other error) — check manually"
+      fi
+    done
+  done
+  echo "OK: worker control not reachable from outside"
+  ```
+
+  Record the probe output with the sign-off below.
+
+### 3. Token rotation drill
+
+Three separate credentials; rehearse each and record the result:
+
+| Credential | Where | Rehearsal |
+|---|---|---|
+| Ops token `COMPUTER_API_TOKEN` | host `.env` / secret store | Set a new value, `docker compose up -d --force-recreate gateway`, confirm old token now 401 and new token works on `GET /v1/seats`; update Desk/ops clients |
+| Provisioning token `PROVISIONING_TOKEN` | host `.env` / secret store | Prereqs: tenancy enabled, writable tenants **directory** mount (single-file `:ro` → 503 `provisioning_unavailable`), token distinct from ops/tenant keys (reuse → 503 `provisioning_misconfigured`). Set a new value, recreate gateway; confirm the **old token returns 401** (404 means the token is unset/tenancy off — a misconfiguration, not a successful rotation), the new token can `POST /v1/admin/tenants` (create a throwaway tenant), and clean up by soft-revoking its keys via `DELETE /v1/admin/tenants/{tenant_id}/keys/{key_id}` and disabling it (`"disabled": true` in `tenants.json` + gateway recreate — there is no tenant delete endpoint) |
+| Tenant keys (`cwa_…` / `svc_…`) | `tenants.json` (hashed) | Tenant `svc_…` key rotates an `agent` key via `POST /v1/keys/{key_id}/rotate` → old key 401 immediately, new key works; provisioner rotates a `server` key via `POST /v1/admin/tenants/{tenant_id}/keys/{key_id}/rotate`; `GET /v1/keys` shows the revoked entry for audit |
+
+See `docs/hosted-security.md` **Token rotation** for full procedures.
+
+### 4. Rehearsal record
+
+> **Not recorded on the beta host yet.** Fill in date, host, commands and output for each
+> drill before the launch sign-off (item 6 of `.pi/plans/isolation-beta-signoff.md`).
+
+| Drill | Date | Host | Result / findings |
+|---|---|---|---|
+| Secret scan (CI + local) | | | |
+| Exposure/port check (static + external probe) | | | |
+| Ops token rotation | | | |
+| Provisioning token rotation | | | |
+| Tenant key rotation | | | |
+
 ## Beta exit checklist
 
 Before calling hosted beta “ops-ready”:
