@@ -1,8 +1,12 @@
 {
-  "include": ["gateway"],
+  "include": ["gateway", "server", "phone"],
   "exclude": ["**/__pycache__", "**/.venv", "**/.venv-test", "**/.pytest_*", "**/.data"],
   "venvPath": ".",
   "venv": ".venv-test",
-  "extraPaths": ["gateway"],
-  "typeCheckingMode": "basic"
+  "typeCheckingMode": "basic",
+  "executionEnvironments": [
+    {"root": "gateway", "extraPaths": ["gateway"]},
+    {"root": "server", "extraPaths": ["server"]},
+    {"root": "phone", "extraPaths": ["phone"]}
+  ]
 }

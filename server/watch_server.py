@@ -372,14 +372,20 @@ def _import_websockify() -> tuple[type, type]:
     working even if the venv was created without --system-site-packages.
     """
     try:
-        from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
+        from websockify.websocketproxy import (  # type: ignore[reportMissingImports]
+            LibProxyServer,
+            ProxyRequestHandler,
+        )
 
         return LibProxyServer, ProxyRequestHandler
     except ImportError:
         dist = "/usr/lib/python3/dist-packages"
         if os.path.isdir(dist) and dist not in sys.path:
             sys.path.append(dist)
-            from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
+            from websockify.websocketproxy import (  # type: ignore[reportMissingImports]
+                LibProxyServer,
+                ProxyRequestHandler,
+            )
 
             return LibProxyServer, ProxyRequestHandler
         raise
