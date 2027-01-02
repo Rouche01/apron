@@ -346,7 +346,7 @@ def test_reaper_loop_closes_dead_connections(watch_env):
             self._first = False
             return True
 
-    srv.reaper_loop(_StopAfterOne(), tracker, interval=0.01)
+    srv.reaper_loop(_StopAfterOne(), tracker, interval=0.01)  # type: ignore[arg-type]
     assert closed == ["old"]
     assert tracker.tokens() == ["tok-live"]
     assert ws.validate_token("tok-live") is True
@@ -370,7 +370,7 @@ def test_reaper_loop_closes_on_token_expiry(watch_env):
             self._first = False
             return True
 
-    srv.reaper_loop(_StopAfterOne(), tracker, interval=0.01)
+    srv.reaper_loop(_StopAfterOne(), tracker, interval=0.01)  # type: ignore[arg-type]
     assert closed == ["expired"]
     assert not watch_env.token.exists()
 

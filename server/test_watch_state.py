@@ -82,7 +82,9 @@ def test_token_file_mode_and_validation(watch_env):
     assert ws.watch_token_present(now=BASE) is True
     assert ws.watch_token_present(now=BASE + timedelta(seconds=601)) is False
     assert ws.validate_token(TOKEN, now=BASE + timedelta(seconds=601)) is False
-    assert len(ws.read_watch_token()["token"]) == len(TOKEN)
+    stored_token = ws.read_watch_token()
+    assert stored_token is not None
+    assert len(stored_token["token"]) == len(TOKEN)
 
 
 def test_token_expiry_rejected_and_reaped(watch_env):

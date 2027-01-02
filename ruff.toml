@@ -1,6 +1,6 @@
 # Import sorting only (ruff's isort rules). Keeps edits focused; other lint
 # rules can be added incrementally later.
-src = ["gateway"]
+src = ["gateway", "server", "phone"]
 extend-exclude = [".venv-test", ".venv"]
 
 [lint]

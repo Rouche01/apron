@@ -29,7 +29,7 @@ jobs:
 
       - name: Ruff import order
         working-directory: .
-        run: .venv-test/bin/ruff check gateway
+        run: .venv-test/bin/ruff check gateway server phone
 
       - name: Pyright type check
         working-directory: .
